@@ -1368,10 +1368,11 @@ class Compose(Transform):
         transforms (Sequence[callable]): A list or sequence of callable transform objects.
             Each transform in the list should accept a ``TensorBundle`` as input and
             return a modified ``TensorBundle``.
-        jit_compile (bool): Whether to compile the complete forward pipeline.
+        jit_compile (bool): Whether to use compilation for the forward pipeline.
             TensorFlow uses XLA, JAX uses ``jax.jit``, and Torch uses Torch
-            Inductor. Compiled execution requires tensor-only inputs with empty
-            metadata; ``inverse()`` remains eager. Defaults to ``False``.
+            Inductor with graph breaks allowed. Compiled execution requires
+            tensor-only inputs with empty metadata and disables ``inverse()``.
+            Defaults to ``False``.
 
     Example:
         .. code-block:: python
@@ -1516,7 +1517,7 @@ class Compose(Transform):
             self._compiled_forward = torch.compile(
                 compiled_forward,
                 backend="inductor",
-                fullgraph=True,
+                fullgraph=False,
             )
         else:
             raise NotImplementedError(
