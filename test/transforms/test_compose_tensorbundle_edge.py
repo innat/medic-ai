@@ -1,7 +1,6 @@
+import keras
 import numpy as np
 import pytest
-
-import keras
 from keras import ops
 
 from medicai.transforms import (
@@ -239,6 +238,44 @@ def test_random_choice_weights_can_force_selection():
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Tests JAX compiled branch state.")
+@pytest.mark.parametrize("prob", [1.0, 0.0], ids=["applied", "skipped"])
+def test_compiled_random_choice_advances_only_selected_child_generators(prob):
+    children = [
+        RandomShiftIntensity(keys=["image"], offset=1.0, prob=1.0, input_layout="HWC", seed=seed)
+        for seed in (11, 12, 13)
+    ]
+    nested_choice = RandomChoice([children[0]], seed=17)
+    choice = RandomChoice(
+        [nested_choice, children[1], children[2]],
+        num_choices=2,
+        prob=prob,
+        weights=[1.0, 1.0, 0.0],
+        seed=19,
+    )
+    pipeline = Compose([choice], jit_compile=True)
+    sample = {"image": ops.zeros((4, 4, 1), dtype="float32")}
+
+    def child_states():
+        return [as_numpy(child.seed_generator.state.value).copy() for child in children]
+
+    before = child_states()
+    first = as_numpy(pipeline(sample)["image"])
+    after_first = child_states()
+    second = as_numpy(pipeline(sample)["image"])
+    after_second = child_states()
+
+    for previous, current in ((before, after_first), (after_first, after_second)):
+        advanced = [not np.array_equal(a, b) for a, b in zip(previous, current, strict=True)]
+        assert advanced == [bool(prob), bool(prob), False]
+    if prob:
+        assert not np.array_equal(first, second)
+    else:
+        np.testing.assert_array_equal(first, as_numpy(sample["image"]))
+        np.testing.assert_array_equal(second, first)
+
+
+@pytest.mark.unit
 def test_compose_rejects_non_boolean_jit_compile_flag():
     with pytest.raises(TypeError, match="jit_compile.*boolean"):
         Compose([], jit_compile="auto")
@@ -300,38 +337,37 @@ def test_compose_jit_compile_preserves_multiple_data_keys():
 
 @pytest.mark.unit
 def test_compose_jit_compile_uses_persistent_random_generator():
-    first_pipeline = Compose(
-        [
-            RandomShiftIntensity(
-                keys=["image"],
-                offset=1.0,
-                prob=1.0,
-                input_layout="HWC",
-                seed=keras.random.SeedGenerator(11),
-            )
-        ],
-        jit_compile=True,
-    )
-    second_pipeline = Compose(
-        [
-            RandomShiftIntensity(
-                keys=["image"],
-                offset=1.0,
-                prob=1.0,
-                input_layout="HWC",
-                seed=keras.random.SeedGenerator(11),
-            )
-        ],
-        jit_compile=True,
-    )
+    def make_pipeline(seed):
+        return Compose(
+            [
+                RandomShiftIntensity(
+                    keys=["image"],
+                    offset=1.0,
+                    prob=1.0,
+                    input_layout="HWC",
+                    seed=seed,
+                )
+            ],
+            jit_compile=True,
+        )
+
     sample = {"image": ops.zeros((4, 4, 1), dtype="float32")}
+    samples = [sample, sample]
+    if keras.config.backend() == "jax":
+        samples.append({"image": ops.zeros((5, 6, 1), dtype="float32")})
 
-    first = first_pipeline.warmup(sample)["image"]
-    second = first_pipeline(sample)["image"]
-    replay = second_pipeline.warmup(sample)["image"]
+    pipeline = make_pipeline(11)
+    replay = make_pipeline(keras.random.SeedGenerator(11))
+    warmup = as_numpy(pipeline.warmup(sample)["image"])
+    np.testing.assert_array_equal(warmup, as_numpy(replay.warmup(sample)["image"]))
 
-    assert not np.array_equal(as_numpy(first), as_numpy(second))
-    np.testing.assert_allclose(as_numpy(first), as_numpy(replay))
+    previous = warmup
+    for inputs in samples:
+        draw = as_numpy(pipeline(inputs)["image"])
+        replay_draw = as_numpy(replay(inputs)["image"])
+        assert draw.item(0) != previous.item(0)
+        np.testing.assert_array_equal(draw, replay_draw)
+        previous = draw
 
 
 @pytest.mark.unit

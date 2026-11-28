@@ -92,9 +92,9 @@ labels[:, 64:192, 64:192, 0] = 1.0
 
 ## Transform Pipelines
 
-The random transforms use persistent generators so repeated calls receive new
-random parameters. `Compose(jit_compile=True)` compiles the complete forward
-pipeline for the selected backend.
+The random transforms use persistent seed generators. `Compose(jit_compile=True)`
+uses the selected backend's compiler for the forward pipeline. Torch can run
+unsupported regions eagerly when it encounters a graph break.
 
 ```python
 def build_pipeline(jit_compile):
