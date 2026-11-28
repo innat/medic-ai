@@ -2,13 +2,43 @@ from __future__ import annotations
 
 import inspect
 import itertools
-from typing import Any, Mapping, Sequence
+from threading import RLock
+from typing import Any, Callable, Mapping, Sequence
 
 import keras
 import numpy as np
 from keras import ops
 
 from .tensor_bundle import TensorBundle
+
+_JAX_COMPOSE_SEED_LOCK = RLock()
+
+
+def _collect_seed_variables(transforms: Sequence[Any]) -> tuple[keras.Variable, ...]:
+    """Collect each generator's state once, including nested pipelines."""
+    variables = {}
+
+    def visit(children):
+        for transform in children:
+            generator = getattr(transform, "seed_generator", None)
+            if isinstance(generator, keras.random.SeedGenerator):
+                variables[id(generator.state)] = generator.state
+            if isinstance(transform, (Compose, RandomChoice)):
+                visit(transform.transforms)
+
+    visit(transforms)
+    return tuple(variables.values())
+
+
+def _call_with_seed_state(
+    forward: Callable[[], Any],
+    seed_variables: tuple[keras.Variable, ...],
+    seed_values: tuple[Any, ...],
+) -> tuple[Any, tuple[Any, ...]]:
+    mapping = list(zip(seed_variables, seed_values, strict=True))
+    with keras.StatelessScope(state_mapping=mapping) as scope:
+        output = forward()
+    return output, tuple(scope.get_current_value(variable) for variable in seed_variables)
 
 
 def _as_tensor_like(value: Any) -> Any:
@@ -578,6 +608,9 @@ class RandomChoice(RandomTransform):
     dtype per key across branches. It does not preserve eager-style wrapper
     trace bookkeeping used for ``inverse()``.
 
+    In a compiled JAX ``Compose``, give ``RandomChoice`` and its stochastic
+    children explicit seeds. Only the selected children advance their seeds.
+
     .. note::
 
         Use ``RandomChoice`` when an augmentation pipeline should sample from a
@@ -770,20 +803,33 @@ class RandomChoice(RandomTransform):
         permutation = self._sample_permutation_graph()
         num_to_apply = self._sample_num_choices()
 
+        seed_variables = (
+            _collect_seed_variables(self.transforms) if keras.config.backend() == "jax" else ()
+        )
+        seed_values = tuple(variable.value for variable in seed_variables)
         current_outputs = tuple(bundle.data[key] for key in data_keys)
         for step in range(self.max_choices):
-            current_outputs = ops.cond(
-                ops.logical_and(should_apply, ops.cast(step, "int32") < num_to_apply),
-                lambda current_outputs=current_outputs, step=step: self._apply_graph_step(
-                    current_outputs,
-                    step,
-                    permutation,
-                    data_keys,
-                    bundle.meta,
-                ),
-                lambda current_outputs=current_outputs: current_outputs,
-            )
+            should_run_step = ops.logical_and(should_apply, ops.cast(step, "int32") < num_to_apply)
 
+            def apply_step(outputs=current_outputs, step=step, values=seed_values):
+                return self._apply_graph_step(
+                    outputs, step, permutation, data_keys, bundle.meta, seed_variables, values
+                )
+
+            if seed_variables:
+                # The skipped branch passes the incoming state through unchanged.
+                current_outputs, seed_values = ops.cond(
+                    should_run_step,
+                    apply_step,
+                    lambda outputs=current_outputs, values=seed_values: (outputs, values),
+                )
+            else:
+                current_outputs = ops.cond(
+                    should_run_step, apply_step, lambda outputs=current_outputs: outputs
+                )
+
+        for variable, value in zip(seed_variables, seed_values, strict=True):
+            variable.assign(value)
         bundle.data = {key: value for key, value in zip(data_keys, current_outputs, strict=True)}
         return bundle
 
@@ -794,14 +840,17 @@ class RandomChoice(RandomTransform):
         permutation: Any,
         data_keys: tuple[str, ...],
         meta: Mapping[str, Any],
+        seed_variables: tuple[keras.Variable, ...],
+        seed_values: tuple[Any, ...],
     ) -> tuple[Any, ...]:
         """Apply one graph-safe selection step for ``RandomChoice``."""
         selected_index = permutation[step]
         branch_fns = [
-            self._make_graph_branch(index, current_outputs, data_keys, meta)
+            self._make_graph_branch(index, current_outputs, data_keys, meta, seed_variables)
             for index in range(len(self.transforms))
         ]
-        return ops.switch(selected_index, branch_fns)
+        operands = (seed_values,) if seed_variables else ()
+        return ops.switch(selected_index, branch_fns, *operands)
 
     def _make_graph_branch(
         self,
@@ -809,6 +858,7 @@ class RandomChoice(RandomTransform):
         current_outputs: tuple[Any, ...],
         data_keys: tuple[str, ...],
         meta: Mapping[str, Any],
+        seed_variables: tuple[keras.Variable, ...],
     ):
         """Build one graph-safe transform branch for ``RandomChoice``."""
 
@@ -820,6 +870,8 @@ class RandomChoice(RandomTransform):
             output = self.transforms[index](local_bundle)
             return tuple(output.data[key] for key in data_keys)
 
+        if seed_variables:
+            return lambda values: _call_with_seed_state(branch, seed_variables, values)
         return branch
 
     def inverse(self, bundle: TensorBundle) -> TensorBundle:
@@ -1444,6 +1496,10 @@ class Compose(Transform):
         Compiled pipelines require empty metadata and cannot be inverted because
         compiled execution does not retain Python transform traces.
 
+        On JAX, give compiled random transforms an integer seed or a
+        ``keras.random.SeedGenerator``. The pipeline advances each generator's
+        state on every call that draws from it, including ``warmup()``.
+
         If the pipeline runs inside a model's compiled ``train_step``, keep
         ``jit_compile=False`` and let the outer model compilation capture the
         transform operations. Use ``jit_compile=True`` for dataloader-side
@@ -1504,9 +1560,7 @@ class Compose(Transform):
 
             self._compiled_forward = tf.function(compiled_forward, jit_compile=True)
         elif backend == "jax":
-            import jax
-
-            self._compiled_forward = jax.jit(compiled_forward)
+            self._compiled_forward = self._compile_jax_forward(compiled_forward)
         elif backend == "torch":
             import torch
 
@@ -1525,6 +1579,29 @@ class Compose(Transform):
             )
 
         return self._compiled_forward
+
+    def _compile_jax_forward(self, forward):
+        """Carry Keras generator state through the compiled JAX call."""
+        import jax
+
+        seed_variables = _collect_seed_variables(self.transforms)
+        if not seed_variables:
+            return jax.jit(forward)
+
+        @jax.jit
+        def forward_with_seed_state(data, seed_values):
+            return _call_with_seed_state(lambda: forward(data), seed_variables, seed_values)
+
+        def call(data):
+            # Dataloader threads or separate pipelines can share a generator.
+            with _JAX_COMPOSE_SEED_LOCK:
+                seed_values = tuple(variable.value for variable in seed_variables)
+                output, updated_values = forward_with_seed_state(data, seed_values)
+                for variable, value in zip(seed_variables, updated_values, strict=True):
+                    variable.assign(value)
+            return output
+
+        return call
 
     def __call__(
         self, inputs: TensorBundle | Mapping[str, Any], meta: Mapping[str, Any] | None = None
