@@ -282,6 +282,53 @@ def test_compose_rejects_non_boolean_jit_compile_flag():
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Tests JAX CPU compilation.")
+@pytest.mark.parametrize("num_transforms, expected_barriers", [(0, 0), (1, 0), (3, 2)])
+def test_compose_jax_cpu_compiles_barriers_between_transforms(num_transforms, expected_barriers):
+    import jax
+
+    pipeline = Compose(
+        [
+            ShiftIntensity(keys=["image"], offset=1.0, input_layout="HWC")
+            for _ in range(num_transforms)
+        ],
+        jit_compile=True,
+    )
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        sample = {
+            "image": ops.zeros((4, 4, 1), dtype="float32"),
+            "label": ops.ones((4, 4, 1), dtype="int32"),
+        }
+        compiled = pipeline._get_compiled_forward()
+        hlo = compiled.lower(sample).as_text()
+        assert hlo.count("stablehlo.optimization_barrier") == expected_barriers
+        output = pipeline(sample)
+
+    np.testing.assert_allclose(as_numpy(output["image"]), num_transforms)
+    np.testing.assert_array_equal(as_numpy(output["label"]), as_numpy(sample["label"]))
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Tests JAX compiled Compose dispatch.")
+def test_compose_jax_jit_honors_apply_override():
+    class ScaledCompose(Compose):
+        def apply(self, bundle: TensorBundle) -> TensorBundle:
+            result = super().apply(bundle)
+            result["image"] = result["image"] * 3.0
+            return result
+
+    transforms = [ShiftIntensity(keys=["image"], offset=2.0, input_layout="HWC")]
+    sample = {"image": ops.zeros((4, 4, 1), dtype="float32")}
+
+    eager = ScaledCompose(transforms)(sample)
+    compiled = ScaledCompose(transforms, jit_compile=True)(sample)
+
+    np.testing.assert_allclose(as_numpy(eager["image"]), 6.0)
+    np.testing.assert_array_equal(as_numpy(compiled["image"]), as_numpy(eager["image"]))
+
+
+@pytest.mark.unit
 def test_compose_jit_compile_accepts_new_spatial_shape():
     pipeline = Compose(
         [ShiftIntensity(keys=["image"], offset=2.0, input_layout="HWC")],
