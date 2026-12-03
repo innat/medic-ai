@@ -310,6 +310,25 @@ def test_compose_jax_cpu_compiles_barriers_between_transforms(num_transforms, ex
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Tests JAX compiled Compose dispatch.")
+def test_compose_jax_jit_honors_apply_override():
+    class ScaledCompose(Compose):
+        def apply(self, bundle: TensorBundle) -> TensorBundle:
+            result = super().apply(bundle)
+            result["image"] = result["image"] * 3.0
+            return result
+
+    transforms = [ShiftIntensity(keys=["image"], offset=2.0, input_layout="HWC")]
+    sample = {"image": ops.zeros((4, 4, 1), dtype="float32")}
+
+    eager = ScaledCompose(transforms)(sample)
+    compiled = ScaledCompose(transforms, jit_compile=True)(sample)
+
+    np.testing.assert_allclose(as_numpy(eager["image"]), 6.0)
+    np.testing.assert_array_equal(as_numpy(compiled["image"]), as_numpy(eager["image"]))
+
+
+@pytest.mark.unit
 def test_compose_jit_compile_accepts_new_spatial_shape():
     pipeline = Compose(
         [ShiftIntensity(keys=["image"], offset=2.0, input_layout="HWC")],

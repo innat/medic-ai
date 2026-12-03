@@ -1499,8 +1499,8 @@ class Compose(Transform):
         On JAX, give compiled random transforms an integer seed or a
         ``keras.random.SeedGenerator``. The pipeline advances each generator's
         state on every call that draws from it, including ``warmup()``.
-        When compiled for the CPU, the pipeline inserts XLA optimization
-        barriers between transforms to limit cross-transform fusion.
+        When compiled for the CPU, pipelines using the standard ``apply()``
+        method insert XLA optimization barriers between transforms.
 
         If the pipeline runs inside a model's compiled ``train_step``, keep
         ``jit_compile=False`` and let the outer model compilation capture the
@@ -1555,7 +1555,7 @@ class Compose(Transform):
 
         def compiled_forward(data):
             bundle = TensorBundle(data)
-            if backend == "jax":
+            if backend == "jax" and getattr(self.apply, "__func__", None) is Compose.apply:
                 return self._apply_with_barriers(bundle).data
             return self.apply(bundle).data
 
