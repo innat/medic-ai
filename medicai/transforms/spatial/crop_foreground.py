@@ -298,34 +298,28 @@ class CropForeground(KeyedTransform, InvertibleTransform):
             "int32",
         )
 
-        def empty_bbox():
-            return (
-                ops.zeros((spatial_rank,), dtype="int32"),
-                spatial_shape,
-            )
+        min_coords = []
+        max_coords = []
+        for axis in range(spatial_rank):
+            other_axes = tuple(i for i in range(spatial_rank) if i != axis)
+            axis_presence = mask
+            # Reduce in descending order to keep the target axis index stable.
+            for reduce_axis in reversed(other_axes):
+                axis_presence = ops.any(axis_presence, axis=reduce_axis)
 
-        def foreground_bbox():
-            min_coords = []
-            max_coords = []
-            for axis in range(spatial_rank):
-                other_axes = tuple(i for i in range(spatial_rank) if i != axis)
-                axis_presence = mask
-                # Reduce one axis at a time in descending order. Some Keras
-                # backends do not support a tuple of reduction axes, and the
-                # descending order keeps the target axis index stable.
-                for reduce_axis in reversed(other_axes):
-                    axis_presence = ops.any(axis_presence, axis=reduce_axis)
-                axis_presence_i32 = ops.cast(axis_presence, "int32")
-                axis_size = ops.shape(axis_presence_i32)[0]
-                start = ops.argmax(axis_presence_i32, axis=0)
-                end = axis_size - ops.argmax(ops.flip(axis_presence_i32, axis=0), axis=0)
-                min_coords.append(ops.cast(start, "int32"))
-                max_coords.append(ops.cast(end, "int32"))
-            min_coords = ops.stack(min_coords, axis=0)
-            max_coords = ops.stack(max_coords, axis=0)
-            return min_coords, max_coords
+            # Append a background entry so argmax also accepts zero-length axes.
+            padded_presence = ops.pad(ops.cast(axis_presence, "int32"), ((0, 1),))
+            padded_size = ops.shape(padded_presence)[0]
+            start = ops.argmax(padded_presence, axis=0)
+            end = padded_size - ops.argmax(ops.flip(padded_presence, axis=0), axis=0)
+            min_coords.append(ops.cast(start, "int32"))
+            max_coords.append(ops.cast(end, "int32"))
 
-        return ops.cond(has_foreground, foreground_bbox, empty_bbox)
+        # Select on the coordinates rather than compiling a conditional over the mask.
+        return (
+            ops.where(has_foreground, ops.stack(min_coords, axis=0), 0),
+            ops.where(has_foreground, ops.stack(max_coords, axis=0), spatial_shape),
+        )
 
     def add_margin(
         self,
