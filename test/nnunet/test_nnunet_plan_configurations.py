@@ -1,0 +1,102 @@
+import math
+
+import pytest
+
+from medicai.trainers.nnunet import nnUNetPipeline
+from medicai.trainers.nnunet.planning import planners
+from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
+
+
+def _plan(selected_configuration="2d"):
+    return nnUNetPlan(
+        network_type="2d",
+        plan_2d=NetworkConfig(spatial_dims=2, patch_size=[128, 128]),
+        selected_configuration=selected_configuration,
+    )
+
+
+def test_plan_exposes_available_configurations_by_name():
+    plan = _plan()
+
+    assert plan.configurations == {"2d": plan.plan_2d}
+    assert plan.get_configuration("2d") is plan.plan_2d
+
+
+def test_plan_rejects_unknown_configuration_with_available_choices():
+    plan = _plan()
+
+    with pytest.raises(ValueError, match="available configurations: 2d"):
+        plan.get_configuration("3d_fullres")
+
+
+def test_saved_selection_is_restored_by_a_new_pipeline_instance(tmp_path):
+    plan = _plan()
+    plan.to_json(tmp_path / "nnunet_plans.json")
+    loaded_plan = nnUNetPlan.from_json(tmp_path / "nnunet_plans.json")
+    pipeline = nnUNetPipeline(input_path=tmp_path)
+
+    pipeline._sync_configuration(loaded_plan)
+
+    assert pipeline.configuration == "2d"
+
+
+@pytest.mark.parametrize("n_cases", [1, 3, 50])
+def test_planner_caps_batch_coverage_by_volume_in_both_configurations(monkeypatch, n_cases):
+    monkeypatch.setattr(planners, "estimate_batch_size", lambda **_: 500)
+    monkeypatch.setattr(planners, "estimate_2d_batch_size", lambda **_: 500)
+    shape = [65, 128, 128]
+    spacing = [1.0, 1.0, 1.0]
+    fingerprint = DatasetFingerprint(
+        n_cases=n_cases,
+        sizes=[shape] * n_cases,
+        spacings=[spacing] * n_cases,
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+    assert set(plan.configurations) == {"2d", "3d_fullres"}
+    for config in plan.configurations.values():
+        cap = round(0.05 * n_cases * math.prod(shape) / math.prod(config.patch_size))
+        assert config.batch_size == max(2, min(500, cap))
+
+
+def test_planner_serializes_spacing_aware_topology(tmp_path, monkeypatch):
+    monkeypatch.setattr(planners, "MAX_VOXELS_3D", 64**3)
+    spacing = [1.0, 1.0, 4.0]
+    shape = [128, 128, 128]
+    fingerprint = DatasetFingerprint(
+        n_cases=1, sizes=[shape], spacings=[spacing], median_size=shape, median_spacing=spacing
+    )
+    path = tmp_path / "plans.json"
+    planners.nnUNetPlanner(fingerprint).plan(path)
+    plan = nnUNetPlan.from_json(path)
+    config = plan.plan_3d_fullres
+
+    assert fingerprint.spacings == [spacing]
+    assert plan.transpose_forward == [2, 0, 1]
+    assert plan.transpose_backward == [1, 2, 0]
+    assert plan.target_spacing == [4.0, 1.0, 1.0]
+    assert plan.plan_2d.target_spacing == [1.0, 1.0]
+    assert math.prod(config.patch_size) <= 64**3
+    extents = [size * step for size, step in zip(config.patch_size, plan.target_spacing)]
+    assert max(extents) / min(extents) <= 1.25
+    assert config.pool_op_kernel_sizes[0] == [1, 2, 2]
+    assert config.conv_kernel_sizes[0] == [1, 3, 3]
+    assert config.conv_kernel_sizes[2:] == [[3, 3, 3]] * (config.n_pooling - 1)
+    for axis, size in enumerate(config.patch_size):
+        assert size % math.prod(stage[axis] for stage in config.pool_op_kernel_sizes) == 0
+
+
+@pytest.mark.parametrize("thick_axis_size, expected", [(18, 2.0), (50, 6.0)])
+def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(
+    thick_axis_size, expected
+):
+    shape = [100, 100, thick_axis_size]
+    fingerprint = DatasetFingerprint(
+        sizes=[shape] * 3,
+        spacings=[[1.0, 1.0, z] for z in (1.0, 6.0, 6.0)],
+        median_size=shape,
+        median_spacing=[1.0, 1.0, 6.0],
+        is_anisotropic=True,
+    )
+    assert planners._compute_target_spacing(fingerprint) == [1.0, 1.0, expected]

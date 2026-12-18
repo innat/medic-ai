@@ -1,0 +1,162 @@
+import json
+
+import keras
+import numpy as np
+import pytest
+
+from medicai.trainers.nnunet import (
+    CaseRecord,
+    CrossValidationConfig,
+    DatasetManifest,
+    PerFoldFactory,
+    TaskSpec,
+    nnUNetPipeline,
+)
+from medicai.trainers.nnunet import pipeline as pipeline_module
+
+
+class _InterruptedTraining(RuntimeError):
+    pass
+
+
+class _ObserveTraining(keras.callbacks.Callback):
+    def __init__(self, observations, interrupt=False):
+        super().__init__()
+        self.observations = observations
+        self.interrupt = interrupt
+
+    def _optimizer_state(self):
+        return [keras.ops.convert_to_numpy(var).copy() for var in self.model.optimizer.variables]
+
+    def on_train_begin(self, logs=None):
+        self.observations["restored_optimizer"] = self._optimizer_state()
+        self.observations["restored_weights"] = self.model.get_weights()
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.observations.setdefault("epochs", []).append(epoch)
+        lr = keras.ops.convert_to_numpy(self.model.optimizer.learning_rate)
+        self.observations.setdefault("learning_rates", []).append(float(lr))
+
+    def on_test_end(self, logs=None):
+        # Capture training state before the epoch-end EMA swap, like the backup.
+        self.observations["optimizer"] = self._optimizer_state()
+        self.observations["weights"] = self.model.get_weights()
+
+    def on_epoch_end(self, epoch, logs=None):
+        if self.interrupt:
+            raise _InterruptedTraining("simulated interruption after checkpoint")
+
+
+def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch):
+    monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
+    monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
+    labels = {"background": 0, "object": 1}
+    if task_type == "multi_class":
+        labels["another_object"] = 2
+    task = TaskSpec(task_type=task_type, modalities=["T1"], labels=labels)
+    rng = np.random.default_rng(13)
+    cases = []
+    for case_index in range(3):
+        case_id = f"case_{case_index:02d}"
+        image_path = tmp_path / f"{case_id}_image.npy"
+        label_path = tmp_path / f"{case_id}_label.npy"
+        image = rng.uniform(0.5, 1.5, (16, 16, 16)).astype(np.float32)
+        label = np.zeros(image.shape, dtype=np.int16)
+        label[:, 2:7, 2:7] = 1
+        if task_type == "multi_class":
+            label[:, 8:14, 8:14] = 2
+        image += label
+        np.save(image_path, image)
+        np.save(label_path, label)
+        cases.append(CaseRecord(case_id, image_path, label_path, "DHW", (1.0, 1.0, 1.0)))
+
+    manifest_path = tmp_path / "manifest.json"
+    DatasetManifest(name="TrainingWorkflow", task=task, cases=cases).to_json(manifest_path)
+
+    def open_pipeline():
+        return nnUNetPipeline(input_path=tmp_path, output_path=tmp_path / "models")
+
+    pipeline = open_pipeline()
+    pipeline.analyze().raise_if_errors()
+    plan = pipeline.plan()
+    config = plan.configurations[configuration]
+    # Keep the synthetic network affordable without altering production planning.
+    config.batch_size = 2
+    config.base_filters = 4
+    config.max_filters = 8
+    plan.selected_configuration = configuration
+    plan.to_json(pipeline.plan_path)
+    report = pipeline.preprocess(configurations=configuration, num_workers=1)
+    assert report["configurations"][configuration]["processed_cases"] == [c.id for c in cases]
+    return open_pipeline, config, CrossValidationConfig(n_folds=len(cases))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("configuration", ["2d", "3d_fullres"])
+@pytest.mark.parametrize("task_type, channels", [("binary", 1), ("multi_class", 3)])
+def test_categorical_training_from_saved_cache(
+    tmp_path, monkeypatch, configuration, task_type, channels
+):
+    pytest.importorskip("grain")
+    open_pipeline, config, cv = _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    history = pipeline.train(cross_validation=cv, epochs=1, verbose=0)
+    assert len(history["val_loss"]) == 1
+    assert all(np.isfinite(values).all() for values in history.values())
+
+    images, targets = next(iter(pipeline.dataset(split="validation", cross_validation=cv)))
+    final_target = targets["final"]
+    assert final_target.shape == (config.batch_size, *config.patch_size, 1)
+    assert final_target.dtype == np.int32
+    np.testing.assert_array_equal(np.unique(final_target), np.arange(2 if channels == 1 else 3))
+    model = pipeline.load_model(checkpoint="final")
+    prediction = keras.ops.convert_to_numpy(model(images[:1], training=False)["final"])
+    assert prediction.shape == (1, *config.patch_size, channels)
+    assert np.isfinite(prediction).all()
+    (provenance_path,) = pipeline.output_path.rglob("training_run.json")
+    metadata = json.loads(provenance_path.read_text())["run_metadata"]
+    assert metadata["inference_mirror_axes"] == list(range(config.spatial_dims))
+    assert metadata["ensemble_contract"]["task"]["task_type"] == task_type
+    if channels > 1:
+        np.testing.assert_allclose(prediction.sum(axis=-1), 1.0, atol=1e-5)
+
+
+@pytest.mark.integration
+def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    before, after = {}, {}
+    fit = dict(cross_validation=cv, epochs=2, resume=True, validation_steps=1, verbose=0)
+    with pytest.raises(_InterruptedTraining, match="simulated interruption"):
+        pipeline.train(
+            **fit,
+            callbacks=[PerFoldFactory(lambda: _ObserveTraining(before, interrupt=True))],
+        )
+
+    backups = list(pipeline.output_path.rglob("training_backup"))
+    assert len(backups) == 1 and any(backups[0].iterdir())
+    assert before["epochs"] == [0]
+    assert int(before["optimizer"][0]) == 2
+
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    with pytest.raises(ValueError, match="training settings differ"):
+        pipeline.train(
+            **{**fit, "epochs": 3},
+            callbacks=[PerFoldFactory(lambda: _ObserveTraining(after))],
+        )
+    history = pipeline.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(after))])
+    assert after["epochs"] == [1]
+    assert int(after["optimizer"][0]) == 4
+    assert len(before["optimizer"]) == len(after["restored_optimizer"])
+    for saved, restored in zip(before["optimizer"], after["restored_optimizer"], strict=True):
+        np.testing.assert_array_equal(saved, restored)
+    for saved, restored in zip(before["weights"], after["restored_weights"], strict=True):
+        np.testing.assert_array_equal(saved, restored)
+    np.testing.assert_allclose(before["learning_rates"], [0.01], rtol=1e-6)
+    np.testing.assert_allclose(after["learning_rates"], [0.01 * 0.5**0.9], rtol=1e-6)
+    assert len(history["val_loss"]) == 1 and np.isfinite(history["val_loss"]).all()
+    assert not backups[0].exists()

@@ -29,6 +29,23 @@ def test_sparse_dice_ce_loss_is_low_for_good_predictions():
 
 
 @pytest.mark.unit
+def test_sparse_dice_ce_passes_integer_class_indices_to_one_hot(monkeypatch):
+    original = ops.one_hot
+    observed = []
+
+    def check_indices(indices, *args, **kwargs):
+        observed.append(ops.convert_to_numpy(indices).dtype)
+        return original(indices, *args, **kwargs)
+
+    monkeypatch.setattr(ops, "one_hot", check_indices)
+    labels = as_tensor([[[[0], [1]]]], dtype="int32")
+    predictions = as_tensor([[[[0.9, 0.1], [0.1, 0.9]]]], dtype="float32")
+    SparseDiceCELoss(from_logits=False, num_classes=2)(labels, predictions)
+
+    assert observed == [np.dtype("int32")]
+
+
+@pytest.mark.unit
 def test_categorical_dice_ce_reduction_none_has_batch_class_shape():
     y_true_idx = np.array([[[[0], [1]], [[1], [2]]]], dtype=np.int32)
     y_true = ops.one_hot(as_tensor(np.squeeze(y_true_idx, axis=-1), dtype="int32"), num_classes=3)

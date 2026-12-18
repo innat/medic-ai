@@ -1,0 +1,174 @@
+"""Rank configurations using complete and comparable out-of-fold reports."""
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from itertools import combinations
+from pathlib import Path
+
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.ensembling import _score_configuration_ensemble
+from medicai.trainers.nnunet.evaluation import _foreground_targets, _summarize_scores
+
+
+def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -> dict:
+    metrics = record.get("metrics")
+    if not isinstance(metrics, dict) or metrics.keys() != targets.keys():
+        raise ValueError(f"Foreground targets in {path} do not match the manifest task.")
+    scores = {}
+    for name in targets:
+        values = metrics[name]
+        if not isinstance(values, dict) or not {"Dice", "IoU"} <= values.keys():
+            raise ValueError(f"Missing Dice or IoU for {name!r} in {path}.")
+        scores[name] = {}
+        for metric in ("Dice", "IoU"):
+            value = values[metric]
+            if value is not None and (type(value) not in (int, float) or not 0 <= value <= 1):
+                raise ValueError(f"Invalid {metric} for {name!r} in {path}: {value!r}.")
+            scores[name][metric] = value
+    return scores
+
+
+def _pool_fold_reports(
+    configuration: str, paths: Sequence[Path], manifest: DatasetManifest
+) -> tuple[dict, dict, dict, tuple[str, bool], dict]:
+    if not paths:
+        raise FileNotFoundError(f"No saved validation reports found for {configuration!r}.")
+    task = manifest.task.to_dict()
+    targets = _foreground_targets(manifest.task)
+    case_ids = {case.id for case in manifest.cases}
+    scores, assignments, references, fold_reports = {}, {}, {}, {}
+    records = {}
+    policies = set()
+    coverage_error = f"Reports for {configuration!r} must cover every manifest case exactly once."
+    for path in paths:
+        with path.open(encoding="utf-8") as stream:
+            report = json.load(stream)
+        if not isinstance(report, dict) or report.get("configuration") != configuration:
+            raise ValueError(f"Report {path} does not belong to {configuration!r}.")
+        if report.get("dataset") != manifest.name:
+            raise ValueError(f"Dataset recorded in {path} does not match the manifest dataset.")
+        if report.get("task") != task or list(report["task"]["regions"]) != list(task["regions"]):
+            raise ValueError(f"Task recorded in {path} does not match the manifest task.")
+        fold = report.get("fold")
+        if type(fold) is not int or fold < 0 or fold in fold_reports:
+            raise ValueError(f"Invalid or duplicate fold in report {path}.")
+        fold_reports[fold] = str(path)
+
+        checkpoint = report.get("checkpoint")
+        mirroring = report.get("mirroring")
+        if not isinstance(checkpoint, str) or not checkpoint or not isinstance(mirroring, bool):
+            raise ValueError(
+                f"Report {path} lacks checkpoint or mirroring details; rerun evaluate()."
+            )
+        checkpoint_kind = checkpoint.replace("\\", "/").rsplit("/", 1)[-1]
+        policies.add((checkpoint_kind, mirroring))
+        cases = report.get("metric_per_case")
+        if not isinstance(cases, list) or not cases:
+            raise ValueError(coverage_error)
+        for case in cases:
+            case_id = case.get("case_id") if isinstance(case, dict) else None
+            if not isinstance(case_id, str) or case_id not in case_ids or case_id in scores:
+                raise ValueError(coverage_error)
+            digest = case.get("reference_sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise ValueError(
+                    f"Report {path} lacks a valid reference checksum; rerun evaluate()."
+                )
+            scores[case_id] = _read_case_scores(case, targets, path)
+            assignments[case_id] = fold
+            references[case_id] = digest
+            records[case_id] = case
+
+    if scores.keys() != case_ids or len(fold_reports) < 2:
+        raise ValueError(coverage_error + " At least two non-empty folds are required.")
+    if len(policies) != 1:
+        raise ValueError("All reports must use the same checkpoint kind and mirroring policy.")
+    mean, foreground_mean = _summarize_scores([scores[case_id] for case_id in sorted(case_ids)])
+    if foreground_mean["Dice"] is None:
+        raise ValueError(f"Configuration {configuration!r} has no defined foreground Dice.")
+    ordered_folds = sorted(fold_reports)
+    result = {
+        "folds": ordered_folds,
+        "reports": [fold_reports[fold] for fold in ordered_folds],
+        "mean": mean,
+        "foreground_mean": foreground_mean,
+    }
+    return result, assignments, references, policies.pop(), records
+
+
+def _select_configuration(
+    manifest: DatasetManifest,
+    reports: Mapping[str, Sequence[Path]],
+    output_path: Path,
+    *,
+    ensembles: bool = False,
+) -> dict:
+    results = {}
+    records_by_config = {}
+    assignments = references = policy = None
+    for configuration, paths in reports.items():
+        result, candidate_assignments, candidate_references, candidate_policy, records = (
+            _pool_fold_reports(configuration, paths, manifest)
+        )
+        if assignments is None:
+            assignments, references, policy = (
+                candidate_assignments,
+                candidate_references,
+                candidate_policy,
+            )
+        else:
+            if assignments != candidate_assignments:
+                raise ValueError("Configurations must use the same held-out fold assignments.")
+            if references != candidate_references:
+                raise ValueError(
+                    "Configurations evaluated different reference files for the same cases."
+                )
+            if policy != candidate_policy:
+                raise ValueError(
+                    "All reports must use the same checkpoint kind and mirroring policy."
+                )
+        results[configuration] = result
+        records_by_config[configuration] = records
+    ranking = sorted(results, key=lambda name: -results[name]["foreground_mean"]["Dice"])
+    if output_path.resolve() in {path.resolve() for paths in reports.values() for path in paths}:
+        raise ValueError("The selection output cannot overwrite a validation report.")
+    ensemble_results = {}
+    if ensembles:
+        for first, second in combinations(results, 2):
+            name = f"{first}+{second}"
+            folder = output_path.parent / f"{output_path.stem}_ensembles" / name
+            result = _score_configuration_ensemble(
+                manifest, [records_by_config[first], records_by_config[second]], folder
+            )
+            result["configurations"] = [first, second]
+            ensemble_results[name] = result
+    candidates = {**results, **ensemble_results}
+    candidate_ranking = sorted(
+        (
+            name
+            for name, result in candidates.items()
+            if result["foreground_mean"]["Dice"] is not None
+        ),
+        key=lambda name: -candidates[name]["foreground_mean"]["Dice"],
+    )
+    winner = candidate_ranking[0]
+    selection = {
+        "dataset": manifest.name,
+        "task": manifest.task.to_dict(),
+        "selected_configuration": ranking[0],
+        "selected_candidate": winner,
+        "selected_configurations": candidates[winner].get("configurations", [winner]),
+        "metric": "foreground_mean.Dice",
+        "n_cases": len(assignments),
+        "checkpoint_kind": policy[0],
+        "mirroring": policy[1],
+        "ranking": ranking,
+        "candidate_ranking": candidate_ranking,
+        "configurations": results,
+        "ensembles": ensemble_results,
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w", encoding="utf-8") as stream:
+        json.dump(selection, stream, indent=2, allow_nan=False)
+    return selection
