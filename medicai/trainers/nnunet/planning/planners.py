@@ -1,202 +1,12 @@
 import math
 from collections.abc import Sequence
+from copy import copy
+from pathlib import Path
 
+import numpy as np
 
-def compute_patch_size(
-    median_shape: Sequence[int],
-    spacing: Sequence[float],
-    n_pooling: int,
-    max_patch_voxels: int = 128 * 128 * 128,
-    min_patch_size: int = 32,
-    anisotropy_threshold: float = 3.0,
-) -> list[int]:
-    """
-    Compute the patch size for a U-Net given median image shape.
-
-    Algorithm
-    ---------
-    1. Start from *median_shape* rounded to the nearest multiple of 2^n_pooling.
-    2. While total_voxels > max_patch_voxels, shrink the **largest** dimension
-       by one factor of 2 (halve it), skipping anisotropic axes first.
-    3. Enforce minimum size per dimension.
-
-    Parameters
-    ----------
-    median_shape       : [D, H, W] — median spatial size after resampling
-    spacing            : [dz, dy, dx] — voxel spacing (mm)
-    n_pooling          : number of pooling layers → patch dims must be divisible
-                         by ``2^n_pooling``
-    max_patch_voxels   : hard upper bound on patch volume (default 128³ ≈ 2 M)
-    min_patch_size     : minimum size per spatial dimension
-    anisotropy_threshold: axis is considered anisotropic if its spacing is
-                          > threshold × min_spacing
-
-    Returns
-    -------
-    list[int] patch size [D, H, W]
-    """
-    factor = 2**n_pooling
-    median_shape = list(median_shape)
-    spacing = list(spacing)
-
-    assert len(median_shape) == len(
-        spacing
-    ), f"median_shape length ({len(median_shape)}) must match spacing length ({len(spacing)})"
-    ndim = len(median_shape)
-
-    # 1. Round UP to nearest multiple of factor
-    patch = [_round_to_multiple(s, factor) for s in median_shape]
-    patch = [max(p, factor) for p in patch]  # ensure at least one pool step
-
-    # 2. Identify anisotropic axes (those with much larger spacing)
-    min_spacing = min(spacing)
-    is_anisotropic = [sp / min_spacing > anisotropy_threshold for sp in spacing]
-
-    # 3. Shrink until fits in memory — prefer shrinking anisotropic axes first
-    for _ in range(100):  # safety max iterations
-        total = _volume(patch)
-        if total <= max_patch_voxels:
-            break
-
-        # Try shrinking the largest dimension
-        # Prefer anisotropic (low-res) axes
-        dim_order = _get_shrink_order(patch, spacing, is_anisotropic)
-
-        for ax in dim_order:
-            new_size = patch[ax] - factor
-            if new_size >= max(min_patch_size, factor):
-                patch[ax] = new_size
-                break
-        else:
-            # Can't shrink further — accept current patch
-            break
-
-    # 4. Clamp to median shape (don't exceed actual image)
-    patch = [
-        min(p, _round_to_multiple(s, factor)) for p, s in zip(patch, median_shape, strict=True)
-    ]
-    patch = [max(p, factor) for p in patch]
-
-    return patch
-
-
-def compute_n_pooling(
-    patch_size: Sequence[int],
-    min_feature_map_size: int = 4,
-    max_pooling: int = 6,
-) -> int:
-    """
-    Determine how many pooling layers can be applied given the patch size.
-
-    The smallest spatial dimension after n_pooling halves must be ≥ min_feature_map_size.
-    """
-    min_dim = min(patch_size)
-    n = 0
-    while n < max_pooling:
-        if min_dim // (2 ** (n + 1)) < min_feature_map_size:
-            break
-        n += 1
-    return max(n, 1)  # at least 1 pooling layer
-
-
-def compute_pool_op_kernel_sizes(
-    patch_size: Sequence[int],
-    n_pooling: int,
-    spacing: Sequence[float],
-    anisotropy_threshold: float = 3.0,
-) -> list[list[int]]:
-    """
-    Compute per-stage pooling kernel sizes.
-
-    For isotropic data: 2×2×2 at every level.
-    For anisotropic data: pool in-plane (2×2×1) until the anisotropic axis
-    catches up, then switch to 2×2×2.
-
-    Returns list of length n_pooling, each element [kD, kH, kW].
-    """
-    spacing = list(spacing)
-    ndim = len(spacing)
-    min_spacing = min(spacing)
-    is_anisotropic = [sp / min_spacing > anisotropy_threshold for sp in spacing]
-
-    current_spacing = spacing[:]
-    kernels = []
-
-    for _ in range(n_pooling):
-        kernel = []
-        for ax in range(ndim):
-            if is_anisotropic[ax]:
-                # Don't pool this axis yet
-                kernel.append(1)
-            else:
-                kernel.append(2)
-        kernels.append(kernel)
-
-        # Update current spacing after pooling
-        current_spacing = [current_spacing[ax] * kernel[ax] for ax in range(ndim)]
-        # Re-evaluate anisotropy with updated spacings
-        min_sp = min(current_spacing)
-        is_anisotropic = [sp / min_sp > anisotropy_threshold for sp in current_spacing]
-
-    return kernels
-
-
-def compute_anisotropic_kernel_sizes(
-    n_pooling: int,
-    spacing: Sequence[float],
-    anisotropy_threshold: float = 3.0,
-) -> list[list[int]]:
-    """
-    Compute convolution kernel sizes per stage, using 1×3×3 for anisotropic
-    axes (thick slices) and 3×3×3 otherwise.
-    """
-    spacing = list(spacing)
-    min_spacing = min(spacing)
-
-    kernels = []
-    for _ in range(n_pooling + 1):  # +1 for bottleneck
-        is_aniso = [sp / min_spacing > anisotropy_threshold for sp in spacing]
-        kernel = [1 if iso else 3 for iso in is_aniso]
-        kernels.append(kernel)
-
-    return kernels
-
-
-# Helpers
-
-
-def _round_to_multiple(value: int, multiple: int) -> int:
-    """Round *value* up to nearest *multiple*."""
-    return math.ceil(value / multiple) * multiple
-
-
-def _volume(patch: list[int]) -> int:
-    result = 1
-    for d in patch:
-        result *= d
-    return result
-
-
-def _get_shrink_order(
-    patch: list[int],
-    spacing: list[float],
-    is_anisotropic: list[bool],
-) -> list[int]:
-    """
-    Return axis indices in the order we should try to shrink.
-
-    Priority:
-      1. Anisotropic axes (low-res, large spacing)
-      2. Then by largest patch dimension (shrink biggest first)
-    """
-    # Score: (is_isotropic, -patch_size)  → sort ascending
-    # anisotropic axes get is_isotropic=0, isotropic get 1
-    scored = [(0 if is_anisotropic[i] else 1, -patch[i], i) for i in range(len(patch))]
-    scored.sort()
-    return [item[2] for item in scored]
-
-
-import math
+from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
+from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
 
 # Constants (tunable)
 
@@ -309,13 +119,6 @@ def estimate_2d_batch_size(
     return bs
 
 
-from pathlib import Path
-
-import numpy as np
-
-from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
-from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
-
 # nnU-Net heuristic constants
 
 # Maximum number of voxels per 3D patch (≈ GPU memory governor)
@@ -337,6 +140,66 @@ MIN_FEATURE_MAP_SIZE = 4
 DEFAULT_GPU_GB = 8.0
 
 
+def _patch_topology(
+    shape: Sequence[int], spacing: Sequence[float]
+) -> tuple[list[list[int]], list[list[int]]]:
+    rank = len(shape)
+    sizes = list(shape)
+    steps = list(spacing)
+    pool_counts = [0] * rank
+    kernel = [1] * rank
+    strides, kernels = [], []
+    while True:
+        eligible = [
+            i for i in range(rank) if sizes[i] >= 2 * MIN_FEATURE_MAP_SIZE and pool_counts[i] < 6
+        ]
+        if not eligible:
+            break
+        finest = min(steps[i] for i in eligible)
+        pooled = [i for i in eligible if steps[i] < 2 * finest]
+        if len(pooled) == 1 and sizes[pooled[0]] < 3 * MIN_FEATURE_MAP_SIZE:
+            break
+        kernel = [3 if step < 2 * min(steps) else k for step, k in zip(steps, kernel, strict=True)]
+        kernels.append(kernel)
+        strides.append([2 if i in pooled else 1 for i in range(rank)])
+        for i in pooled:
+            steps[i] *= 2
+            sizes[i] = (sizes[i] + 1) // 2
+            pool_counts[i] += 1
+    if not strides:
+        # Keep a decoder and final head even for images too small to downsample.
+        strides.append([1] * rank)
+        kernels.append([3 if step < 2 * min(spacing) else 1 for step in spacing])
+    return strides, [*kernels, [3] * rank]
+
+
+def _plan_patch_topology(
+    median_shape: Sequence[int], spacing: Sequence[float], max_voxels: int
+) -> tuple[list[int], list[list[int]], list[list[int]]]:
+    """Fit a roughly equal physical extent per axis, then make it stride-divisible."""
+    patch = list(median_shape)
+    if math.prod(patch) > max_voxels:
+        low, high = 0.0, max(size * step for size, step in zip(patch, spacing, strict=True))
+        patch = [1] * len(median_shape)
+        for _ in range(40):
+            extent = (low + high) / 2
+            candidate = [
+                min(size, max(1, int(extent / step)))
+                for size, step in zip(median_shape, spacing, strict=True)
+            ]
+            if math.prod(candidate) <= max_voxels:
+                patch, low = candidate, extent
+            else:
+                high = extent
+    while True:
+        strides, kernels = _patch_topology(patch, spacing)
+        factors = [math.prod(axis) for axis in zip(*strides, strict=True)]
+        aligned = [size - size % factor for size, factor in zip(patch, factors, strict=True)]
+        if aligned == patch:
+            return patch, strides, kernels
+        patch = aligned
+
+
 def _resolve_output_activation(task_type: str) -> str:
     if task_type in {"binary", "multi-label"}:
         return "sigmoid"
@@ -347,30 +210,19 @@ def _resolve_output_activation(task_type: str) -> str:
 
 
 def _compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
-    """
-    Compute target spacing following nnU-Net rules:
-      - For isotropic data: median spacing across all cases
-      - For anisotropic data: keep the in-plane (high-res) spacing at the
-        median, but raise the anisotropic axis to the 10th percentile of
-        that axis's spacing (avoid resampling to very thin slices)
-
-    Returns [dz, dy, dx] in mm.
-    """
-    spacings = np.array(fingerprint.spacings, dtype=np.float32)  # [N, 3]
-    median_spacing = np.median(spacings, axis=0).tolist()
-
-    if not fingerprint.is_anisotropic:
-        return [float(x) for x in median_spacing]
-
-    # Anisotropic: find the thick axis (largest median spacing)
-    thick_ax = int(np.argmax(median_spacing))
-
-    # Use 10th percentile for the thick axis so we don't over-upsample
-    p10 = float(np.percentile(spacings[:, thick_ax], 10))
-    target = list(float(x) for x in median_spacing)
-    target[thick_ax] = p10  # target is FINER than median for thick axis
-
-    return target
+    """Use median spacing, refining a coarse axis only if it has few voxels."""
+    spacings = np.asarray(fingerprint.spacings, dtype=float)
+    target = np.median(spacings, axis=0)
+    thick_axis = int(np.argmax(target))
+    other_axes = [i for i in range(fingerprint.spatial_dims) if i != thick_axis]
+    size = fingerprint.median_size
+    finest_allowed = max(target[other_axes])
+    if target[thick_axis] > 3 * finest_allowed and (
+        3 * size[thick_axis] < min(size[i] for i in other_axes)
+    ):
+        p10 = float(np.percentile(spacings[:, thick_axis], 10))
+        target[thick_axis] = p10 if p10 >= finest_allowed else finest_allowed + 1e-5
+    return target.tolist()
 
 
 # 3D network planning
@@ -386,36 +238,11 @@ def _plan_3d(
 ) -> NetworkConfig:
     """Build a NetworkConfig for a 3D U-Net."""
 
-    # Compute expected median shape at target_spacing
     median_shape = _resampled_median_shape(fingerprint, target_spacing)
-
-    # Determine pooling depth
-    n_pooling = compute_n_pooling(median_shape, min_feature_map_size=MIN_FEATURE_MAP_SIZE)
-
-    # Compute patch size
-    patch_size = compute_patch_size(
-        median_shape=median_shape,
-        spacing=target_spacing,
-        n_pooling=n_pooling,
-        max_patch_voxels=max_voxels,
+    patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
+        median_shape, target_spacing, max_voxels
     )
-
-    # Re-derive n_pooling based on actual patch (might be smaller)
-    n_pooling = compute_n_pooling(patch_size)
-
-    # Pool op kernels per stage
-    pool_kernels = compute_pool_op_kernel_sizes(
-        patch_size=patch_size,
-        n_pooling=n_pooling,
-        spacing=target_spacing,
-    )
-
-    # Convolution kernel sizes (anisotropy-aware)
-    conv_kernels = compute_anisotropic_kernel_sizes(n_pooling=n_pooling, spacing=target_spacing)
-    # Use first conv kernel as the representative kernel size.
-    # NOTE: This is informational only. The actual model in dynamic_unet.py
-    # derives per-stage kernels independently from pool_op_kernel_sizes.
-    kernel_size = conv_kernels[0] if len(conv_kernels) > 0 else [3, 3, 3]
+    n_pooling = len(pool_kernels)
 
     # Batch size
     batch_size = estimate_batch_size(
@@ -434,8 +261,9 @@ def _plan_3d(
         n_pooling=n_pooling,
         base_filters=DEFAULT_BASE_FILTERS,
         max_filters=DEFAULT_MAX_FILTERS,
-        kernel_size=kernel_size,
+        kernel_size=conv_kernels[0],
         pool_op_kernel_sizes=pool_kernels,
+        conv_kernel_sizes=conv_kernels,
         conv_per_stage=2,
         deep_supervision=True,
         n_classes=fingerprint.output_channels,
@@ -456,32 +284,12 @@ def _plan_2d(
 ) -> NetworkConfig:
     """Build a NetworkConfig for a 2D U-Net (slices)."""
 
-    if fingerprint.spatial_dims == 2:
-        median_shape_2d = list(fingerprint.median_size)
-        target_spacing_2d = list(target_spacing)
-        original_spacing_2d = list(fingerprint.median_spacing)
-    else:
-        median_shape_2d = fingerprint.median_size[1:]
-        target_spacing_2d = target_spacing[1:]
-        original_spacing_2d = fingerprint.median_spacing[1:]
-
-    # Recompute 2D shape at target in-plane spacing
-    factors_2d = compute_zoom_factors(original_spacing_2d, target_spacing_2d)
-    median_shape_2d = [
-        max(1, int(round(s * f))) for s, f in zip(median_shape_2d, factors_2d, strict=True)
-    ]
-
-    n_pooling = compute_n_pooling(median_shape_2d)
-    patch_2d = compute_patch_size(
-        median_shape=median_shape_2d,
-        spacing=target_spacing_2d,
-        n_pooling=n_pooling,
-        max_patch_voxels=MAX_VOXELS_2D,
+    median_shape_2d = _resampled_median_shape(fingerprint, target_spacing)[-2:]
+    target_spacing_2d = target_spacing[-2:]
+    patch_2d, pool_kernels, conv_kernels = _plan_patch_topology(
+        median_shape_2d, target_spacing_2d, MAX_VOXELS_2D
     )
-
-    pool_kernels = []
-    for _ in range(n_pooling):
-        pool_kernels.append([2, 2])
+    n_pooling = len(pool_kernels)
 
     batch_size = estimate_2d_batch_size(
         patch_size=patch_2d,
@@ -499,8 +307,9 @@ def _plan_2d(
         n_pooling=n_pooling,
         base_filters=DEFAULT_BASE_FILTERS,
         max_filters=DEFAULT_MAX_FILTERS,
-        kernel_size=[3, 3],
+        kernel_size=conv_kernels[0],
         pool_op_kernel_sizes=pool_kernels,
+        conv_kernel_sizes=conv_kernels,
         conv_per_stage=2,
         deep_supervision=True,
         n_classes=fingerprint.output_channels,
@@ -585,10 +394,22 @@ class nnUNetPlanner:
 
     def plan(self, output_path: str | Path | None = None) -> nnUNetPlan:
         """Run the full planning pipeline."""
-        fp = self.fp
+        target_spacing = _compute_target_spacing(self.fp)
+        order = list(range(self.fp.spatial_dims))
+        if self.fp.spatial_dims == 3:
+            thick_axis = max(order, key=target_spacing.__getitem__)
+            order.remove(thick_axis)
+            order.insert(0, thick_axis)
 
-        # Target spacing
-        target_spacing = _compute_target_spacing(fp)
+        def reorder(values):
+            return [values[i] for i in order]
+
+        fp = copy(self.fp)
+        fp.sizes = [reorder(shape) for shape in fp.sizes]
+        fp.spacings = [reorder(spacing) for spacing in fp.spacings]
+        fp.median_size = reorder(fp.median_size)
+        fp.median_spacing = reorder(fp.median_spacing)
+        target_spacing = reorder(target_spacing)
 
         plan_3d_fullres = None
         plan_3d_lowres = None
@@ -639,6 +460,15 @@ class nnUNetPlanner:
                 mixed_precision=self.mixed_precision,
             )
 
+        # For slice training, still count all voxels in the source volumes.
+        for config, spacing in (
+            (plan_2d, target_spacing),
+            (plan_3d_fullres, target_spacing),
+            (plan_3d_lowres, plan_3d_lowres.target_spacing if plan_3d_lowres else target_spacing),
+        ):
+            if config is not None:
+                _cap_batch_coverage(config, fp, spacing)
+
         # Normalization schemes
         norm_schemes = _select_normalization_schemes(fp)
 
@@ -654,6 +484,7 @@ class nnUNetPlanner:
             dataset_name=fp.dataset_name,
             network_type=network_type,
             target_spacing=target_spacing,
+            transpose_forward=order,
             plan_3d_fullres=plan_3d_fullres,
             plan_3d_lowres=plan_3d_lowres,
             plan_2d=plan_2d,
@@ -703,11 +534,27 @@ def _resampled_median_shape(
     target_spacing: list[float],
 ) -> list[int]:
     """Compute the median image shape after resampling to *target_spacing*."""
-    factors = compute_zoom_factors(fingerprint.median_spacing, target_spacing)
-    new_shape = [
-        max(1, int(round(s * f))) for s, f in zip(fingerprint.median_size, factors, strict=True)
-    ]
-    return new_shape
+    if fingerprint.sizes and len(fingerprint.sizes) == len(fingerprint.spacings):
+        shapes = [
+            compute_new_shape_after_resample(shape, spacing, target_spacing)
+            for shape, spacing in zip(fingerprint.sizes, fingerprint.spacings, strict=True)
+        ]
+        return [max(1, round(float(size))) for size in np.median(shapes, axis=0)]
+    return compute_new_shape_after_resample(
+        fingerprint.median_size, fingerprint.median_spacing, target_spacing
+    )
+
+
+def _cap_batch_coverage(
+    config: NetworkConfig, fingerprint: DatasetFingerprint, target_spacing: list[float]
+) -> None:
+    """Limit a batch to about 5% of the resampled dataset, with a minimum of two."""
+    if fingerprint.n_cases < 1:
+        return
+    median_shape = _resampled_median_shape(fingerprint, target_spacing)
+    dataset_voxels = fingerprint.n_cases * math.prod(median_shape)
+    coverage_limit = round(0.05 * dataset_voxels / math.prod(config.patch_size))
+    config.batch_size = max(2, min(config.batch_size, coverage_limit))
 
 
 # Expose helper for patch_size_planner (avoid circular import)

@@ -26,7 +26,7 @@ class UNet(keras.Model):
                           If None, all stages use 2×2×2 (or 2×2 for 2D)
     conv_kernel_sizes   : per-stage conv kernel sizes; same length as n_pooling+1
                           If None, all stages use 3×3×3 (or 3×3)
-    deep_supervision    : return multi-scale outputs during training
+    deep_supervision    : return named multi-scale outputs in training and evaluation
     negative_slope      : LeakyReLU slope
     """
 
@@ -125,17 +125,17 @@ class UNet(keras.Model):
             self.seg_heads.append(head)
 
     def call(self, x, training=False):
-        """
-        Forward pass.
+        """Return segmentation outputs for a channel-last patch batch.
 
-        Parameters
-        ----------
-        x : tensor [B, *spatial, C]  — channel-last convention
+        Args:
+            x: A 2D ``(B, H, W, C)`` or 3D ``(B, D, H, W, C)`` batch.
+            training: Whether layers execute in training mode.
 
-        Returns
-        -------
-        training=True  : list of [full_res, half_res, …] softmax maps
-        training=False : single full-resolution softmax map
+        Returns:
+            A full-resolution segmentation tensor, or a mapping with
+            ``final`` and lower-resolution ``aux_*`` tensors when deep
+            supervision is enabled. Training and evaluation share the
+            output structure so Keras can match losses and targets.
         """
         # Stem
         x = self.stem(x, training=training)
@@ -163,21 +163,12 @@ class UNet(keras.Model):
             seg_outputs.append(out)
 
         # Full resolution is LAST decoder output (index -1)
-        if training and self.deep_supervision:
-            # Return a dictionary of outputs for Keras 3 multi-output training.
-            # Official nnU-Net evaluates deep supervision at native downsampled shapes
-            # to save computation and prevent interpolation artifacts on logits.
-            out_dict = {"final": seg_outputs[-1]}
-            
-            # The remaining outputs are sorted from lowest to 2nd highest.
-            # We reverse them so aux_0 is the 2nd highest, aux_1 is 3rd highest, etc.
-            remaining = seg_outputs[:-1][::-1]
-            for i, out in enumerate(remaining):
-                out_dict[f"aux_{i}"] = out
-                
-            return out_dict
-        else:
-            return seg_outputs[-1]  # single full-resolution output
+        if self.deep_supervision:
+            outputs = {"final": seg_outputs[-1]}
+            for i, output in enumerate(reversed(seg_outputs[:-1])):
+                outputs[f"aux_{i}"] = output
+            return outputs
+        return seg_outputs[-1]
 
     def get_config(self):
         config = super().get_config()

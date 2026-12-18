@@ -72,6 +72,13 @@ and `DatasetManifest` below.
 | `ignore_class_ids` | Optional | Label IDs excluded from loss/metrics. |
 | `target_class_ids` | Optional | Foreground label IDs included in the target/loss/metric contract. |
 
+For region-based tasks with `ignore_class_ids`, cached targets append a
+valid-voxel channel after the region channels. A value of 1 marks a voxel
+included in supervision and 0 masks it out, including padded voxels. The
+model still predicts one channel per region. Built-in losses and metrics
+consume this mask, and custom replacements receive the same target format.
+Rerun preprocessing to refresh older region caches with ignore IDs.
+
 Binary example:
 
 ```python
@@ -251,10 +258,19 @@ heuristics derive the configurations and their settings. The planner
 implementation can be overridden (for example, with a residual-encoder
 preset), but users normally leave it at the default. Planning retains all
 suitable configurations proposed by the planner; not every dataset gets every
-configuration. MedicAI records a recommended configuration for `train()` to
-use when `configuration="auto"`. The planner currently uses its built-in
-resource assumptions rather than detecting the runtime accelerator. TODO: add
-reliable device-aware resource estimation across supported accelerators.
+configuration. MedicAI records a recommended configuration; use
+`set_configuration()` to choose a different one before training. The planner
+caps batch size at approximately 5% of estimated dataset voxels per batch,
+with a minimum batch size of two. Slice-based 2D planning counts the voxels
+across the whole training volumes. Patches aim for a similar physical extent
+along each axis, within the voxel budget and training image sizes. The plan
+saves both per-stage strides and convolution kernels. For 3D volumes, it puts
+the coarsest axis first so the 2D configuration works on the finer in-plane
+slices. These settings affect new plans; keep the original plan when loading
+an existing checkpoint. Resource estimation uses built-in assumptions rather
+than detecting the runtime accelerator. Planned patch and batch sizes are
+not a VRAM guarantee: actual peak memory depends on the backend, precision,
+and runtime workspace allocations.
 
 The plan is saved to `<input_path>/nnunet_plans.json`.
 
@@ -278,10 +294,11 @@ print(preprocess_report)
 
 The cache is stored below `<input_path>/preprocessed/<configuration>/`; each
 case has an `.npz` array file and a properties JSON sidecar. Properties retain
-source geometry and preprocessing provenance. Patch size is consumed later by
-the model and sampler; changing only patch size may permit reuse of the
-full-volume cache, while changing spacing, normalization, crop, or resampling
-requires preprocessing again.
+source geometry and preprocessing provenance. Arrays follow the planned axis
+order; prediction reverses that order before writing source-space outputs.
+Changing only patch size may permit reuse of the full-volume cache. Changing
+the axis order, spacing, normalization, crop, or resampling requires
+preprocessing again.
 
 ## Workflow Choices
 
@@ -309,35 +326,154 @@ history = pipeline.train(
 )
 ```
 
-Then predict:
+To score the fold on its held-out **full volumes**, run:
 
 ```python
-pipeline.predict(
-    input_path="/data/new_case.nii.gz",
-    output_path="/experiments/my_dataset/predictions/new_case.nii.gz",
+report = pipeline.evaluate(
     fold=0,
-    configuration="auto",
+    checkpoint="final",       # Optional; defaults to the final checkpoint.
+    output_path=None,         # Optional; defaults to validation/ beside the weights.
+    save_probabilities=True,  # Optional; defaults to False.
+    mirroring=False,          # Optional; set True for test-time mirroring.
+)
+print(report["foreground_mean"])
+```
+
+Use the same training manifest and configuration. The checkpoint determines
+the validation cases; you do not pass the split again. The report and
+`summary.json` contain per-case foreground Dice, IoU, and voxel counts;
+`mean` averages cases per target, and `foreground_mean` averages the defined
+foreground target means. Ignore IDs are masked using the reference. An empty
+prediction and reference yields `null` and is excluded from averages. Region
+scores use each declared label union in the saved hard segmentation, not a
+separate threshold of the probability archive. These full-volume metrics
+are distinct from patch metrics logged by `train()`.
+
+### Compare Trained Configurations
+
+Train and run `evaluate(fold=...)` for **every** fold of each candidate. Use
+the same cross-validation split, checkpoint kind, and mirroring setting for
+the comparison. Then rank the saved reports without reloading any models:
+
+```python
+selection = pipeline.select_best_configuration(["2d", "3d_fullres"])
+print(selection["ranking"])
+pipeline.set_configuration(selection["selected_configuration"])
+```
+
+Selection checks complete exactly-once case coverage, matched fold assignments
+and reference checksums, and compatible task and inference settings. It pools
+per-case results before averaging foreground targets, so folds of different
+sizes do not get equal weight. Exact ties follow plan order. The recommendation
+and evidence are written to `configuration_selection.json`; selection itself
+does not change the current configuration or saved plan.
+
+Omit `configurations` to compare all planned configurations at their default
+validation locations. If reports were saved in different directories, pass
+`reports={"2d": [path0, path1, ...], "3d_fullres": [path0, path1, ...]}`
+instead. Use `output_path` to override the selection JSON destination. If older
+reports lack the reference checksums or inference settings, rerun `evaluate()`.
+
+### Compare Ensembles And Fit Cleanup
+
+Save probabilities with `evaluate(fold=..., save_probabilities=True)` for
+every fold of every candidate. Then compare standalone configurations and
+every pair of candidates on the same held-out cases:
+
+```python
+selection = pipeline.select_best_configuration(["2d", "3d_fullres"], ensembles=True)
+print(selection["selected_configurations"])
+recipe = pipeline.fit_postprocessing()
+print(recipe["rules"])
+```
+
+Pairwise ensembles average source-space probabilities before decoding and
+require the same voxel shape, affine, and channel order. `selected_configuration`
+still identifies the best standalone candidate; `selected_configurations`
+contains the actual winner's member or members. Postprocessing fits on that
+winner's held-out hard maps. It tries keeping the largest connected foreground
+component, then tries each class or region in order when there is more than one.
+The foreground rule must improve macro Dice without reducing any defined target
+score; each class or region rule must improve its own Dice. The JSON recipe
+can be empty when cleanup is not helpful. It is saved under `postprocessing/`
+beside the default selection report, along with the cleaned validation maps.
+
+For a new case, save predictions from the selected configuration or members.
+For a winning pair, merge the two configurations' probability archives for
+that same case. Replay the learned rules separately on the resulting hard map:
+
+```python
+pipeline.ensemble_predictions(
+    ["predictions/case_2d.npz", "predictions/case_3d.npz"],
+    "predictions/case_ensemble.nii.gz",
+)
+pipeline.apply_postprocessing(
+    "predictions/case_ensemble.nii.gz", "predictions/case_cleaned.nii.gz"
 )
 ```
 
-Current prediction writes a hard segmentation map. Full training-equivalent
-preprocessing/inverse geometry, probability export, and fold ensembling are
-still incomplete. Also, the current prediction entry point accepts one image
-path; do not assume it handles a multi-modality list like `CaseRecord.image`.
+If a standalone configuration won, apply the recipe to its prediction without
+the merge. For a selection report or recipe saved elsewhere, pass its path
+explicitly to `fit_postprocessing()` or `apply_postprocessing()`.
+
+For an unlabeled new case, predict instead:
+
+```python
+pipeline.predict(
+    input_path="/data/new_case_ct.nii.gz",
+    output_path="/experiments/my_dataset/predictions/new_case.nii.gz",
+    folds=0,
+    checkpoint="best",
+    probabilities_path="/experiments/my_dataset/predictions/new_case.npz",  # Optional.
+)
+```
+
+Use the trained configuration, selecting it with `pipeline.set_configuration(...)`
+if reopening a pipeline whose plan recommends a different configuration. The
+prediction case does not need a label or manifest entry. Its input modalities
+must have the same shape and affine. For a multimodal task, pass all named
+modalities, such as `{"T1": "case_t1.nii.gz", "T2": "case_t2.nii.gz"}` for a
+manifest declaring `T1` and `T2`. Prediction shares training preprocessing,
+tiles the volume (or slices for the `2d` configuration), and writes the hard
+segmentation in source NIfTI geometry. The optional `.npz` contains
+`probabilities` in NIfTI voxel order `(X, Y, Z, C)`, `affine`, and ordered
+`channel_names` as well as the contributing `folds`. It preserves overlapping
+region probabilities even when the hard map collapses them. This path supports
+3D NIfTI inputs; TIFF/array export is not yet supported.
+
+For fold ensembling, use `folds=[0, 1, 2]` or `folds="all"` on the same call.
+`"all"` discovers the selected checkpoint under the current configuration,
+so use an explicit list if every named fold must be present. The folds must
+have been trained with the same task, normalization, and preprocessing plan.
+Prediction preprocesses once, loads folds one at a time, and averages their
+probabilities before restoring the source geometry and decoding. Older
+checkpoints without the recorded ensemble contract still support single-fold
+prediction. Use `evaluate(fold=...)` for cross-validation: comparing a fold
+ensemble with a case seen by any contributing model is not held-out evaluation.
+
+Pass `mirroring=True` to `predict()` or `evaluate()` to average each window's
+original prediction and all combinations of its recorded training flips.
+Flipped predictions are mapped back before blending. With the default
+training axes, this uses 4 model calls per 2D window or 8 per 3D window rather
+than one. Older checkpoints and custom-input runs without mirror metadata can
+still be used with `mirroring=False`. Evaluation records the axes used in
+`summary.json`; use separate `output_path` directories when comparing mirrored
+and unmirrored results.
 
 `predict()` arguments:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `input_path` | Required | One input image path. Current API limitation: one path only. |
-| `output_path` | Required | Destination path for the predicted hard segmentation map. |
-| `fold` | `0` | Trained fold whose default checkpoint is loaded. |
-| `configuration` | `"auto"` | Configuration to load; auto uses the compiled configuration when available, otherwise the plan recommendation. |
-| `model_weights_path` | `None` | Optional explicit weights path; otherwise use the pipeline checkpoint path. |
-| `overlap` | `0.5` | Sliding-window overlap for 3D inference. |
+| `input_path` | Required | One path, a list in manifest modality order, or a mapping keyed by modality name. |
+| `output_path` | Required | Destination `.nii` or `.nii.gz` for the hard segmentation. |
+| `folds` | `0` | One fold ID, a list of distinct IDs, or `"all"` available folds. |
+| `checkpoint` | `"best"` | `"best"`, `"final"`, or `"latest"` for all folds. An explicit weights path is single-fold only. |
+| `probabilities_path` | `None` | Optional `.npz` for source-space probabilities and metadata. |
+| `overlap` | `0.5` | Sliding-window overlap for either configuration. |
 | `mode` | `"gaussian"` | Sliding-window blending mode. |
 | `padding_mode` | `"constant"` | Sliding-window padding mode. |
 | `cval` | `0.0` | Constant value used when `padding_mode="constant"`. |
+| `mirroring` | `False` | Average the original and mirrored predictions on the checkpoint's training axes. |
 
 ## Workflow B: Preprocess Now, Train Later
 
@@ -406,6 +542,19 @@ planned configuration, and `num_threads`/`seed` control the PyGrain stream.
 Pass the same `cross_validation` object and `fold` to `train()` to inspect its
 exact training fold. Batch size and epoch iteration count come from the
 plan/sampler, not user arguments.
+
+Training patch augmentation runs on CPU. nnU-Net compiles its transform
+chain by default on JAX and uses eager transforms on TensorFlow and Torch.
+This is separate from the model's `compile(jit_compile=...)` option. When
+the joint affine gate is off, nnU-Net skips resampling both the image and
+label; flips and the final crop still run. The gate preserves its per-patch
+probability, but the seeded augmentation sequence differs from older runs.
+
+Binary and sparse multiclass targets are `int32` batches with one trailing
+channel: `(B, H, W, 1)` or `(B, D, H, W, 1)`. Multiclass predictions still
+have one channel per class. Region targets have one channel per region, plus
+a validity channel when ignore IDs are configured. With deep supervision,
+label batches are dictionaries keyed by `final` and the auxiliary outputs.
 
 ## Workflow C: Resume Interrupted Training
 
@@ -546,11 +695,14 @@ provenance:
 ```python
 model = pipeline.load_model(fold=0, checkpoint="best")
 patch_outputs = model(preprocessed_patch_batch, training=False)
+patch_probabilities = patch_outputs["final"] if isinstance(patch_outputs, dict) else patch_outputs
 print(model.nnunet_output_spec)
 ```
 
-Use `pipeline.predict()` for preprocessing, sliding-window inference, geometry
-restoration, and segmentation output instead.
+With deep supervision enabled, the model returns `final` and `aux_*` outputs
+during both training and evaluation. For registered 3D NIfTI inputs,
+`predict()` preprocesses the volume, uses the full-resolution head for
+sliding-window inference, and restores the source shape and affine.
 
 At this point, the complete workflow is implemented through the training
 boundary: manifest, analysis, planning, preprocessing, cache loading, network
@@ -561,9 +713,13 @@ parity, not dataset preparation.
 `train()` follows the Keras fit pattern with `epochs`, `callbacks`, `x`,
 `validation_data`, and additional Keras `Model.fit()` keyword arguments. The
 pipeline owns patch batch size and steps per epoch; neither can be overridden.
-Internally generated random-patch streams use the nnU-Net iteration-based
-epoch length, not `number_of_cases // batch_size`. Use callbacks to customize
-fit-time behavior such as learning-rate schedules.
+Internally generated random-patch streams default to 250 training batches
+and 50 validation batches per epoch, not `number_of_cases // batch_size`.
+Pass `validation_steps` to change the validation count. Use callbacks to
+customize fit-time behavior such as learning-rate schedules.
+The sampler can retain up to two decompressed cases per stream to avoid
+reopening archives for every patch. If both cases would exceed 256 MiB of
+retained arrays, it keeps only the most recent one.
 
 ### Cross-Validation Strategies
 
@@ -668,10 +824,22 @@ provenance for resume checks.
 
 - Planner heuristics and online augmentation are not yet fully at official
   nnU-Net v2 feature parity.
-- Validation evaluation, fold ensembling, and learned postprocessing are not
-  yet one complete public workflow.
-- Prediction does not yet apply the full cached preprocessing and inverse
-  geometry path and currently exports hard labels rather than region
-  probability maps.
+- Full-volume evaluation is currently single-fold and NIfTI-only. Selection
+  compares standalone configurations and optionally pairwise ensembles;
+  learned cleanup is limited to largest connected components.
 - Cascade training/inference and exact augmentation RNG replay remain
   incomplete.
+
+## Next Steps
+
+- Measure the affine skip and JAX augmentation JIT on matched BraTS folds.
+  Report first- and warm-epoch times separately so compilation and CPU
+  augmentation costs are visible.
+- Calibrate 3D patch and batch planning against measured allocator usage.
+  Validate isotropic and thick-slice plans on each backend before changing
+  defaults; keep existing plans and checkpoints reusable.
+- Close augmentation parity gaps: independent rotation and scale gates
+  with one resampling pass, the remaining intensity transforms, and
+  simulated low resolution.
+- Verify anisotropic resampling and source-space round trips across
+  supported formats, then complete the low-resolution cascade workflow.

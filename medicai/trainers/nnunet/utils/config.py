@@ -113,7 +113,12 @@ class DatasetFingerprint:
 
 
 class NetworkConfig:
-    """Architecture parameters for one U-Net configuration."""
+    """Architecture parameters for one U-Net configuration.
+
+    ``pool_op_kernel_sizes`` contains one stride per downsampling stage.
+    ``conv_kernel_sizes``, when supplied, includes the bottleneck kernel too.
+    Both follow the planned spatial axis order.
+    """
 
     def __init__(
         self,
@@ -131,6 +136,7 @@ class NetworkConfig:
         n_modalities=1,
         output_activation="softmax",
         target_spacing=None,
+        conv_kernel_sizes=None,
     ):
         self.spatial_dims = spatial_dims
         self.patch_size = patch_size if patch_size is not None else [128, 128, 128]
@@ -146,14 +152,23 @@ class NetworkConfig:
         self.n_modalities = n_modalities
         self.output_activation = output_activation
         self.target_spacing = target_spacing
+        self.conv_kernel_sizes = conv_kernel_sizes
 
     def to_dict(self):
-        return vars(self)
+        config = vars(self).copy()
+        if self.conv_kernel_sizes is None:
+            config.pop("conv_kernel_sizes")
+        return config
 
 
 class PreprocessedCaseProperties:
     """
     Metadata required to invert preprocessing and drive patch sampling.
+
+    Original shape, spacing and bounding box use the reader's spatial axes.
+    The source affine is kept in file order. Resampled and cropped shapes,
+    target spacing and class locations use the axes specified by
+    ``transpose_forward``.
     """
 
     def __init__(
@@ -177,6 +192,7 @@ class PreprocessedCaseProperties:
         source_spacing=None,
         source_hashes=None,
         cache_signature=None,
+        transpose_forward=None,
     ):
         self.case_id = case_id
         self.original_spacing = original_spacing
@@ -197,6 +213,7 @@ class PreprocessedCaseProperties:
         self.source_spacing = source_spacing
         self.source_hashes = source_hashes if source_hashes is not None else {}
         self.cache_signature = cache_signature
+        self.transpose_forward = _spatial_permutation(transpose_forward, spatial_dims)
 
     def to_dict(self):
         return vars(self)
@@ -210,12 +227,30 @@ class PreprocessedCaseProperties:
         return cls(**data)
 
 
+def _spatial_permutation(
+    order: list[int] | tuple[int, ...] | None, rank: int
+) -> list[int]:
+    identity = list(range(rank))
+    if order is None:
+        return identity
+    if (
+        len(order) != rank
+        or any(type(axis) is not int for axis in order)
+        or sorted(order) != identity
+    ):
+        raise ValueError(f"Expected a permutation of {identity}, got {order}.")
+    return list(order)
+
+
 class nnUNetPlan:
     """Serializable data-driven plan with configuration alternatives.
 
     ``configurations`` maps names such as ``"2d"`` and ``"3d_fullres"`` to
     their network settings. ``selected_configuration`` is the choice used by
     subsequent pipeline stages; alternatives remain available for comparison.
+    ``transpose_forward`` maps reader array axes to planning axes, and
+    ``transpose_backward`` reverses that operation on prediction export.
+    ``target_spacing`` follows the planning axes.
     """
 
     def __init__(
@@ -237,10 +272,19 @@ class nnUNetPlan:
         selected_configuration=None,
         regions=None,
         regions_class_order=None,
+        transpose_forward=None,
+        transpose_backward=None,
     ):
         self.dataset_name = dataset_name
         self.network_type = network_type
         self.target_spacing = target_spacing if target_spacing is not None else [1.0, 1.0, 1.0]
+        rank = len(self.target_spacing)
+        self.transpose_forward = _spatial_permutation(transpose_forward, rank)
+        self.transpose_backward = [self.transpose_forward.index(i) for i in range(rank)]
+        if transpose_backward is not None and (
+            _spatial_permutation(transpose_backward, rank) != self.transpose_backward
+        ):
+            raise ValueError("transpose_backward must be the inverse of transpose_forward.")
 
         self.plan_3d_fullres = plan_3d_fullres
         self.plan_3d_lowres = plan_3d_lowres

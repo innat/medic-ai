@@ -6,8 +6,16 @@ from pathlib import Path
 import keras
 
 from medicai.losses import BinaryDiceCELoss, SparseDiceCELoss
-from medicai.metrics.dice import BinaryDiceMetric, SparseDiceMetric
+from medicai.metrics.dice import BinaryDiceMetric
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.training.categorical_targets import (
+    _BinaryTargetDiceMetric,
+    _SparseTargetDiceMetric,
+)
+from medicai.trainers.nnunet.training.region_targets import (
+    _MaskedRegionDiceCELoss,
+    _MaskedRegionDiceMetric,
+)
 from medicai.trainers.nnunet.training.specs import OutputSpec
 
 
@@ -309,6 +317,8 @@ class nnUNetTrainer:
         """Create the internal nnU-Net default Keras optimizer."""
         cfg = self.cfg
         optimizer_kwargs = {
+            # Run signatures should not depend on Keras' process-local name counter.
+            "name": "nnunet_sgd",
             "learning_rate": cfg.lr,
             "momentum": cfg.momentum,
             "nesterov": cfg.nesterov,
@@ -332,6 +342,8 @@ class nnUNetTrainer:
         # Custom loss
         if self.custom_loss_fn is not None:
             base_loss = self.custom_loss_fn
+        elif self.task_type == "region_based" and self.plan.ignore_class_ids:
+            base_loss = _MaskedRegionDiceCELoss(from_logits=False, num_classes=self.n_classes)
         else:
             if self.task_type in {"binary", "multi-label", "region_based"}:
                 loss_ignore_ids = self.plan.ignore_class_ids if self.task_type == "binary" else None
@@ -384,10 +396,16 @@ class nnUNetTrainer:
                 return list(self.custom_metrics)
             return [self.custom_metrics]
 
+        if self.task_type == "region_based" and self.plan.ignore_class_ids:
+            return [_MaskedRegionDiceMetric(from_logits=False, num_classes=self.n_classes)]
+
         if self.task_type in {"binary", "multi-label", "region_based"}:
             metric_ignore_ids = self.plan.ignore_class_ids if self.task_type == "binary" else None
+            metric_class = (
+                _BinaryTargetDiceMetric if self.task_type == "binary" else BinaryDiceMetric
+            )
             return [
-                BinaryDiceMetric(
+                metric_class(
                     from_logits=False,
                     num_classes=self.n_classes,
                     target_class_ids=(
@@ -400,7 +418,7 @@ class nnUNetTrainer:
             ]
 
         return [
-            SparseDiceMetric(
+            _SparseTargetDiceMetric(
                 from_logits=False,
                 num_classes=self.n_classes,
                 target_class_ids=self.plan.target_class_ids or None,
@@ -477,6 +495,7 @@ class nnUNetTrainer:
             {
                 "dataset": self.plan.dataset_name,
                 "network": self.plan.network_type,
+                "transpose_forward": self.plan.transpose_forward,
                 "trainer": f"{type(self).__module__}.{type(self).__qualname__}",
                 "configuration": self.configuration,
                 "fold": self.fold,

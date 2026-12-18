@@ -1,10 +1,25 @@
-from dataclasses import dataclass
 import math
+import random
+from dataclasses import dataclass
+from numbers import Integral
 
 import keras
 from keras import ops
 
-from medicai.transforms import Compose, RandomAffine, RandomFlip
+from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomFlip
+
+
+def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
+    if (
+        not isinstance(axes, (tuple, list))
+        or any(
+            isinstance(axis, bool) or not isinstance(axis, Integral) or not 0 <= axis < spatial_rank
+            for axis in axes
+        )
+        or len(set(axes)) != len(axes)
+    ):
+        raise ValueError(f"Expected distinct mirror axes in [0, {spatial_rank - 1}], got {axes!r}.")
+    return tuple(int(axis) for axis in axes)
 
 
 @dataclass
@@ -34,17 +49,16 @@ class AugmentationConfig:
     gamma_range = (0.7, 1.5)
     noise_variance = (0.0, 0.1)
     label_fill_value: int = 0
-    # TODO(nnUNet-parity): add per-axis mirror configuration and reproduce
-    # official operation ordering/probabilities for each 2D/3D configuration.
-    mirror_axes = (0, 1, 2)
+    # None enables every patch spatial axis. An empty tuple disables flipping.
+    mirror_axes: tuple[int, ...] | None = None
 
 
 class AugmentationPipeline:
     """Apply a supervised augmentation chain using MedicAI's ``Compose``.
 
-    Both image and label are required. ``jit_compile`` is forwarded to
-    :class:`medicai.transforms.Compose` so the complete chain can be evaluated
-    eagerly or compiled by the selected Keras backend.
+    Both image and label are required. The transform chain defaults to JIT
+    compilation on JAX and eager execution on TensorFlow and Torch. An explicit
+    ``jit_compile`` value overrides this nnU-Net-specific default.
     """
 
     def __init__(
@@ -53,7 +67,7 @@ class AugmentationPipeline:
         patch_size=None,
         spacing=None,
         seed=None,
-        jit_compile: bool = False,
+        jit_compile: bool | None = None,
     ):
         if config is None:
             config = AugmentationConfig()
@@ -63,6 +77,12 @@ class AugmentationPipeline:
 
         c = self.config
         keys = ["image", "label"]
+        backend = keras.config.backend()
+        if jit_compile is None:
+            jit_compile = backend == "jax"
+        if jit_compile and backend == "jax" and seed is None:
+            # Seeded transforms carry their generator state through JAX Compose.
+            seed = random.randrange(1 << 30)
 
         spatial_rank = len(self.patch_size)
         if spatial_rank not in (2, 3):
@@ -70,6 +90,8 @@ class AugmentationPipeline:
         if self.spacing is not None and len(self.spacing) != spatial_rank:
             raise ValueError("spacing must have one value per spatial patch axis.")
         self.input_layout = "HWC" if spatial_rank == 2 else "DHWC"
+        axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
+        self.mirror_axes = _validate_mirror_axes(axes, spatial_rank) if c.p_mirror > 0 else ()
 
         self.rotation_factor = self._rotation_ranges(c)
         self.initial_patch_size = self._compute_initial_patch_size(c)
@@ -81,35 +103,48 @@ class AugmentationPipeline:
         if c.p_scale <= 0:
             scale_factor = 0.0
 
-        # TODO(nnUNet-parity): RandomAffine currently gates rotation and scale
-        # together with one probability; nnU-Net samples their p=0.2 gates
-        # independently. Keep this combined transform until separate component
-        # gates can be added without requiring multiple interpolation passes.
-        spatial = RandomAffine(
-            keys=keys,
-            rotation_factor=rotation_factor,
-            scale_factor=scale_factor,
-            prob=max(c.p_rotation, c.p_scale),
-            interpolation={
-                "image": "bilinear" if spatial_rank == 2 else "trilinear",
-                "label": "nearest",
-            },
-            fill_mode="constant",
-            fill_value={"image": 0.0, "label": c.label_fill_value},
-            input_layout=self.input_layout,
-            seed=seed,
-        )
-        flips = [
-            RandomFlip(
-                keys=keys,
-                prob=c.p_mirror,
-                spatial_axis=axis,
-                input_layout=self.input_layout,
-                seed=None if seed is None else seed + axis + 1,
-            )
-            for axis in range(spatial_rank)
-        ]
-        self.transform = Compose([spatial, *flips], jit_compile=jit_compile)
+        # TODO(nnUNet-parity): sample rotation and scale independently while
+        # retaining one interpolation pass. For now they share one patch gate.
+        affine_prob = max(c.p_rotation, c.p_scale)
+        spatial = []
+        # Keep generator state on the same device as the CPU patch tensors.
+        with keras.device("cpu"):
+            if affine_prob != 0:
+                affine = RandomAffine(
+                    keys=keys,
+                    rotation_factor=rotation_factor,
+                    scale_factor=scale_factor,
+                    prob=1.0,
+                    interpolation={
+                        "image": "bilinear" if spatial_rank == 2 else "trilinear",
+                        "label": "nearest",
+                    },
+                    fill_mode="constant",
+                    fill_value={"image": 0.0, "label": c.label_fill_value},
+                    input_layout=self.input_layout,
+                    seed=seed,
+                )
+                spatial.append(
+                    affine
+                    if affine_prob == 1
+                    else RandomChoice(
+                        transforms=[affine],
+                        num_choices=1,
+                        prob=affine_prob,
+                        seed=None if seed is None else seed + spatial_rank + 1,
+                    )
+                )
+            flips = [
+                RandomFlip(
+                    keys=keys,
+                    prob=c.p_mirror,
+                    spatial_axis=axis,
+                    input_layout=self.input_layout,
+                    seed=None if seed is None else seed + axis + 1,
+                )
+                for axis in self.mirror_axes
+            ]
+        self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
 
     def _rotation_ranges(self, config):
         """Select nnU-Net-style rotation axes from rank and target spacing."""

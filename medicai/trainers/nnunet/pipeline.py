@@ -2,8 +2,10 @@ import json
 import logging
 import math
 import random
+from collections.abc import Mapping, Sequence
+from copy import copy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -22,6 +24,20 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     _validate_label_alignment,
     preprocess_dataset,
 )
+from medicai.trainers.nnunet.evaluation import _evaluate_fold
+from medicai.trainers.nnunet.ensembling import _average_archives, _write_source_segmentation
+from medicai.trainers.nnunet.inference import (
+    _CHECKPOINT_FILES,
+    _NIFTI_EXTENSIONS,
+    _checkpoint_mirror_axes,
+    _decode,
+    _ensemble_contract,
+    _export_prediction,
+    _ordered_nifti_paths,
+    _predict_volume,
+    _prepare_volume,
+    _resolve_predict_folds,
+)
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.data.splits.cross_validation import (
     CrossValidationConfig,
@@ -38,10 +54,13 @@ from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlannerResEncM,
 )
 from medicai.trainers.nnunet.analysis import AnalysisReport
+from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
+from medicai.trainers.nnunet.selection import _select_configuration
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
+    PreprocessedCaseProperties,
     TrainingConfig,
     nnUNetPlan,
 )
@@ -49,15 +68,13 @@ from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     infer_spatial_dims,
     load_medical_image,
-    load_npz,
-    normalize_layout,
     normalize_layout_and_spacing,
-    save_medical_image,
+    save_npz,
 )
-from medicai.utils.inference import sliding_window_inference
 
 logger = logging.getLogger(__name__)
 _DEFAULT_STEPS_PER_EPOCH = 250
+_DEFAULT_VALIDATION_STEPS = 50
 _DEFAULT_NUM_THREADS = 4
 _DEFAULT_SEED = 12345
 
@@ -510,14 +527,44 @@ class nnUNetPipeline:
         configuration=None,
         num_threads=_DEFAULT_NUM_THREADS,
         seed=_DEFAULT_SEED,
+        validation_batches=None,
     ):
+        if validation_batches is None:
+            validation_batches = _DEFAULT_VALIDATION_STEPS
+        if type(validation_batches) is not int or validation_batches < 1:
+            raise ValueError("validation_steps must be a positive integer for internal validation.")
         configuration = configuration or self.configuration
         prep_dir = self.preprocessed_dir / configuration
-        case_files = sorted(prep_dir.glob("*.npz"))
-        if not case_files:
-            raise RuntimeError(f"No preprocessed files found in {prep_dir}")
-
-        case_ids = [normalize_case_id(f.stem) for f in case_files]
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        cached = {path.stem: path for path in prep_dir.glob("*.npz") if path.is_file()}
+        manifest_ids = sorted(case.id for case in manifest.cases)
+        missing = [case_id for case_id in manifest_ids if case_id not in cached]
+        if missing:
+            raise FileNotFoundError(
+                f"Preprocessed cases missing in {prep_dir}: {missing}. "
+                f"Run pipeline.preprocess(configurations={configuration!r}) first."
+            )
+        case_files = [cached[case_id] for case_id in manifest_ids]
+        properties_dir = prep_dir / plan.preprocessed_properties_dirname
+        identity = list(range(len(plan.transpose_forward)))
+        for case_id in manifest_ids:
+            path = properties_dir / f"{case_id}.json"
+            try:
+                order = (
+                    PreprocessedCaseProperties.from_json(path).transpose_forward
+                    if path.is_file()
+                    else identity
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                raise ValueError(f"Unable to read preprocessed geometry: {path}.") from exc
+            if order != plan.transpose_forward:
+                raise ValueError(
+                    f"Preprocessed case {case_id!r} uses a different planned axis order. "
+                    f"Run pipeline.preprocess(configurations={configuration!r}) again."
+                )
+        case_ids = [normalize_case_id(case_id) for case_id in manifest_ids]
+        if len(set(case_ids)) != len(case_ids):
+            raise ValueError("Manifest case IDs must be unique after split normalization.")
         splits_path = self.plan_path.parent / plan.splits_file
 
         if cross_validation is not None and not isinstance(
@@ -585,12 +632,17 @@ class nnUNetPipeline:
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 label_fill_value=(
-                    min(plan.ignore_class_ids) if plan.ignore_class_ids else 0
+                    min(plan.ignore_class_ids)
+                    if plan.ignore_class_ids and plan.task_type != "region_based"
+                    else 0
                 )
             ),
             patch_size=patch_size,
             spacing=getattr(net_cfg, "target_spacing", None),
         )
+
+        validation_cfg = copy(train_cfg)
+        validation_cfg.iters_per_epoch = validation_batches
 
         def _create_dataset(file_list, augment=True):
             patch_dataset = nnUNetDataset(
@@ -598,7 +650,7 @@ class nnUNetPipeline:
                 batch_size=batch_size,
                 patch_size=augmentor.initial_patch_size,
                 augmentor=augmentor,
-                train_cfg=train_cfg,
+                train_cfg=train_cfg if augment else validation_cfg,
                 net_cfg=net_cfg,
                 task_type=plan.task_type,
                 augment=augment,
@@ -612,7 +664,7 @@ class nnUNetPipeline:
                 num_threads=num_threads,
             )
 
-        return case_files, splits, _create_dataset
+        return case_files, splits, _create_dataset, augmentor.mirror_axes
 
     def compile(self, **kwargs: Any) -> None:
         """Build and compile the planned segmentation model.
@@ -720,7 +772,7 @@ class nnUNetPipeline:
             iters_per_epoch=_DEFAULT_STEPS_PER_EPOCH,
             checkpoint_dir=str(self.output_path),
         )
-        case_files, splits, create_dataset = self._build_datasets(
+        case_files, splits, create_dataset, _ = self._build_datasets(
             plan,
             train_cfg,
             cross_validation=cross_validation,
@@ -769,7 +821,9 @@ class nnUNetPipeline:
             validation_data: Optional custom validation data used with ``x``.
             **fit_kwargs: Additional supported Keras ``Model.fit`` keyword
                 arguments. ``batch_size`` and ``steps_per_epoch`` are managed
-                internally and cannot be overridden.
+                internally and cannot be overridden. The built-in streams
+                default to 250 training and 50 validation batches per epoch.
+                ``validation_steps`` can change the validation count.
 
         Returns:
             dict: Keras training history keyed by metric name.
@@ -812,12 +866,15 @@ class nnUNetPipeline:
             )
         fold_split = None
         if x is None:
-            case_files, splits, create_dataset = self._build_datasets(
+            case_files, splits, create_dataset, mirror_axes = self._build_datasets(
                 plan=plan,
                 train_cfg=train_config,
                 cross_validation=cross_validation,
                 num_threads=_DEFAULT_NUM_THREADS,
                 seed=_DEFAULT_SEED,
+                validation_batches=(
+                    fit_kwargs.get("validation_steps") if validation_data is None else None
+                ),
             )
             if fold >= len(splits):
                 raise ValueError(f"Requested fold {fold}, but only {len(splits)} splits exist.")
@@ -885,8 +942,16 @@ class nnUNetPipeline:
                 {
                     "fold_train_cases": fold_split["train"],
                     "fold_validation_cases": fold_split["val"],
+                    "inference_mirror_axes": list(mirror_axes),
                 }
             )
+            if self.fingerprint_path.is_file():
+                trainer.run_metadata["ensemble_contract"] = _ensemble_contract(
+                    DatasetManifest.from_json(self.manifest_file),
+                    plan,
+                    DatasetFingerprint.from_json(self.fingerprint_path),
+                    configuration,
+                )
         history = trainer.run(
             callbacks=clone_callbacks(callbacks),
             resume=resume,
@@ -913,43 +978,36 @@ class nnUNetPipeline:
             An uncompiled Keras model. ``model.nnunet_output_spec`` contains
             basic output names and channel metadata for downstream callers.
         """
+        model, _, _ = self._load_fold_model(fold, checkpoint)
+        return model
+
+    def _load_fold_model(self, fold: int, checkpoint: str | Path):
         if isinstance(fold, bool) or not isinstance(fold, int) or fold < 0:
             raise ValueError("fold must be a non-negative integer.")
         if not self.plan_path.is_file():
             raise FileNotFoundError(f"Plan not found: {self.plan_path}")
         plan = nnUNetPlan.from_json(self.plan_path)
         self._sync_configuration(plan)
-        train_config = TrainingConfig(
-            checkpoint_dir=str(self.output_path),
-        )
-        trainer = self._create_trainer(
-            plan=plan,
-            train_config=train_config,
-            fold=fold,
-        )
-        net_cfg = plan.configurations[self.configuration]
-        checkpoint_names = {
-            "best": "best_model.weights.h5",
-            "final": "final_model.weights.h5",
-            "latest": "checkpoint_latest.weights.h5",
-        }
         checkpoint_path = (
-            Path(checkpoint_names[checkpoint])
-            if isinstance(checkpoint, str) and checkpoint in checkpoint_names
+            Path(_CHECKPOINT_FILES[checkpoint])
+            if isinstance(checkpoint, str) and checkpoint in _CHECKPOINT_FILES
             else Path(checkpoint)
         )
         if not checkpoint_path.is_absolute():
             checkpoint_path = (
-                self.output_path
-                / plan.dataset_name
-                / plan.network_type
-                / self.configuration
+                self._configuration_directory(plan)
                 / f"fold_{fold}"
                 / checkpoint_path
             )
         if not checkpoint_path.is_file():
             raise FileNotFoundError(f"Weights not found: {checkpoint_path}")
-        self._validate_checkpoint_provenance(
+        trainer = self._create_trainer(
+            plan=plan,
+            train_config=TrainingConfig(checkpoint_dir=str(self.output_path)),
+            fold=fold,
+        )
+        net_cfg = plan.configurations[self.configuration]
+        provenance = self._validate_checkpoint_provenance(
             checkpoint_path=checkpoint_path,
             trainer=trainer,
             plan=plan,
@@ -985,7 +1043,12 @@ class nnUNetPipeline:
             "configuration": self.configuration,
             "fold": fold,
         }
-        return trainer.model
+        return trainer.model, checkpoint_path, provenance
+
+    def _configuration_directory(self, plan: nnUNetPlan, configuration: str | None = None) -> Path:
+        return self.output_path / plan.dataset_name / plan.network_type / (
+            self.configuration if configuration is None else configuration
+        )
 
     @staticmethod
     def _validate_checkpoint_provenance(*, checkpoint_path, trainer, plan, fold):
@@ -1028,116 +1091,355 @@ class nnUNetPipeline:
             for key, value in expected.items()
             if provenance.get(key) != value
         }
+        order = getattr(plan, "transpose_forward", [0, 1, 2])
+        saved_order = provenance.get("transpose_forward", list(range(len(order))))
+        if saved_order != order:
+            mismatches["transpose_forward"] = (saved_order, order)
         if mismatches:
             raise ValueError(
                 "Checkpoint provenance is incompatible with the current pipeline: "
                 f"{mismatches}."
             )
+        return provenance
+
+    def evaluate(
+        self,
+        *,
+        fold: int = 0,
+        checkpoint: str | Path = "final",
+        output_path: str | Path | None = None,
+        save_probabilities: bool = False,
+        mirroring: bool = False,
+    ) -> dict[str, Any]:
+        """Predict and score the full volumes held out by a trained fold.
+
+        The checkpoint's saved split selects the cases; the matching training
+        manifest provides the raw 3D NIfTI volumes and reference labels. This
+        does not use sampled validation patches or recompute cross-validation.
+        Scoring uses the exported source-space hard map. Overlapping regions
+        are measured by their declared label memberships, even when separate
+        probability volumes are also saved. Ignored reference voxels are
+        excluded, and an empty prediction and reference yields an undefined
+        Dice and IoU (``None``, omitted from averages).
+
+        Args:
+            fold: Trained fold whose held-out volumes to score.
+            checkpoint: Weight selector or explicit checkpoint path, as in
+                :meth:`load_model`. Defaults to the final checkpoint.
+            output_path: Directory for predictions and ``summary.json``.
+                Defaults to ``validation`` alongside the checkpoint.
+            save_probabilities: Also export one source-space ``(X, Y, Z, C)``
+                probability archive per case.
+            mirroring: Average each window over flips on the checkpoint's
+                recorded training axes. The chosen axes are saved in the report.
+
+        Returns:
+            A JSON-compatible report with per-case foreground metrics, their
+            per-target means, and macro-average foreground Dice and IoU.
+
+        Raises:
+            ValueError: If the checkpoint lacks a compatible recorded split
+                or the reference format, geometry, or labels do not match.
+            FileNotFoundError: If a checkpoint, case, or training artifact is missing.
+        """
+        model, checkpoint_path, provenance = self._load_fold_model(fold, checkpoint)
+        plan = nnUNetPlan.from_json(self.plan_path)
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
+        return _evaluate_fold(
+            model=model,
+            checkpoint_path=checkpoint_path,
+            manifest=manifest,
+            plan=plan,
+            fingerprint=fingerprint,
+            configuration=self.configuration,
+            fold=fold,
+            provenance=provenance,
+            output_path=Path(output_path) if output_path is not None else None,
+            save_probabilities=save_probabilities,
+            mirroring=mirroring,
+        )
+
+    def select_best_configuration(
+        self,
+        configurations: Sequence[str] | None = None,
+        *,
+        reports: Mapping[str, Sequence[str | Path]] | None = None,
+        output_path: str | Path | None = None,
+        ensembles: bool = False,
+    ) -> dict[str, Any]:
+        """Rank planned configurations by pooled out-of-fold foreground Dice.
+
+        Each candidate must have one scored prediction for every manifest case,
+        with matched held-out fold assignments, reference checksums, and inference
+        policy. Scores are averaged across cases first, then across foreground
+        targets with defined scores. Ties follow the saved plan's configuration
+        order. The method does not change the active configuration; use
+        :meth:`set_configuration` to apply the recommendation.
+
+        Args:
+            configurations: Planned configurations to compare in their default
+                fold validation directories. Defaults to all planned configurations.
+            reports: Optional mapping from configuration to ``evaluate()``
+                summary paths, for reports saved to custom directories. Do not
+                also pass ``configurations``.
+            output_path: Destination JSON path. Defaults to
+                ``configuration_selection.json`` under the dataset run directory.
+            ensembles: Also score every pair of configurations using the saved
+                probabilities for matching held-out cases. Report the winning
+                candidate separately from the best standalone configuration.
+
+        Returns:
+            A JSON-compatible report with the recommendation, ranking, per-target
+            means, and source report paths.
+
+        Raises:
+            ValueError: If fewer than two candidates are selected, the reports
+                are incomplete or incompatible, or no defined Dice is available.
+            FileNotFoundError: If a required plan, manifest, or report is missing.
+        """
+        plan = nnUNetPlan.from_json(self.plan_path)
+        available = plan.configurations
+        if reports is not None and configurations is not None:
+            raise ValueError("Pass configurations or explicit reports, not both.")
+        requested = reports if reports is not None else configurations
+        if isinstance(requested, (str, bytes)):
+            raise ValueError("Pass a sequence of configuration names, not one string.")
+        names = list(available if requested is None else requested)
+        if len(names) < 2 or any(not isinstance(name, str) for name in names):
+            raise ValueError("Select at least two planned configurations to compare.")
+        if len(set(names)) != len(names) or not set(names) <= available.keys():
+            raise ValueError(f"Expected distinct planned configurations from {list(available)}.")
+
+        paths_by_configuration = {}
+        for name in available:
+            if name not in names:
+                continue
+            if reports is None:
+                directory = self._configuration_directory(plan, name)
+                paths = sorted(directory.glob("fold_*/validation/summary.json"))
+            else:
+                if isinstance(reports[name], (str, bytes, Path)):
+                    raise ValueError(f"Pass a sequence of report paths for {name!r}.")
+                paths = [Path(path) for path in reports[name]]
+            paths_by_configuration[name] = paths
+
+        destination = (
+            Path(output_path)
+            if output_path is not None
+            else self.output_path / plan.dataset_name / plan.network_type / "configuration_selection.json"
+        )
+        if destination.suffix.lower() != ".json":
+            raise ValueError("Configuration selection output_path must end in .json.")
+        return _select_configuration(
+            DatasetManifest.from_json(self.manifest_file), paths_by_configuration, destination,
+            ensembles=ensembles,
+        )
+
+    def ensemble_predictions(
+        self, probability_paths: Sequence[str | Path], output_path: str | Path,
+        *, probabilities_path: str | Path | None = None,
+    ) -> Path:
+        """Average compatible source-space probability archives and decode a NIfTI map.
+
+        Args:
+            probability_paths: Archives for the same case, with matching affine,
+                ``(X, Y, Z, C)`` shape, and task channel names.
+            output_path: Destination hard segmentation ``.nii`` or ``.nii.gz``.
+            probabilities_path: Optional destination ``.npz`` for the merged probabilities.
+
+        Returns:
+            Path to the ensembled segmentation, without postprocessing.
+        """
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        paths = [Path(path) for path in probability_paths]
+        if probabilities_path is not None:
+            probabilities_path = Path(probabilities_path)
+            if probabilities_path.suffix != ".npz":
+                raise ValueError("probabilities_path must end in .npz.")
+            if probabilities_path.resolve() in {path.resolve() for path in paths}:
+                raise ValueError("The merged probability output cannot overwrite an input archive.")
+        probabilities, affine = _average_archives(paths, manifest.task)
+        labels, names = _decode(probabilities, manifest.task)
+        output = Path(output_path)
+        _write_source_segmentation(labels, affine, output)
+        if probabilities_path is not None:
+            save_npz({"probabilities": probabilities, "affine": affine, "channel_names": names}, probabilities_path)
+        return output
+
+    def fit_postprocessing(
+        self, selection_path: str | Path | None = None, *, output_path: str | Path | None = None
+    ) -> dict[str, Any]:
+        """Fit largest-component cleanup on the selected candidate's held-out maps.
+
+        Args:
+            selection_path: Configuration selection report. Defaults to the
+                dataset run's ``configuration_selection.json``.
+            output_path: Directory for the fitted JSON recipe and cleaned maps.
+                Defaults to ``postprocessing`` under the dataset run directory.
+
+        Returns:
+            JSON-compatible rules and Dice/IoU summaries before and after cleanup.
+            No rules are selected if the validation scores do not improve.
+        """
+        plan = nnUNetPlan.from_json(self.plan_path)
+        root = self.output_path / plan.dataset_name / plan.network_type
+        path = Path(selection_path) if selection_path is not None else root / "configuration_selection.json"
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        with path.open(encoding="utf-8") as stream:
+            selection = json.load(stream)
+        if selection.get("dataset") != manifest.name:
+            raise ValueError("The selection report does not belong to this manifest dataset.")
+        if selection.get("task", manifest.task.to_dict()) != manifest.task.to_dict():
+            raise ValueError("The selection report does not match the manifest task.")
+        winner = selection.get("selected_candidate", selection["selected_configuration"])
+        if winner in selection.get("ensembles", {}):
+            summaries = [selection["ensembles"][winner]["summary"]]
+        else:
+            summaries = selection["configurations"][winner]["reports"]
+        records = []
+        for summary in summaries:
+            with Path(summary).open(encoding="utf-8") as stream:
+                records.extend(json.load(stream)["metric_per_case"])
+        output = Path(output_path) if output_path is not None else root / "postprocessing"
+        return _fit_component_rules(manifest, records, output, winner)
+
+    def apply_postprocessing(
+        self, input_path: str | Path, output_path: str | Path, *, recipe_path: str | Path | None = None
+    ) -> Path:
+        """Apply a fitted cleanup recipe to a source-space NIfTI hard map.
+
+        Args:
+            input_path: Predicted 3D NIfTI hard segmentation.
+            output_path: Destination NIfTI, distinct from the input.
+            recipe_path: Optional fitted JSON recipe. Defaults to the dataset
+                run's ``postprocessing/postprocessing.json``.
+
+        Returns:
+            Path to the cleaned segmentation in the input geometry.
+        """
+        if recipe_path is None:
+            plan = nnUNetPlan.from_json(self.plan_path)
+            recipe_path = (
+                self.output_path / plan.dataset_name / plan.network_type / "postprocessing/postprocessing.json"
+            )
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        with Path(recipe_path).open(encoding="utf-8") as stream:
+            recipe = json.load(stream)
+        return _replay_recipe(Path(input_path), Path(output_path), manifest, recipe)
 
     def predict(
         self,
-        input_path,
-        output_path,
-        fold=0,
-        model_weights_path=None,
-        overlap=0.5,
-        mode="gaussian",
-        padding_mode="constant",
-        cval=0.0,
-        configuration: str = "auto",
-    ):
+        input_path: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
+        output_path: str | Path,
+        *,
+        folds: int | Sequence[int] | Literal["all"] = 0,
+        checkpoint: str | Path = "best",
+        probabilities_path: str | Path | None = None,
+        overlap: float = 0.5,
+        mode: str = "gaussian",
+        padding_mode: str = "constant",
+        cval: float = 0.0,
+        mirroring: bool = False,
+    ) -> Path:
+        """Predict one registered 3D NIfTI case using one or more trained folds.
+
+        The selected plan controls normalization, spacing, axes, and patch size.
+        The 2D configuration uses slices along the first planned axis; 3D uses
+        volumetric windows. Predictions are restored to the NIfTI source
+        shape and affine before export. With multiple folds, equal-weight
+        probabilities are averaged before restoration and decoding. The new
+        case needs no label or cache.
+
+        Args:
+            input_path: One path for a single modality, a sequence in manifest
+                modality order, or a mapping from modality name to NIfTI path.
+                All inputs must share a shape and affine.
+            output_path: Destination ``.nii`` or ``.nii.gz`` segmentation.
+            folds: One fold ID, a sequence of distinct IDs, or ``"all"`` to
+                discover available checkpoints for the selected configuration.
+                Ensembles require matching training data contracts.
+            checkpoint: ``"best"``, ``"final"``, or ``"latest"`` for all requested
+                folds. A custom weights path is supported for a single fold.
+            probabilities_path: Optional ``.npz`` for source-order ``(X, Y, Z, C)``
+                probabilities in [0, 1], with ``affine``, ``channel_names``, and
+                the contributing ``folds``.
+                Region channels remain separate even where they overlap.
+            overlap: Window overlap as a fraction in [0, 1).
+            mode: Window blending, ``"gaussian"`` or ``"constant"``.
+            padding_mode: NumPy padding mode for inputs smaller than the patch.
+            cval: Constant padding value in normalized image space.
+            mirroring: Include all combinations of the checkpoint's recorded
+                spatial flip axes. Requires a checkpoint with training mirror
+                metadata. The default uses only the original window.
+
+        Returns:
+            Path to the source-space segmentation.
+
+        Raises:
+            ValueError: If input modalities, their geometry, or output paths are invalid.
+            FileNotFoundError: If a source file or required training artifact is missing.
+        """
+        output_path = Path(output_path)
+        if not output_path.name.lower().endswith(_NIFTI_EXTENSIONS):
+            raise ValueError("output_path must end in .nii or .nii.gz.")
+        if probabilities_path is not None:
+            probabilities_path = Path(probabilities_path)
+            if probabilities_path.suffix != ".npz":
+                raise ValueError("probabilities_path must end in .npz.")
         plan = nnUNetPlan.from_json(self.plan_path)
-        if configuration == "auto":
-            if self._compiled_trainer is not None:
-                self.configuration = self._compiled_trainer.configuration
-            else:
-                self._sync_configuration(plan)
-        else:
-            if configuration not in plan.configurations:
-                raise ValueError(f"Configuration {configuration!r} is not in the saved plan.")
-            self.configuration = configuration
-        model = self.load_model(
-            fold=fold,
-            checkpoint=model_weights_path or "best",
+        self._sync_configuration(plan)
+        fold_ids = _resolve_predict_folds(folds, checkpoint, self._configuration_directory(plan))
+        manifest = DatasetManifest.from_json(self.manifest_file)
+        fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
+        network = plan.configurations[self.configuration]
+        paths = _ordered_nifti_paths(input_path, manifest.modalities)
+        if output_path.resolve() in {path.resolve() for path in paths}:
+            raise ValueError("output_path cannot overwrite an input modality.")
+        volume = _prepare_volume(
+            paths,
+            manifest=manifest,
+            plan=plan,
+            network=network,
+            fingerprint=fingerprint,
+            configuration=self.configuration,
         )
-
-        manifest = (
-            DatasetManifest.from_json(self.manifest_file) if self.manifest_file.exists() else None
+        contract = (
+            _ensemble_contract(manifest, plan, fingerprint, self.configuration)
+            if len(fold_ids) > 1
+            else None
         )
-        image_layout = None if manifest is None else manifest.image_layout
-
-        net_cfg_map = {
-            "3d_fullres": plan.plan_3d_fullres,
-            "3d_lowres": plan.plan_3d_lowres,
-            "2d": plan.plan_2d,
-        }
-        net_cfg = net_cfg_map.get(self.configuration)
-        patch_size = net_cfg.patch_size if net_cfg else [128, 128, 128]
-        n_outputs = net_cfg.n_classes if net_cfg else 2
-
-        image, affine, header, spacing = load_medical_image(
-            input_path,
-        )
-        spatial_dims = infer_spatial_dims(image, spacing=spacing)
-        image = normalize_layout(
-            image,
-            spatial_dims=spatial_dims,
-            layout=image_layout,
-        )
-        image = collapse_single_channel(
-            image,
-            spatial_dims=spatial_dims,
-        )
-        if image.ndim == spatial_dims:
-            image = image[..., np.newaxis]
-        image = image[np.newaxis].astype(np.float32)
-
-        if self.configuration == "2d":
-            pred_probs = model.predict(image, verbose=1)
-        else:
-            pred_probs = sliding_window_inference(
-                inputs=image,
-                model=model,
-                num_classes=n_outputs,
-                roi_size=patch_size,
-                sw_batch_size=1,
+        probabilities = None
+        for fold in fold_ids:
+            model, _, provenance = self._load_fold_model(fold, checkpoint)
+            recorded = provenance.get("run_metadata", {}).get("ensemble_contract")
+            if contract is not None and recorded != contract:
+                raise ValueError(
+                    f"Fold {fold} has a missing or incompatible ensemble contract. "
+                    "Train the requested folds with the same manifest and preprocessing plan."
+                )
+            mirror_axes = _checkpoint_mirror_axes(
+                provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
+            )
+            fold_probabilities = _predict_volume(
+                model,
+                volume.image,
+                network,
                 overlap=overlap,
                 mode=mode,
                 padding_mode=padding_mode,
                 cval=cval,
+                mirror_axes=mirror_axes,
             )
+            if probabilities is None:
+                probabilities = fold_probabilities
+            else:
+                probabilities += fold_probabilities
+            del model, fold_probabilities
 
-        regions_class_order = plan.regions_class_order
-        if regions_class_order is None and manifest is not None:
-            regions_class_order = manifest.task.regions_class_order
-        pred = self._postprocess_prediction(
-            pred_probs[0], plan, regions_class_order=regions_class_order
+        if len(fold_ids) > 1:
+            probabilities /= len(fold_ids)
+        _export_prediction(
+            volume, probabilities, manifest.task, output_path, probabilities_path, folds=fold_ids
         )
-
-        save_medical_image(
-            pred.astype(np.int16),
-            affine,
-            Path(output_path),
-            header=header,
-            dtype=np.int16,
-        )
-
-    def _postprocess_prediction(self, pred_probs, plan, regions_class_order=None):
-        if plan.task_type == "region_based":
-            if regions_class_order is None or len(regions_class_order) != pred_probs.shape[-1]:
-                raise ValueError(
-                    "Region-based prediction requires one regions_class_order value "
-                    "for every model output channel."
-                )
-            segmentation = np.zeros(pred_probs.shape[:-1], dtype=np.int16)
-            for region_idx, class_id in enumerate(regions_class_order):
-                segmentation[pred_probs[..., region_idx] > 0.5] = class_id
-            return segmentation
-
-        if plan.task_type == "binary":
-            pred = (pred_probs[..., 0] > 0.5).astype(np.int16)
-            if plan.target_class_ids:
-                pred[pred > 0] = int(plan.target_class_ids[0])
-            return pred
-
-        return np.argmax(pred_probs, axis=-1).astype(np.int16)
+        return output_path

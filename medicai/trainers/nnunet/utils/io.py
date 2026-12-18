@@ -51,6 +51,7 @@ def save_nifti(
         raise ValueError(f"Unexpected ndim={image.ndim}")
 
     nii = nib.Nifti1Image(data_out, affine=affine, header=header)
+    nii.set_data_dtype(dtype)
     nib.save(nii, str(path))
 
 

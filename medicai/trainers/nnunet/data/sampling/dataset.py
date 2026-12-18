@@ -4,10 +4,13 @@ import json
 import random
 from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from typing import Any, Sequence
 
 import numpy as np
 from scipy.ndimage import zoom as ndimage_zoom
+
+_CASE_CACHE_MAX_BYTES = 256 * 1024**2
 
 
 class nnUNetDataset:
@@ -21,7 +24,8 @@ class nnUNetDataset:
     Args:
         case_files: Paths to preprocessed ``.npz`` cases containing ``image`` and
             ``label`` arrays. Images use ``DHWC`` layout; labels use
-            ``DHW`` or ``DHWR`` for categorical or region targets.
+            ``DHW`` or ``DHWR`` for categorical or region targets. Region
+            targets with ignore IDs append one valid-voxel channel.
         batch_size: Planned number of patches per batch.
         patch_size: Initial spatial size sampled before augmentation. Two-dimensional
             patches are sampled from 3D cases one depth slice at a time.
@@ -35,11 +39,14 @@ class nnUNetDataset:
         oversample_foreground_percent: Fraction of batch slots reserved for
             foreground-centered crops, defaulting to nnU-Net's ``0.33``.
         ignore_class_ids: Source label IDs treated as ignored by preprocessing.
-        case_cache_size: Number of decompressed cases retained in an LRU cache.
+        case_cache_size: Maximum number of decompressed cases retained in an
+            LRU cache. Multiple cases must fit within 256 MiB per stream;
+            one case may be retained regardless of its size.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
         enabled, targets are a mapping keyed like the model outputs.
+        Binary and sparse multiclass targets have a trailing singleton channel.
     """
 
     def __init__(
@@ -55,7 +62,7 @@ class nnUNetDataset:
         final_patch_size: Sequence[int] | None = None,
         oversample_foreground_percent: float = 0.33,
         ignore_class_ids: Sequence[int] | None = None,
-        case_cache_size: int = 1,
+        case_cache_size: int = 2,
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -70,7 +77,8 @@ class nnUNetDataset:
         self.oversample_foreground_percent = float(oversample_foreground_percent)
         self.ignore_class_ids = {int(value) for value in (ignore_class_ids or [])}
         self.case_cache_size = int(case_cache_size)
-        self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray | None]] = OrderedDict()
+        self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._case_cache_lock = Lock()
 
         if not self.case_files:
             raise ValueError("Cannot sample nnU-Net batches from an empty case list.")
@@ -97,9 +105,11 @@ class nnUNetDataset:
         return int(self.train_cfg.iters_per_epoch)
 
     def _load_case(self, case_file: Path) -> tuple[np.ndarray, np.ndarray]:
-        if case_file in self._case_cache:
-            self._case_cache.move_to_end(case_file)
-            return self._case_cache[case_file]
+        with self._case_cache_lock:
+            cached = self._case_cache.get(case_file)
+            if cached is not None:
+                self._case_cache.move_to_end(case_file)
+                return cached
 
         with np.load(case_file, allow_pickle=False) as archive:
             if "image" not in archive:
@@ -111,12 +121,27 @@ class nnUNetDataset:
             image = np.array(archive["image"], dtype=np.float32, copy=True)
             label = np.array(archive["label"], copy=True)
 
+        if self.task_type == "region_based" and self.ignore_class_ids and self.net_cfg is not None:
+            expected_channels = self.net_cfg.n_classes + 1
+            if label.ndim != image.ndim or label.shape[-1] != expected_channels:
+                raise ValueError(
+                    f"Preprocessed case {case_file} must have {expected_channels} label "
+                    "channels, including the trailing valid-voxel channel. "
+                    "Run pipeline.preprocess() to refresh the region targets."
+                )
+
         case = (image, label)
         if self.case_cache_size:
-            self._case_cache[case_file] = case
-            self._case_cache.move_to_end(case_file)
-            while len(self._case_cache) > self.case_cache_size:
-                self._case_cache.popitem(last=False)
+            # Keep decompression outside the lock shared by Grain reader threads.
+            with self._case_cache_lock:
+                case = self._case_cache.setdefault(case_file, case)
+                self._case_cache.move_to_end(case_file)
+                while len(self._case_cache) > self.case_cache_size or (
+                    len(self._case_cache) > 1
+                    and sum(x.nbytes + y.nbytes for x, y in self._case_cache.values())
+                    > _CASE_CACHE_MAX_BYTES
+                ):
+                    self._case_cache.popitem(last=False)
         return case
 
     @staticmethod
@@ -225,7 +250,11 @@ class nnUNetDataset:
         image_patch = self._crop_and_pad(image, lower, patch_size, value=0).astype(
             np.float32, copy=False
         )
-        label_pad_value = min(self.ignore_class_ids) if self.ignore_class_ids else 0
+        label_pad_value = (
+            min(self.ignore_class_ids)
+            if self.ignore_class_ids and self.task_type != "region_based"
+            else 0
+        )
         label_patch = self._crop_and_pad(label, lower, patch_size, value=label_pad_value)
         if self.augment and self.augmentor is not None:
             image_patch, label_patch = self.augmentor(
@@ -236,9 +265,6 @@ class nnUNetDataset:
             )
             image_patch = np.asarray(image_patch, dtype=np.float32)
             label_patch = np.asarray(label_patch)
-
-        # TODO(nnUNet-parity): ensure spatial augmentation fill values preserve
-        # the configured integer ignore ID instead of replacing it with background.
 
         return image_patch, label_patch
 
@@ -260,6 +286,8 @@ class nnUNetDataset:
         # targets remain float32 because they represent overlapping channels.
         label_dtype = np.float32 if self.task_type == "region_based" else np.int32
         label_batch = np.stack(batch_labels, axis=0).astype(label_dtype, copy=False)
+        if label_batch.ndim == image_batch.ndim - 1:
+            label_batch = label_batch[..., None]
 
         if self.train_cfg.deep_supervision and self.net_cfg and self.net_cfg.deep_supervision:
             return image_batch, self._make_deep_supervision_targets(label_batch)

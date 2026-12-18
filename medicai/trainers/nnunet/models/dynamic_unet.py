@@ -41,10 +41,7 @@ def build_unet_from_config(cfg):
     This is the low-level factory used by ``build_unet_from_plan`` and by
     unit tests.
     """
-    # Derive conv kernel sizes from pool op kernels
-    # Use [3,3,3] for in-plane dims and [1,3,3] where pool stride is 1
-    # (anisotropic handling)
-    conv_kernel_sizes = _derive_conv_kernels(
+    conv_kernel_sizes = cfg.conv_kernel_sizes or _derive_conv_kernels(
         cfg.pool_op_kernel_sizes,
         cfg.spatial_dims,
         cfg.n_pooling,

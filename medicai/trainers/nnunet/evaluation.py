@@ -1,0 +1,205 @@
+"""Source-space hard-map metrics for a recorded nnU-Net validation fold."""
+
+import json
+from pathlib import Path
+
+import nibabel as nib
+import numpy as np
+
+from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
+from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
+from medicai.trainers.nnunet.inference import (
+    _NIFTI_EXTENSIONS,
+    _checkpoint_mirror_axes,
+    _export_prediction,
+    _ordered_nifti_paths,
+    _predict_volume,
+    _prepare_volume,
+    _PreparedVolume,
+)
+
+
+def _validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseRecord]:
+    run = provenance.get("run_metadata", {})
+    train, held_out = run.get("fold_train_cases"), run.get("fold_validation_cases")
+    if not isinstance(train, list) or not train or not isinstance(held_out, list) or not held_out:
+        raise ValueError("Validation requires a recorded fold split in the checkpoint provenance.")
+    cases = {normalize_case_id(case.id): case for case in manifest.cases}
+    all_ids = train + held_out
+    if (
+        len(cases) != len(manifest.cases)
+        or any(not isinstance(case_id, str) for case_id in all_ids)
+        or len(set(all_ids)) != len(all_ids)
+        or set(all_ids) != set(cases)
+    ):
+        raise ValueError("The checkpoint fold split does not partition the current manifest cases.")
+    return [cases[case_id] for case_id in held_out]
+
+
+def _foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
+    return (
+        task.regions
+        if task.task_type == "region_based"
+        else {
+            name: [label_id]
+            for name, label_id in task.labels.items()
+            if label_id != 0 and label_id not in task.ignore_class_ids
+        }
+    )
+
+
+def _score_volume(reference: np.ndarray, prediction: np.ndarray, task: TaskSpec) -> dict:
+    if reference.shape != prediction.shape:
+        raise ValueError("Reference and prediction must have the same voxel shape.")
+    if task.ignore_class_ids:
+        valid = ~np.isin(reference, task.ignore_class_ids)
+        reference, prediction = reference[valid], prediction[valid]
+    scores = {}
+    for name, label_ids in _foreground_targets(task).items():
+        truth = np.isin(reference, label_ids)
+        predicted = np.isin(prediction, label_ids)
+        tp = int(np.count_nonzero(truth & predicted))
+        n_ref = int(np.count_nonzero(truth))
+        n_pred = int(np.count_nonzero(predicted))
+        union = n_ref + n_pred - tp
+        scores[name] = {
+            "Dice": 2 * tp / (n_ref + n_pred) if union else None,
+            "IoU": tp / union if union else None,
+            "TP": tp,
+            "FP": n_pred - tp,
+            "FN": n_ref - tp,
+            "TN": int(reference.size) - union,
+            "n_pred": n_pred,
+            "n_ref": n_ref,
+        }
+    return scores
+
+
+def _mean_defined(values) -> float | None:
+    defined = [value for value in values if value is not None]
+    return sum(defined) / len(defined) if defined else None
+
+
+def _summarize_scores(case_scores: list[dict]) -> tuple[dict, dict]:
+    mean = {
+        target: {
+            metric: _mean_defined(scores[target][metric] for scores in case_scores)
+            for metric in metrics
+        }
+        for target, metrics in case_scores[0].items()
+    }
+    foreground_mean = {
+        metric: _mean_defined(values[metric] for values in mean.values())
+        for metric in ("Dice", "IoU")
+    }
+    return mean, foreground_mean
+
+
+def _load_reference(path: str, volume: _PreparedVolume, task: TaskSpec) -> np.ndarray:
+    if not path.lower().endswith(_NIFTI_EXTENSIONS):
+        raise ValueError(f"Validation reference {path} must be NIfTI.")
+    reference = nib.load(path)
+    labels = np.asanyarray(reference.dataobj)
+    if labels.ndim == 4 and labels.shape[-1] == 1:
+        labels = labels[..., 0]
+    if labels.shape != volume.shape[::-1]:
+        raise ValueError(f"Validation reference {path} shape does not match the source image.")
+    if not np.allclose(reference.affine, volume.affine, rtol=1e-5, atol=1e-5):
+        raise ValueError(f"Validation reference {path} affine does not match the source image.")
+    ids = np.unique(labels)
+    allowed = list(task.labels.values()) + task.ignore_class_ids
+    invalid = ids[~np.isin(ids, allowed)]
+    if invalid.size:
+        raise ValueError(f"Validation reference {path} has undeclared label values: {invalid}.")
+    return labels
+
+
+def _evaluate_fold(
+    model,
+    checkpoint_path,
+    manifest,
+    plan,
+    fingerprint,
+    configuration,
+    fold,
+    provenance,
+    output_path,
+    save_probabilities,
+    mirroring,
+) -> dict:
+    cases = _validation_cases(manifest, provenance)
+    output = output_path if output_path is not None else checkpoint_path.parent / "validation"
+    network = plan.configurations[configuration]
+    mirror_axes = _checkpoint_mirror_axes(
+        provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
+    )
+    source_paths = {
+        Path(path).resolve() for case in manifest.cases for path in [*case.image_paths, case.label]
+    }
+    results = []
+    for case in cases:
+        case_id = normalize_case_id(case.id)
+        prediction_path = output / f"{case_id}.nii.gz"
+        probabilities_path = output / f"{case_id}.npz" if save_probabilities else None
+        if any(
+            path.resolve() in source_paths
+            for path in (prediction_path, probabilities_path)
+            if path is not None
+        ):
+            raise ValueError("Evaluation outputs cannot overwrite raw manifest data.")
+
+        paths = _ordered_nifti_paths(case.image_map(manifest.modalities), manifest.modalities)
+        volume = _prepare_volume(
+            paths,
+            manifest=manifest,
+            plan=plan,
+            network=network,
+            fingerprint=fingerprint,
+            configuration=configuration,
+            spacing=case.spacing,
+        )
+        reference = _load_reference(case.label, volume, manifest.task)
+        probabilities = _predict_volume(
+            model,
+            volume.image,
+            network,
+            overlap=0.5,
+            mode="gaussian",
+            padding_mode="constant",
+            cval=0.0,
+            mirror_axes=mirror_axes,
+        )
+        _export_prediction(
+            volume, probabilities, manifest.task, prediction_path, probabilities_path
+        )
+        hard_map = np.asanyarray(nib.load(str(prediction_path)).dataobj)
+        results.append(
+            {
+                "case_id": case.id,
+                "reference_file": case.label,
+                "reference_sha256": _hash_source_file(case.label),
+                "prediction_file": str(prediction_path),
+                "probabilities_file": (
+                    str(probabilities_path) if probabilities_path is not None else None
+                ),
+                "metrics": _score_volume(reference, hard_map, manifest.task),
+            }
+        )
+
+    mean, foreground_mean = _summarize_scores([result["metrics"] for result in results])
+    report = {
+        "dataset": manifest.name,
+        "task": manifest.task.to_dict(),
+        "fold": fold,
+        "configuration": configuration,
+        "checkpoint": str(checkpoint_path),
+        "mirroring": mirroring,
+        "mirror_axes": list(mirror_axes),
+        "metric_per_case": results,
+        "mean": mean,
+        "foreground_mean": foreground_mean,
+    }
+    with (output / "summary.json").open("w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2, allow_nan=False)
+    return report
