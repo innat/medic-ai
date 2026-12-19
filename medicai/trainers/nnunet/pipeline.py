@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from medicai.trainers.nnunet.cascade import _prepare_cascade
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -517,6 +518,54 @@ class nnUNetPipeline:
                 num_workers=num_workers,
             )
         return {"configurations": reports}
+
+    def prepare_cascade(
+        self,
+        *,
+        checkpoint: Literal["best", "final", "latest"] = "final",
+        mirroring: bool = False,
+    ) -> dict[str, Any]:
+        """Cache out-of-fold low-resolution predictions on the full-resolution grid.
+
+        Preprocess ``3d_lowres`` and ``3d_fullres`` and train all low-resolution
+        folds first. Each case is predicted only by the fold that held it out.
+        Predictions are saved as hard label maps in planned ``(D, H, W)`` order,
+        without changing the active configuration or recompiling its model.
+
+        Args:
+            checkpoint: Named checkpoint to use for every low-resolution fold.
+            mirroring: Use the low-resolution folds' recorded test-time flip axes.
+
+        Returns:
+            Artifact manifest keyed by case ID, with source fold, checkpoint
+            digest, and cache signatures for the two resolutions.
+
+        Raises:
+            FileNotFoundError: If a required plan, checkpoint, or cache is missing.
+            ValueError: If the plan, folded coverage, or case geometry is incompatible.
+        """
+        if checkpoint not in _CHECKPOINT_FILES:
+            raise ValueError("Cascade preparation requires a named checkpoint.")
+        plan = nnUNetPlan.from_json(self.plan_path)
+        if not {"3d_lowres", "3d_fullres"} <= plan.configurations.keys():
+            raise ValueError("Cascade preparation requires 3d_lowres and 3d_fullres plans.")
+        source = nnUNetPipeline(
+            input_path=self.input_path,
+            manifest_file=self.manifest_file,
+            output_path=self.output_path,
+            trainer=self._trainer_recipe or self._trainer_class,
+        )
+        source.set_configuration("3d_lowres")
+        return _prepare_cascade(
+            manifest=DatasetManifest.from_json(self.manifest_file),
+            fingerprint=DatasetFingerprint.from_json(self.fingerprint_path),
+            plan=plan,
+            cache_dir=self.preprocessed_dir,
+            checkpoint_dir=source._configuration_directory(plan),
+            checkpoint=checkpoint,
+            mirroring=mirroring,
+            load_model=source._load_fold_model,
+        )
 
     def _build_datasets(
         self,

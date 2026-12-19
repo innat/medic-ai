@@ -349,6 +349,32 @@ scores use each declared label union in the saved hard segmentation, not a
 separate threshold of the probability archive. These full-volume metrics
 are distinct from patch metrics logged by `train()`.
 
+### Prepare Cascade Inputs
+
+When planning produces `3d_lowres`, you can generate the inputs for a future
+full-resolution cascade from its held-out predictions. Preprocess both grids,
+then train **every** low-resolution fold with the same split strategy:
+
+```python
+from medicai.trainers.nnunet import CrossValidationConfig
+
+pipeline.preprocess(configurations=["3d_lowres", "3d_fullres"])
+pipeline.set_configuration("3d_lowres")
+cv = CrossValidationConfig(n_folds=5)  # Use a fold count appropriate for your dataset.
+for fold in range(cv.n_folds):
+    pipeline.train(fold=fold, cross_validation=cv)
+
+handoff = pipeline.prepare_cascade()  # Uses the final checkpoint from each low-resolution fold.
+```
+
+`prepare_cascade()` can also run on a reopened pipeline. It validates complete
+fold coverage and matching case geometry before prediction. Each case is
+predicted only by its low-resolution holdout fold, and predictions are saved as
+hard label maps on the `3d_fullres` cache grid. The index under
+`preprocessed/3d_cascade_fullres/previous_stage/` records the source fold,
+checkpoint digest, and cache signatures. The active configuration is unchanged.
+The sampler and predictor do not yet consume these artifacts for a second stage.
+
 ### Compare Trained Configurations
 
 Train and run `evaluate(fold=...)` for **every** fold of each candidate. Use
@@ -827,8 +853,8 @@ provenance for resume checks.
 - Full-volume evaluation is currently single-fold and NIfTI-only. Selection
   compares standalone configurations and optionally pairwise ensembles;
   learned cleanup is limited to largest connected components.
-- Cascade training/inference and exact augmentation RNG replay remain
-  incomplete.
+- Cascade inputs can be prepared; second-stage training, cascade inference, and
+  exact augmentation RNG replay remain incomplete.
 
 ## Next Steps
 
