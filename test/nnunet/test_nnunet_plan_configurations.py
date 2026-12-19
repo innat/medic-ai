@@ -87,6 +87,27 @@ def test_planner_serializes_spacing_aware_topology(tmp_path, monkeypatch):
         assert size % math.prod(stage[axis] for stage in config.pool_op_kernel_sizes) == 0
 
 
+@pytest.mark.parametrize(
+    "task_type,channels,activation",
+    [("binary", 1, "sigmoid"), ("multi_class", 3, "softmax"), ("region_based", 3, "sigmoid")],
+)
+def test_planner_uses_task_activation_at_both_resolutions(
+    monkeypatch, task_type, channels, activation
+):
+    monkeypatch.setattr(planners, "CASCADE_VOLUME_THRESHOLD", 0)
+    fingerprint = DatasetFingerprint(
+        task_type=task_type,
+        output_channels=channels,
+        sizes=[[64] * 3],
+        spacings=[[1.0] * 3],
+        median_size=[64] * 3,
+    )
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+
+    assert set(plan.configurations) == {"2d", "3d_fullres", "3d_lowres"}
+    assert all(config.output_activation == activation for config in plan.configurations.values())
+
+
 @pytest.mark.parametrize("thick_axis_size, expected", [(18, 2.0), (50, 6.0)])
 def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(
     thick_axis_size, expected

@@ -60,6 +60,11 @@ and `DatasetManifest` below.
 | `"multi_class"` | One categorical map with consecutive IDs starting at background `0`. |
 | `"region_based"` | One fine-grained categorical map plus named regions, which may overlap; declared label IDs may be sparse. |
 
+Region-based plans use an independent sigmoid for each region, so multiple
+regions can be active at a voxel. If an older saved region plan lists
+`output_activation: "softmax"`, regenerate the plan and train a new model
+for sigmoid outputs. Existing plans and checkpoints are not rewritten.
+
 ### `TaskSpec` Arguments
 
 | Argument | Required? | Meaning |
