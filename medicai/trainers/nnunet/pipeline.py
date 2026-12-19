@@ -644,7 +644,7 @@ class nnUNetPipeline:
         validation_cfg = copy(train_cfg)
         validation_cfg.iters_per_epoch = validation_batches
 
-        def _create_dataset(file_list, augment=True):
+        def _create_dataset(file_list, augment=True, *, num_epochs=1):
             patch_dataset = nnUNetDataset(
                 case_files=list(file_list),
                 batch_size=batch_size,
@@ -662,6 +662,7 @@ class nnUNetPipeline:
                 shuffle=augment,
                 seed=seed,
                 num_threads=num_threads,
+                num_epochs=num_epochs,
             )
 
         return case_files, splits, _create_dataset, augmentor.mirror_axes
@@ -803,12 +804,12 @@ class nnUNetPipeline:
         """Fit the compiled model using an internal cross-validation fold.
 
         The patch batch size and steps per epoch are determined internally by
-        the plan and nnU-Net sampler. Keras shuffling defaults to ``False``
-        because Grain already shuffles the built-in training stream.
-        Keras ``Model.fit`` options such as
-        ``verbose``, ``initial_epoch`` and ``validation_freq`` may be forwarded
-        with ``fit_kwargs``. Use :meth:`compile` to customize optimizer, loss,
-        metrics, or compilation options.
+        the plan and nnU-Net sampler. Grain shuffles and repeats the built-in
+        training stream for the requested epochs. Keras shuffling defaults to
+        ``False``. Keras ``Model.fit`` options such as ``verbose``,
+        ``initial_epoch`` and ``validation_freq`` may be forwarded with
+        ``fit_kwargs``. Use :meth:`compile` to customize optimizer, loss, metrics,
+        or compilation options.
 
         Args:
             fold: Generated cross-validation fold to train.
@@ -886,6 +887,7 @@ class nnUNetPipeline:
             x = create_dataset(
                 [f for f in case_files if normalize_case_id(f.stem) in train_ids],
                 augment=True,
+                num_epochs=epochs,
             )
             if validation_data is None:
                 validation_data = create_dataset(
@@ -897,7 +899,10 @@ class nnUNetPipeline:
 
         net_config = plan.configurations[configuration]
         planned_batch_size = net_config.batch_size
-        if isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape"):
+        if not external_x:
+            # The repeated training iterator spans all epochs, not one epoch.
+            inferred_steps = train_config.iters_per_epoch
+        elif isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape"):
             inferred_steps = math.ceil(int(x[0].shape[0]) / planned_batch_size)
         elif hasattr(x, "shape"):
             inferred_steps = math.ceil(int(x.shape[0]) / planned_batch_size)
@@ -905,12 +910,10 @@ class nnUNetPipeline:
             try:
                 inferred_steps = len(x)
             except (TypeError, AttributeError):
-                if external_x:
-                    raise ValueError(
-                        "Custom training data must have a known finite batch count; "
-                        "steps_per_epoch is intentionally managed internally."
-                    ) from None
-                inferred_steps = train_config.iters_per_epoch
+                raise ValueError(
+                    "Custom training data must have a known finite batch count; "
+                    "steps_per_epoch is intentionally managed internally."
+                ) from None
         if inferred_steps < 1:
             raise ValueError("Training data must contain at least one batch.")
         train_config.iters_per_epoch = inferred_steps

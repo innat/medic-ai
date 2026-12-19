@@ -334,6 +334,7 @@ def build_pygrain_dataset(
     shuffle: bool = False,
     seed: int = 0,
     num_threads: int = 4,
+    num_epochs: int = 1,
 ) -> Any:
     """Wrap complete nnU-Net patch batches in a PyGrain iterator.
 
@@ -342,16 +343,20 @@ def build_pygrain_dataset(
         shuffle: Whether to shuffle batch order.
         seed: Grain shuffle seed.
         num_threads: Number of Grain reader threads.
+        num_epochs: Number of epochs to sample from the source. When shuffling,
+            Grain reseeds the shuffle on each repeat.
 
     Returns:
         PyGrain iterator yielding ``(image_batch, label_batch)`` pairs.
 
     Raises:
         ImportError: If the optional ``grain`` package is not installed.
-        ValueError: If ``num_threads`` is not positive.
+        ValueError: If ``num_threads`` or ``num_epochs`` is not positive.
     """
     if num_threads < 1:
         raise ValueError("num_threads must be positive.")
+    if num_epochs < 1:
+        raise ValueError("num_epochs must be positive.")
     try:
         import grain.python as pygrain
     except ImportError as exc:
@@ -363,6 +368,8 @@ def build_pygrain_dataset(
     dataset = pygrain.MapDataset.source(PatchBatchSource(patch_dataset))
     if shuffle:
         dataset = dataset.shuffle(seed=seed)
+    if num_epochs > 1:
+        dataset = dataset.repeat(num_epochs)
     return dataset.to_iter_dataset(
         read_options=pygrain.ReadOptions(num_threads=num_threads)
     )

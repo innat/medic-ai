@@ -47,6 +47,21 @@ class _ObserveTraining(keras.callbacks.Callback):
             raise _InterruptedTraining("simulated interruption after checkpoint")
 
 
+class _CountBatches(keras.callbacks.Callback):
+    def __init__(self, counts):
+        super().__init__()
+        self.counts = counts
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.counts.append({"train": 0, "validation": 0})
+
+    def on_train_batch_end(self, batch, logs=None):
+        self.counts[-1]["train"] += 1
+
+    def on_test_batch_end(self, batch, logs=None):
+        self.counts[-1]["validation"] += 1
+
+
 def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch):
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
@@ -121,6 +136,31 @@ def test_categorical_training_from_saved_cache(
     assert metadata["ensemble_contract"]["task"]["task_type"] == task_type
     if channels > 1:
         np.testing.assert_allclose(prediction.sum(axis=-1), 1.0, atol=1e-5)
+
+
+@pytest.mark.integration
+@pytest.mark.filterwarnings("error:Your input ran out of data:UserWarning")
+@pytest.mark.parametrize(
+    "validation_steps", [None, 2], ids=["default-validation", "explicit-validation"]
+)
+def test_multi_epoch_training_preserves_batch_budget(tmp_path, monkeypatch, validation_steps):
+    pytest.importorskip("grain")
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+
+    counts = []
+    history = pipeline.train(
+        cross_validation=cv,
+        epochs=2,
+        validation_steps=validation_steps,
+        callbacks=[PerFoldFactory(lambda: _CountBatches(counts))],
+        verbose=0,
+    )
+    assert counts == [{"train": 2, "validation": validation_steps or 1}] * 2
+    assert len(history["val_loss"]) == 2 and np.isfinite(history["val_loss"]).all()
+    assert sum(1 for _ in pipeline.dataset(cross_validation=cv)) == 2
+    assert sum(1 for _ in pipeline.dataset(split="validation", cross_validation=cv)) == 1
 
 
 @pytest.mark.integration
