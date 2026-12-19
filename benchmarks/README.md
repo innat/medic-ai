@@ -6,8 +6,7 @@ inside a model or GPU training step.
 
 ## Organization
 
-The benchmark currently focuses only on transforms, but its internal layout is
-kept extensible for future benchmark suites:
+The profiling suite focuses on transforms:
 
 ```text
 benchmarks/
@@ -26,6 +25,26 @@ benchmarks/
 ## Reports
 
 - [Recorded transform results](../docs/misc/transform.md)
+
+## nnU-Net Cascade Verification
+
+`nnunet_cascade.py` is a workflow check rather than a transform benchmark.
+Point it at the parent of the BraTS2020 training cases (or a directory that
+contains that parent):
+
+```bash
+CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false \
+  python -m benchmarks.nnunet_cascade --dataset-root /data/brats2020 --work-dir /tmp/cascade-run
+```
+
+The script runs one normal epoch for each of the three low-resolution folds,
+prepares the out-of-fold inputs, and runs one cascade fold. It checks the
+held-out export and a four-modality prediction for case 004, which is outside
+the training manifest. If the planner does not select a cascade naturally,
+the runner enables that configuration for this check without changing patch
+or batch sizing. Use `--device cpu --smoke` for a two-training-batch,
+one-validation-batch functional check instead. Supply an empty work directory;
+the script writes `cascade_verification.json` as stages complete.
 
 ## How to run
 
