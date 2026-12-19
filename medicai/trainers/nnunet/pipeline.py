@@ -803,7 +803,9 @@ class nnUNetPipeline:
         """Fit the compiled model using an internal cross-validation fold.
 
         The patch batch size and steps per epoch are determined internally by
-        the plan and nnU-Net sampler. Keras ``Model.fit`` options such as
+        the plan and nnU-Net sampler. Keras shuffling defaults to ``False``
+        because Grain already shuffles the built-in training stream.
+        Keras ``Model.fit`` options such as
         ``verbose``, ``initial_epoch`` and ``validation_freq`` may be forwarded
         with ``fit_kwargs``. Use :meth:`compile` to customize optimizer, loss,
         metrics, or compilation options.

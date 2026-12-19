@@ -633,6 +633,7 @@ class nnUNetTrainer:
             epochs=cfg.n_epochs,
             steps_per_epoch=cfg.iters_per_epoch,
             callbacks=all_callbacks,
+            shuffle=fit_kwargs.pop("shuffle", False),
             verbose=fit_kwargs.pop("verbose", 1),
             **fit_kwargs,
         )

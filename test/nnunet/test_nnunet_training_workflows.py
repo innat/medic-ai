@@ -92,6 +92,7 @@ def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch):
 
 
 @pytest.mark.integration
+@pytest.mark.filterwarnings("error:.*shuffle=True.*grain dataset:UserWarning")
 @pytest.mark.parametrize("configuration", ["2d", "3d_fullres"])
 @pytest.mark.parametrize("task_type, channels", [("binary", 1), ("multi_class", 3)])
 def test_categorical_training_from_saved_cache(
