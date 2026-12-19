@@ -1,5 +1,6 @@
 import json
 
+import nibabel as nib
 import numpy as np
 import pytest
 
@@ -11,12 +12,18 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.data.augmentation.transforms import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
+from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.inference import _ensemble_contract
 from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     NetworkConfig,
     PreprocessedCaseProperties,
+    TrainingConfig,
     nnUNetPlan,
 )
 
@@ -152,7 +159,7 @@ def test_cascade_rejects_invalid_handoff_before_loading_models(cascade_source, p
 
 
 @pytest.mark.integration
-def test_cascade_handoff_from_trained_low_resolution_folds(tmp_path, monkeypatch):
+def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monkeypatch):
     pytest.importorskip("grain")
     monkeypatch.setattr(planners, "CASCADE_VOLUME_THRESHOLD", 0)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
@@ -160,24 +167,31 @@ def test_cascade_handoff_from_trained_low_resolution_folds(tmp_path, monkeypatch
     task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
     rng = np.random.default_rng(8)
     cases = []
+    affine = np.eye(4)
+    affine[:3, -1] = [3.0, -5.0, 4.0]
     for name in ("a", "b"):
         image = rng.uniform(0.5, 1.5, (16, 16, 16)).astype(np.float32)
         label = np.zeros(image.shape, dtype=np.int16)
         label[4:12, 3:11, 2:10] = 1
-        image_path = tmp_path / f"{name}.npy"
-        label_path = tmp_path / f"{name}_seg.npy"
-        np.save(image_path, image + label)
-        np.save(label_path, label)
-        cases.append(CaseRecord(name, image_path, label_path, "DHW", (1.0, 1.0, 1.0)))
+        image_path = tmp_path / f"{name}.nii.gz"
+        label_path = tmp_path / f"{name}_seg.nii.gz"
+        nib.save(nib.Nifti1Image(image + label, affine), image_path)
+        nib.save(nib.Nifti1Image(label, affine), label_path)
+        cases.append(CaseRecord(name, image_path, label_path))
 
     pipeline = nnUNetPipeline(tmp_path)
     DatasetManifest(task=task, cases=cases, name="CascadeSmoke").to_json(pipeline.manifest_file)
     pipeline.analyze().raise_if_errors()
     plan = pipeline.plan()
-    plan.plan_3d_lowres.base_filters = 4
-    plan.plan_3d_lowres.max_filters = 8
+    for configuration in ("3d_lowres", "3d_cascade_fullres"):
+        network = plan.get_configuration(configuration)
+        network.base_filters = 4
+        network.max_filters = 8
     plan.to_json(pipeline.plan_path)
-    pipeline.preprocess(configurations=["3d_fullres", "3d_lowres"], num_workers=1)
+    preprocessed = pipeline.preprocess(
+        configurations=["3d_cascade_fullres", "3d_lowres"], num_workers=1
+    )
+    assert set(preprocessed["configurations"]) == {"3d_fullres", "3d_lowres"}
     pipeline.set_configuration("3d_lowres")
     pipeline.compile(jit_compile=False)
 
@@ -189,10 +203,66 @@ def test_cascade_handoff_from_trained_low_resolution_folds(tmp_path, monkeypatch
         assert len(result["val_loss"]) == 1
 
     reopened = nnUNetPipeline(tmp_path)
-    report = reopened.prepare_cascade()
+    report = reopened.prepare_cascade(checkpoint="best")
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for record in report["cases"].values():
         with np.load(record["path"], allow_pickle=False) as archive:
             segmentation = archive["segmentation"]
             assert segmentation.shape == (16, 16, 16)
             assert set(np.unique(segmentation)) <= {0, 1}
+
+    reopened.set_configuration("3d_cascade_fullres")
+    reopened.compile(jit_compile=False)
+    patches, _ = next(iter(reopened.dataset(split="validation")))
+    assert patches.shape[-1] == 2 and set(np.unique(patches[..., 1])) <= {0, 1}
+    swapped = CrossValidationConfig(splits=list(reversed(cv.splits)))
+    with pytest.raises(ValueError, match="recorded low-resolution folds"):
+        reopened.dataset(cross_validation=swapped)
+    history = reopened.train(fold=0, epochs=1, verbose=0)
+    assert np.isfinite(history["val_loss"]).all()
+    evaluated = reopened.evaluate(fold=0, save_probabilities=True)
+    assert [case["case_id"] for case in evaluated["metric_per_case"]] == ["a"]
+    output = nib.load(evaluated["metric_per_case"][0]["prediction_file"])
+    assert output.shape == (16, 16, 16)
+    np.testing.assert_array_equal(output.affine, affine)
+
+    np.savez_compressed(report["cases"]["a"]["path"], segmentation=np.zeros((16, 16, 16)))
+    with pytest.raises(ValueError, match="Stale cascade inputs for a"):
+        reopened.dataset()
+
+    reopened.preprocessed_dir.rename(tmp_path / "saved_cache")
+    new_case = tmp_path / "unseen.nii.gz"
+    nib.save(nib.Nifti1Image(image * 2, affine), new_case)
+    prediction = nib.load(
+        reopened.predict(new_case, tmp_path / "unseen_seg.nii.gz")
+    )
+    assert prediction.shape == (16, 16, 16)
+    np.testing.assert_array_equal(prediction.affine, affine)
+    assert set(np.unique(np.asanyarray(prediction.dataobj))) <= {0, 1}
+
+
+def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp_path):
+    path = tmp_path / "case.npz"
+    prior_path = tmp_path / "prior.npz"
+    image = np.arange(64, dtype=np.float32).reshape(4, 4, 4, 1)
+    prior = np.zeros((4, 4, 4), dtype=np.int32)
+    prior[0, 0, 0] = 1
+    prior[2, 1, 3] = 4
+    target = (prior > 0)[..., None].astype(np.float32)
+    np.savez(path, image=image, label=target)
+    np.savez(prior_path, segmentation=prior)
+    config = AugmentationConfig(p_rotation=0, p_scale=0, p_mirror=1, mirror_axes=(2,))
+    dataset = nnUNetDataset(
+        [path],
+        1,
+        (4, 4, 4),
+        AugmentationPipeline(config, patch_size=(4, 4, 4), cascade=True),
+        TrainingConfig(deep_supervision=False),
+        NetworkConfig(cascade_labels=[1, 4]),
+        task_type="region_based",
+        previous_stage={"case": prior_path},
+    )
+    x, y = dataset[0]
+    np.testing.assert_array_equal(x[0, ..., :1], np.flip(image, axis=2))
+    np.testing.assert_array_equal(x[0, ..., 1:], np.flip(prior, axis=2)[..., None] == [1, 4])
+    np.testing.assert_array_equal(y[0], np.flip(target, axis=2))

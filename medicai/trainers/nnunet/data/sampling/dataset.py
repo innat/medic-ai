@@ -5,10 +5,12 @@ import random
 from collections import OrderedDict
 from pathlib import Path
 from threading import Lock
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 from scipy.ndimage import zoom as ndimage_zoom
+
+from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
 
@@ -42,6 +44,9 @@ class nnUNetDataset:
         case_cache_size: Maximum number of decompressed cases retained in an
             LRU cache. Multiple cases must fit within 256 MiB per stream;
             one case may be retained regardless of its size.
+        previous_stage: Optional mapping from cascade case ID to a hard label
+            map on the full-resolution grid. Foreground channels are appended
+            after categorical spatial augmentation, not used as targets.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
@@ -63,6 +68,7 @@ class nnUNetDataset:
         oversample_foreground_percent: float = 0.33,
         ignore_class_ids: Sequence[int] | None = None,
         case_cache_size: int = 2,
+        previous_stage: Mapping[str, Path] | None = None,
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -77,6 +83,8 @@ class nnUNetDataset:
         self.oversample_foreground_percent = float(oversample_foreground_percent)
         self.ignore_class_ids = {int(value) for value in (ignore_class_ids or [])}
         self.case_cache_size = int(case_cache_size)
+        self.previous_stage = previous_stage
+        self.cascade_labels = getattr(net_cfg, "cascade_labels", ())
         self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray]] = OrderedDict()
         self._case_cache_lock = Lock()
 
@@ -92,6 +100,8 @@ class nnUNetDataset:
             raise ValueError("oversample_foreground_percent must be between 0 and 1.")
         if self.case_cache_size < 0:
             raise ValueError("case_cache_size cannot be negative.")
+        if previous_stage is not None and (len(self.patch_size) != 3 or not self.cascade_labels):
+            raise ValueError("Previous-stage masks require a 3D cascade network configuration.")
 
         self.properties_map = {}
         for case_file in self.case_files:
@@ -129,6 +139,12 @@ class nnUNetDataset:
                     "channels, including the trailing valid-voxel channel. "
                     "Run pipeline.preprocess() to refresh the region targets."
                 )
+
+        if self.previous_stage is not None:
+            prior = _load_previous_stage(self.previous_stage[case_file.stem], image.shape[:-1])
+            if label.ndim == image.ndim - 1:
+                label = label[..., None]
+            label = np.concatenate((label, prior[..., None]), axis=-1)
 
         case = (image, label)
         if self.case_cache_size:
@@ -255,6 +271,20 @@ class nnUNetDataset:
             if self.ignore_class_ids and self.task_type != "region_based"
             else 0
         )
+        if self.previous_stage is not None:
+            prior_patch = self._crop_and_pad(label[..., -1], lower, patch_size, value=0)
+            label_patch = self._crop_and_pad(label[..., :-1], lower, patch_size, value=label_pad_value)
+            if self.task_type != "region_based":
+                label_patch = label_patch[..., 0]
+            if self.augment and self.augmentor is not None:
+                image_patch, label_patch, prior_patch = self.augmentor(
+                    image_patch, label_patch, patch_size=self.final_patch_size,
+                    label_is_regions=self.task_type == "region_based", previous_stage=prior_patch,
+                )
+            return (
+                _append_previous_stage(np.asarray(image_patch), np.asarray(prior_patch), self.cascade_labels),
+                np.asarray(label_patch),
+            )
         label_patch = self._crop_and_pad(label, lower, patch_size, value=label_pad_value)
         if self.augment and self.augmentor is not None:
             image_patch, label_patch = self.augmentor(

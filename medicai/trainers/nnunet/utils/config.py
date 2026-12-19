@@ -118,6 +118,8 @@ class NetworkConfig:
     ``pool_op_kernel_sizes`` contains one stride per downsampling stage.
     ``conv_kernel_sizes``, when supplied, includes the bottleneck kernel too.
     Both follow the planned spatial axis order.
+    ``n_modalities`` counts raw image channels; ``cascade_labels`` lists the
+    foreground IDs appended as previous-stage channels for a cascade model.
     """
 
     def __init__(
@@ -137,6 +139,7 @@ class NetworkConfig:
         output_activation="softmax",
         target_spacing=None,
         conv_kernel_sizes=None,
+        cascade_labels=None,
     ):
         self.spatial_dims = spatial_dims
         self.patch_size = patch_size if patch_size is not None else [128, 128, 128]
@@ -153,11 +156,19 @@ class NetworkConfig:
         self.output_activation = output_activation
         self.target_spacing = target_spacing
         self.conv_kernel_sizes = conv_kernel_sizes
+        self.cascade_labels = list(cascade_labels or [])
+
+    @property
+    def input_channels(self) -> int:
+        """Return the modality count plus one channel per cascade foreground label."""
+        return self.n_modalities + len(self.cascade_labels)
 
     def to_dict(self):
         config = vars(self).copy()
         if self.conv_kernel_sizes is None:
             config.pop("conv_kernel_sizes")
+        if not self.cascade_labels:
+            config.pop("cascade_labels")
         return config
 
 
@@ -274,6 +285,7 @@ class nnUNetPlan:
         regions_class_order=None,
         transpose_forward=None,
         transpose_backward=None,
+        plan_3d_cascade_fullres=None,
     ):
         self.dataset_name = dataset_name
         self.network_type = network_type
@@ -289,6 +301,7 @@ class nnUNetPlan:
         self.plan_3d_fullres = plan_3d_fullres
         self.plan_3d_lowres = plan_3d_lowres
         self.plan_2d = plan_2d
+        self.plan_3d_cascade_fullres = plan_3d_cascade_fullres
 
         self.use_cascade = use_cascade
         self.normalization_schemes = (
@@ -313,6 +326,7 @@ class nnUNetPlan:
                 "2d": self.plan_2d,
                 "3d_fullres": self.plan_3d_fullres,
                 "3d_lowres": self.plan_3d_lowres,
+                "3d_cascade_fullres": self.plan_3d_cascade_fullres,
             }.items()
             if config is not None
         }
@@ -335,6 +349,10 @@ class nnUNetPlan:
             d["plan_3d_lowres"] = self.plan_3d_lowres.to_dict()
         if self.plan_2d:
             d["plan_2d"] = self.plan_2d.to_dict()
+        if self.plan_3d_cascade_fullres is not None:
+            d["plan_3d_cascade_fullres"] = self.plan_3d_cascade_fullres.to_dict()
+        else:
+            d.pop("plan_3d_cascade_fullres")
         return d
 
     def to_json(self, path):
@@ -343,7 +361,7 @@ class nnUNetPlan:
     @classmethod
     def from_json(cls, path):
         data = load_json(path)
-        for key in ("plan_3d_fullres", "plan_3d_lowres", "plan_2d"):
+        for key in ("plan_3d_fullres", "plan_3d_lowres", "plan_2d", "plan_3d_cascade_fullres"):
             if data.get(key) is not None:
                 data[key] = NetworkConfig(**data[key])
         return cls(**data)

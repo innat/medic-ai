@@ -13,25 +13,13 @@ def build_unet_from_plan(
     Parameters
     ----------
     plan          : nnUNetPlan loaded from ``nnunet_plans.json``
-    configuration : which sub-plan to use: '3d_fullres', '3d_lowres', or '2d'
+    configuration : name of the sub-plan to use
 
     Returns
     -------
     UNet (not yet compiled; call model.compile() before training)
     """
-    cfg_map = {
-        "3d_fullres": plan.plan_3d_fullres,
-        "3d_lowres": plan.plan_3d_lowres,
-        "2d": plan.plan_2d,
-    }
-    net_cfg = cfg_map.get(configuration)
-    if net_cfg is None:
-        raise ValueError(
-            f"Configuration '{configuration}' not found in plan. "
-            f"Available: {[k for k, v in cfg_map.items() if v is not None]}"
-        )
-
-    return build_unet_from_config(net_cfg)
+    return build_unet_from_config(plan.get_configuration(configuration))
 
 
 def build_unet_from_config(cfg):
@@ -50,7 +38,7 @@ def build_unet_from_config(cfg):
     return UNet(
         spatial_dims=cfg.spatial_dims,
         n_classes=cfg.n_classes,
-        n_input_channels=cfg.n_modalities,
+        n_input_channels=cfg.input_channels,
         n_pooling=cfg.n_pooling,
         base_filters=cfg.base_filters,
         max_filters=cfg.max_filters,

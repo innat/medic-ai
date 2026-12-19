@@ -6,6 +6,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 
+from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
 from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
 from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
@@ -127,6 +128,7 @@ def _evaluate_fold(
     output_path,
     save_probabilities,
     mirroring,
+    previous_stage=None,
 ) -> dict:
     cases = _validation_cases(manifest, provenance)
     output = output_path if output_path is not None else checkpoint_path.parent / "validation"
@@ -160,9 +162,13 @@ def _evaluate_fold(
             spacing=case.spacing,
         )
         reference = _load_reference(case.label, volume, manifest.task)
+        image = volume.image
+        if previous_stage is not None:
+            prior = _load_previous_stage(previous_stage[case.id], image.shape[:-1])
+            image = _append_previous_stage(image, prior, network.cascade_labels)
         probabilities = _predict_volume(
             model,
-            volume.image,
+            image,
             network,
             overlap=0.5,
             mode="gaussian",

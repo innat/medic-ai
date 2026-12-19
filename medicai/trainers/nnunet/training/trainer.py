@@ -104,12 +104,7 @@ class nnUNetTrainer:
         self.run_metadata = run_metadata or {}
 
         # Resolve network config for this configuration
-        net_cfg_map = {
-            "3d_fullres": plan.plan_3d_fullres,
-            "3d_lowres": plan.plan_3d_lowres,
-            "2d": plan.plan_2d,
-        }
-        self.net_cfg = net_cfg_map.get(configuration)
+        self.net_cfg = plan.configurations.get(configuration)
         self.n_classes = self.net_cfg.n_classes if self.net_cfg else 2
         self.task_type = getattr(plan, "task_type", "multi-class")
 
@@ -164,11 +159,7 @@ class nnUNetTrainer:
         runtime.fold = fold
         runtime.configuration = configuration
         runtime.run_metadata = {}
-        runtime.net_cfg = {
-            "3d_fullres": plan.plan_3d_fullres,
-            "3d_lowres": plan.plan_3d_lowres,
-            "2d": plan.plan_2d,
-        }.get(configuration)
+        runtime.net_cfg = plan.configurations.get(configuration)
         runtime.n_classes = runtime.net_cfg.n_classes if runtime.net_cfg else 2
         runtime.task_type = getattr(plan, "task_type", "multi-class")
         runtime.output_dir = (
@@ -222,7 +213,7 @@ class nnUNetTrainer:
         if self.net_cfg is None:
             raise ValueError(f"No network configuration for {self.configuration!r}.")
         dummy = keras.ops.zeros(
-            (1, *self.net_cfg.patch_size, self.net_cfg.n_modalities),
+            (1, *self.net_cfg.patch_size, self.net_cfg.input_channels),
             dtype="float32",
         )
         outputs = self.model(dummy, training=True)
@@ -307,7 +298,10 @@ class nnUNetTrainer:
         else:
             metric_name = "loss"
         use_ds = (
-            self.cfg.deep_supervision and self.net_cfg is not None and self.net_cfg.deep_supervision
+            self.cfg.deep_supervision
+            and self.net_cfg is not None
+            and self.net_cfg.deep_supervision
+            and self.net_cfg.n_pooling > 1
         )
         if use_ds:
             return f"val_final_{metric_name}"

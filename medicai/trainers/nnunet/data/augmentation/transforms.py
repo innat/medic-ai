@@ -68,6 +68,7 @@ class AugmentationPipeline:
         spacing=None,
         seed=None,
         jit_compile: bool | None = None,
+        cascade: bool = False,
     ):
         if config is None:
             config = AugmentationConfig()
@@ -77,6 +78,8 @@ class AugmentationPipeline:
 
         c = self.config
         keys = ["image", "label"]
+        if cascade:
+            keys.append("previous_stage")
         backend = keras.config.backend()
         if jit_compile is None:
             jit_compile = backend == "jax"
@@ -107,6 +110,14 @@ class AugmentationPipeline:
         # retaining one interpolation pass. For now they share one patch gate.
         affine_prob = max(c.p_rotation, c.p_scale)
         spatial = []
+        interpolation = {
+            "image": "bilinear" if spatial_rank == 2 else "trilinear",
+            "label": "nearest",
+        }
+        fill_values = {"image": 0.0, "label": c.label_fill_value}
+        if cascade:
+            interpolation["previous_stage"] = "nearest"
+            fill_values["previous_stage"] = 0.0
         # Keep generator state on the same device as the CPU patch tensors.
         with keras.device("cpu"):
             if affine_prob != 0:
@@ -115,12 +126,9 @@ class AugmentationPipeline:
                     rotation_factor=rotation_factor,
                     scale_factor=scale_factor,
                     prob=1.0,
-                    interpolation={
-                        "image": "bilinear" if spatial_rank == 2 else "trilinear",
-                        "label": "nearest",
-                    },
+                    interpolation=interpolation,
                     fill_mode="constant",
-                    fill_value={"image": 0.0, "label": c.label_fill_value},
+                    fill_value=fill_values,
                     input_layout=self.input_layout,
                     seed=seed,
                 )
@@ -212,6 +220,7 @@ class AugmentationPipeline:
         label,
         patch_size=None,
         label_is_regions=False,
+        previous_stage=None,
     ):
 
         with keras.device("cpu"):
@@ -221,7 +230,10 @@ class AugmentationPipeline:
             if label_without_channel:
                 label_tensor = ops.expand_dims(label_tensor, axis=-1)
 
-            result = self.transform({"image": image_tensor, "label": label_tensor})
+            data = {"image": image_tensor, "label": label_tensor}
+            if previous_stage is not None:
+                data["previous_stage"] = ops.convert_to_tensor(previous_stage[..., None], "float32")
+            result = self.transform(data)
             output_size = tuple(patch_size or self.patch_size)
             image_result = self._center_crop(result["image"], output_size)
             label_result = self._center_crop(result["label"], output_size)
@@ -229,6 +241,9 @@ class AugmentationPipeline:
             transformed_label = ops.cast(ops.round(label_result), label_dtype)
             if label_without_channel:
                 transformed_label = ops.squeeze(transformed_label, axis=-1)
+            if previous_stage is not None:
+                prior = self._center_crop(result["previous_stage"], output_size)
+                return image_result, transformed_label, ops.squeeze(ops.round(prior), axis=-1)
         return image_result, transformed_label
 
     @staticmethod

@@ -9,7 +9,14 @@ from typing import Any, Literal
 
 import numpy as np
 
-from medicai.trainers.nnunet.cascade import _prepare_cascade
+from medicai.trainers.nnunet.cascade import (
+    _CASCADE,
+    _FULLRES,
+    _LOWRES,
+    _cascade_inputs,
+    _predict_cascade_input,
+    _prepare_cascade,
+)
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -174,16 +181,7 @@ class nnUNetPipeline:
         fold: int,
     ) -> nnUNetTrainer:
         """Create a fresh trainer and route network construction through it."""
-        net_cfg_map = {
-            "3d_fullres": plan.plan_3d_fullres,
-            "3d_lowres": plan.plan_3d_lowres,
-            "2d": plan.plan_2d,
-        }
-        plan_config = net_cfg_map.get(self.configuration)
-        if plan_config is None:
-            raise ValueError(
-                f"Configuration {self.configuration!r} is not available in the plan."
-            )
+        plan_config = plan.get_configuration(self.configuration)
         default_model = build_unet_from_config(plan_config)
         if self._trainer_recipe is not None:
             trainer = self._trainer_recipe.create_runtime(
@@ -442,6 +440,10 @@ class nnUNetPipeline:
         plan.task_type = manifest.task.task_type
         plan.regions = manifest.task.regions
         plan.regions_class_order = manifest.task.regions_class_order
+        if {_LOWRES, _FULLRES} <= plan.configurations.keys():
+            cascade = copy(plan.plan_3d_fullres)
+            cascade.cascade_labels = sorted(set(manifest.task.labels.values()) - {0})
+            plan.plan_3d_cascade_fullres = cascade
         preferred = plan.network_type
         if preferred == "3d_cascade":
             preferred = "3d_fullres"
@@ -483,6 +485,8 @@ class nnUNetPipeline:
 
         Cache entries are reused only when source-file hashes and all
         preprocessing-relevant settings match the saved per-case properties.
+        ``3d_cascade_fullres`` reuses the ``3d_fullres`` image cache and is
+        reported under that name; its masks come from :meth:`prepare_cascade`.
         """
         if not self.plan_path.exists():
             raise FileNotFoundError(f"Plan not found: {self.plan_path}")
@@ -506,7 +510,10 @@ class nnUNetPipeline:
             )
 
         reports = {}
-        for configuration in selected_configurations:
+        cache_configurations = dict.fromkeys(
+            _FULLRES if name == _CASCADE else name for name in selected_configurations
+        )
+        for configuration in cache_configurations:
             reports[configuration] = preprocess_dataset(
                 manifest_file=self.manifest_file,
                 fingerprint=fp,
@@ -547,15 +554,9 @@ class nnUNetPipeline:
         if checkpoint not in _CHECKPOINT_FILES:
             raise ValueError("Cascade preparation requires a named checkpoint.")
         plan = nnUNetPlan.from_json(self.plan_path)
-        if not {"3d_lowres", "3d_fullres"} <= plan.configurations.keys():
+        if not {_LOWRES, _FULLRES} <= plan.configurations.keys():
             raise ValueError("Cascade preparation requires 3d_lowres and 3d_fullres plans.")
-        source = nnUNetPipeline(
-            input_path=self.input_path,
-            manifest_file=self.manifest_file,
-            output_path=self.output_path,
-            trainer=self._trainer_recipe or self._trainer_class,
-        )
-        source.set_configuration("3d_lowres")
+        source = self._lowres_pipeline()
         return _prepare_cascade(
             manifest=DatasetManifest.from_json(self.manifest_file),
             fingerprint=DatasetFingerprint.from_json(self.fingerprint_path),
@@ -565,6 +566,24 @@ class nnUNetPipeline:
             checkpoint=checkpoint,
             mirroring=mirroring,
             load_model=source._load_fold_model,
+        )
+
+    def _lowres_pipeline(self) -> "nnUNetPipeline":
+        source = nnUNetPipeline(
+            input_path=self.input_path,
+            manifest_file=self.manifest_file,
+            output_path=self.output_path,
+            trainer=self._trainer_recipe or self._trainer_class,
+        )
+        source.set_configuration(_LOWRES)
+        return source
+
+    def _read_cascade_inputs(self, plan):
+        return _cascade_inputs(
+            self.preprocessed_dir,
+            plan,
+            DatasetManifest.from_json(self.manifest_file),
+            DatasetFingerprint.from_json(self.fingerprint_path),
         )
 
     def _build_datasets(
@@ -577,13 +596,18 @@ class nnUNetPipeline:
         num_threads=_DEFAULT_NUM_THREADS,
         seed=_DEFAULT_SEED,
         validation_batches=None,
+        cascade_inputs=None,
     ):
         if validation_batches is None:
             validation_batches = _DEFAULT_VALIDATION_STEPS
         if type(validation_batches) is not int or validation_batches < 1:
             raise ValueError("validation_steps must be a positive integer for internal validation.")
         configuration = configuration or self.configuration
-        prep_dir = self.preprocessed_dir / configuration
+        cache_configuration = _FULLRES if configuration == _CASCADE else configuration
+        prep_dir = self.preprocessed_dir / cache_configuration
+        if configuration == _CASCADE and cascade_inputs is None:
+            cascade_inputs = self._read_cascade_inputs(plan)
+        previous_stage, cascade_contract = cascade_inputs or (None, None)
         manifest = DatasetManifest.from_json(self.manifest_file)
         cached = {path.stem: path for path in prep_dir.glob("*.npz") if path.is_file()}
         manifest_ids = sorted(case.id for case in manifest.cases)
@@ -620,7 +644,8 @@ class nnUNetPipeline:
             cross_validation, CrossValidationConfig
         ):
             raise TypeError("cross_validation must be a CrossValidationConfig.")
-        cv = cross_validation or CrossValidationConfig()
+        cascade_splits = cascade_contract["splits"] if cascade_contract is not None else None
+        cv = cross_validation or CrossValidationConfig(splits=cascade_splits)
         n_folds, splits, splitter, groups = (
             cv.n_folds,
             cv.splits,
@@ -657,22 +682,20 @@ class nnUNetPipeline:
                 splits = generate_splits(
                     case_ids, n_folds=requested_n_folds, seed=cv.seed
                 )
-                save_splits(splits, splits_path)
+                if cascade_splits is None:
+                    save_splits(splits, splits_path)
+
+        if cascade_splits is not None and splits != cascade_splits:
+            raise ValueError("Cascade training must use the recorded low-resolution folds.")
 
         if n_folds is not None and len(splits) != n_folds:
             raise ValueError(
                 f"n_folds={n_folds} does not match the {len(splits)} supplied cross-validation folds."
             )
 
-        net_cfg_map = {
-            "3d_fullres": plan.plan_3d_fullres,
-            "3d_lowres": plan.plan_3d_lowres,
-            "2d": plan.plan_2d,
-        }
-        net_cfg = net_cfg_map.get(configuration)
-        patch_size = net_cfg.patch_size if net_cfg else [128, 128, 128]
-        planned_batch_size = net_cfg.batch_size if net_cfg else 1
-        batch_size = planned_batch_size
+        net_cfg = plan.get_configuration(configuration)
+        patch_size = net_cfg.patch_size
+        batch_size = net_cfg.batch_size
         if not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer.")
         if num_threads < 1:
@@ -687,7 +710,8 @@ class nnUNetPipeline:
                 )
             ),
             patch_size=patch_size,
-            spacing=getattr(net_cfg, "target_spacing", None),
+            spacing=net_cfg.target_spacing,
+            cascade=previous_stage is not None,
         )
 
         validation_cfg = copy(train_cfg)
@@ -705,6 +729,7 @@ class nnUNetPipeline:
                 augment=augment,
                 final_patch_size=patch_size,
                 ignore_class_ids=plan.ignore_class_ids,
+                previous_stage=previous_stage,
             )
             return build_pygrain_dataset(
                 patch_dataset,
@@ -860,6 +885,10 @@ class nnUNetPipeline:
         ``fit_kwargs``. Use :meth:`compile` to customize optimizer, loss, metrics,
         or compilation options.
 
+        For ``3d_cascade_fullres``, prepare the previous-stage predictions
+        first with :meth:`prepare_cascade`. The cascade uses the recorded
+        low-resolution folds and requires the internal patch streams.
+
         Args:
             fold: Generated cross-validation fold to train.
             cross_validation: Fold-generation strategy. Defaults to deterministic
@@ -911,6 +940,14 @@ class nnUNetPipeline:
         train_config.iters_per_epoch = _DEFAULT_STEPS_PER_EPOCH
 
         external_x = x is not None
+        cascade_inputs = None
+        if configuration == _CASCADE:
+            if external_x or validation_data is not None:
+                raise ValueError(
+                    "Cascade training requires the built-in training and validation streams."
+                )
+            cascade_inputs = self._read_cascade_inputs(plan)
+            trainer.run_metadata["cascade"] = cascade_inputs[1]
         if external_x and cross_validation is not None:
             raise ValueError(
                 "cross_validation cannot be combined with custom x; "
@@ -924,6 +961,7 @@ class nnUNetPipeline:
                 cross_validation=cross_validation,
                 num_threads=_DEFAULT_NUM_THREADS,
                 seed=_DEFAULT_SEED,
+                cascade_inputs=cascade_inputs,
                 validation_batches=(
                     fit_kwargs.get("validation_steps") if validation_data is None else None
                 ),
@@ -1069,7 +1107,7 @@ class nnUNetPipeline:
         )
 
         dummy = np.zeros(
-            [1] + list(net_cfg.patch_size) + [net_cfg.n_modalities],
+            [1] + list(net_cfg.patch_size) + [net_cfg.input_channels],
             dtype=np.float32,
         )
         outputs = trainer.model(dummy, training=False)
@@ -1200,6 +1238,13 @@ class nnUNetPipeline:
         plan = nnUNetPlan.from_json(self.plan_path)
         manifest = DatasetManifest.from_json(self.manifest_file)
         fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
+        previous_stage = None
+        if self.configuration == _CASCADE:
+            previous_stage, dependency = self._read_cascade_inputs(plan)
+            if provenance.get("run_metadata", {}).get("cascade") != dependency:
+                raise ValueError(
+                    "The cascade inputs differ from those used to train this checkpoint."
+                )
         return _evaluate_fold(
             model=model,
             checkpoint_path=checkpoint_path,
@@ -1212,6 +1257,7 @@ class nnUNetPipeline:
             output_path=Path(output_path) if output_path is not None else None,
             save_probabilities=save_probabilities,
             mirroring=mirroring,
+            previous_stage=previous_stage,
         )
 
     def select_best_configuration(
@@ -1403,7 +1449,9 @@ class nnUNetPipeline:
         volumetric windows. Predictions are restored to the NIfTI source
         shape and affine before export. With multiple folds, equal-weight
         probabilities are averaged before restoration and decoding. The new
-        case needs no label or cache.
+        case needs no label or cache. A cascade first ensembles the recorded
+        low-resolution folds, then passes their aligned foreground masks into
+        the full-resolution network. Mirroring applies to both stages.
 
         Args:
             input_path: One path for a single modality, a sequence in manifest
@@ -1464,14 +1512,34 @@ class nnUNetPipeline:
             else None
         )
         probabilities = None
+        cascade_dependency = None
         for fold in fold_ids:
             model, _, provenance = self._load_fold_model(fold, checkpoint)
-            recorded = provenance.get("run_metadata", {}).get("ensemble_contract")
+            metadata = provenance.get("run_metadata", {})
+            recorded = metadata.get("ensemble_contract")
             if contract is not None and recorded != contract:
                 raise ValueError(
                     f"Fold {fold} has a missing or incompatible ensemble contract. "
                     "Train the requested folds with the same manifest and preprocessing plan."
                 )
+            if self.configuration == _CASCADE:
+                dependency = metadata.get("cascade")
+                if cascade_dependency is None:
+                    volume = _predict_cascade_input(
+                        self._lowres_pipeline(),
+                        volume,
+                        paths,
+                        plan=plan,
+                        manifest=manifest,
+                        fingerprint=fingerprint,
+                        dependency=dependency,
+                        mirroring=mirroring,
+                    )
+                    cascade_dependency = dependency
+                elif dependency != cascade_dependency:
+                    raise ValueError(
+                        "Cascade checkpoints must share the same low-resolution dependencies."
+                    )
             mirror_axes = _checkpoint_mirror_axes(
                 provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
             )

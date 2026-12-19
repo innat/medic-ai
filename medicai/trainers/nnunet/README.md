@@ -349,11 +349,10 @@ scores use each declared label union in the saved hard segmentation, not a
 separate threshold of the probability archive. These full-volume metrics
 are distinct from patch metrics logged by `train()`.
 
-### Prepare Cascade Inputs
+### Train A Low-Resolution Cascade
 
-When planning produces `3d_lowres`, you can generate the inputs for a future
-full-resolution cascade from its held-out predictions. Preprocess both grids,
-then train **every** low-resolution fold with the same split strategy:
+When planning produces `3d_lowres` and `3d_cascade_fullres`, train **every**
+low-resolution fold to generate held-out masks for the full-resolution stage:
 
 ```python
 from medicai.trainers.nnunet import CrossValidationConfig
@@ -365,6 +364,13 @@ for fold in range(cv.n_folds):
     pipeline.train(fold=fold, cross_validation=cv)
 
 handoff = pipeline.prepare_cascade()  # Uses the final checkpoint from each low-resolution fold.
+
+pipeline.set_configuration("3d_cascade_fullres")
+for fold in range(cv.n_folds):
+    pipeline.train(fold=fold)  # Reuses the recorded low-resolution splits by default.
+    pipeline.evaluate(fold=fold)  # Uses that holdout's saved previous-stage prediction.
+
+pipeline.predict(new_image_paths, "cascade_segmentation.nii.gz", folds="all", checkpoint="final")
 ```
 
 `prepare_cascade()` can also run on a reopened pipeline. It validates complete
@@ -373,7 +379,13 @@ predicted only by its low-resolution holdout fold, and predictions are saved as
 hard label maps on the `3d_fullres` cache grid. The index under
 `preprocessed/3d_cascade_fullres/previous_stage/` records the source fold,
 checkpoint digest, and cache signatures. The active configuration is unchanged.
-The sampler and predictor do not yet consume these artifacts for a second stage.
+
+The cascade reuses the `3d_fullres` image cache and appends one channel per
+foreground label after spatial augmentation. It uses the built-in Grain
+streams and the same fold assignments as the low-resolution stage. New-case
+prediction runs the recorded low-resolution checkpoints first, then the
+selected cascade folds. It needs neither labels nor a preprocessing cache;
+keep the low-resolution checkpoints alongside the full-resolution ones.
 
 ### Compare Trained Configurations
 
@@ -853,8 +865,9 @@ provenance for resume checks.
 - Full-volume evaluation is currently single-fold and NIfTI-only. Selection
   compares standalone configurations and optionally pairwise ensembles;
   learned cleanup is limited to largest connected components.
-- Cascade inputs can be prepared; second-stage training, cascade inference, and
-  exact augmentation RNG replay remain incomplete.
+- The cascade supports held-out training inputs and NIfTI prediction. Upstream
+  cascade-specific morphology augmentations and exact augmentation RNG replay
+  remain incomplete.
 
 ## Next Steps
 
@@ -867,5 +880,5 @@ provenance for resume checks.
 - Close augmentation parity gaps: independent rotation and scale gates
   with one resampling pass, the remaining intensity transforms, and
   simulated low resolution.
-- Verify anisotropic resampling and source-space round trips across
-  supported formats, then complete the low-resolution cascade workflow.
+- Verify anisotropic resampling and source-space round trips across supported
+  formats, and validate the complete cascade on a representative GPU workload.

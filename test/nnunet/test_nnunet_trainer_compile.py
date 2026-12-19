@@ -49,3 +49,12 @@ def test_metrics_remain_unchanged_without_deep_supervision():
     metrics = [object()]
 
     assert trainer._metrics_for_model_outputs(metrics) is metrics
+
+
+@pytest.mark.parametrize("pooling, name", [(1, "val_dice"), (2, "val_final_dice")])
+def test_checkpoint_monitor_only_uses_output_prefix_for_multiple_heads(pooling, name):
+    trainer = _make_trainer()
+    trainer.net_cfg.n_pooling = pooling
+    trainer.metrics = {"final": [SimpleNamespace(name="dice")]}
+
+    assert trainer._metric_monitor_name() == name
