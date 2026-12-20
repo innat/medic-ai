@@ -1,4 +1,6 @@
 import json
+from copy import copy
+from functools import partial
 
 import keras
 import numpy as np
@@ -11,12 +13,28 @@ from medicai.trainers.nnunet import (
     PerFoldFactory,
     TaskSpec,
     nnUNetPipeline,
+    nnUNetTrainer,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 
 
 class _InterruptedTraining(RuntimeError):
     pass
+
+
+class _BottleneckTrainer(nnUNetTrainer):
+    def __init__(self, width):
+        super().__init__()
+        self.width = width
+
+    def create_network(self, network_context):
+        config = copy(network_context.plan_config)
+        config.max_filters = self.width
+        return build_unet_from_config(config)
+
+    def architecture_config(self, network_context):
+        return {**super().architecture_config(network_context), "bottleneck_cap": self.width}
 
 
 class _ObserveTraining(keras.callbacks.Callback):
@@ -62,7 +80,7 @@ class _CountBatches(keras.callbacks.Callback):
         self.counts[-1]["validation"] += 1
 
 
-def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch):
+def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch, trainer_factory=None):
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
     labels = {"background": 0, "object": 1}
@@ -89,7 +107,8 @@ def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch):
     DatasetManifest(name="TrainingWorkflow", task=task, cases=cases).to_json(manifest_path)
 
     def open_pipeline():
-        return nnUNetPipeline(input_path=tmp_path, output_path=tmp_path / "models")
+        kwargs = {} if trainer_factory is None else {"trainer": trainer_factory()}
+        return nnUNetPipeline(input_path=tmp_path, output_path=tmp_path / "models", **kwargs)
 
     pipeline = open_pipeline()
     pipeline.analyze().raise_if_errors()
@@ -164,9 +183,18 @@ def test_multi_epoch_training_preserves_batch_budget(tmp_path, monkeypatch, vali
 
 
 @pytest.mark.integration
-def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch):
+@pytest.mark.parametrize("width", [None, 12], ids=["default-trainer", "custom-bottleneck"])
+def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, width):
     pytest.importorskip("grain")
-    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    factory = None
+    if width is not None:
+        factory = partial(_BottleneckTrainer, width)
+        monkeypatch.setattr(
+            pipeline_module,
+            "TrainingConfig",
+            partial(pipeline_module.TrainingConfig, save_every_n_epochs=1),
+        )
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch, factory)
     pipeline = open_pipeline()
     pipeline.compile(jit_compile=False)
     before, after = {}, {}
@@ -201,3 +229,21 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch):
     np.testing.assert_allclose(after["learning_rates"], [0.01 * 0.5**0.9], rtol=1e-6)
     assert len(history["val_loss"]) == 1 and np.isfinite(history["val_loss"]).all()
     assert not backups[0].exists()
+
+    if width is not None:
+        snapshot = open_pipeline()
+        sample, _ = next(iter(snapshot.dataset(split="validation", cross_validation=cv)))
+        sample = sample[:1]
+        for name in ("best", "latest", "final"):
+            model = snapshot.load_model(checkpoint=name)
+            assert model.max_filters == width
+            prediction = keras.ops.convert_to_numpy(model(sample, training=False)["final"])
+            assert prediction.shape == (*sample.shape[:-1], 1)
+            assert np.isfinite(prediction).all()
+        expected = pipeline._compiled_trainer.model(sample, training=False)["final"]
+        np.testing.assert_allclose(prediction, keras.ops.convert_to_numpy(expected), atol=1e-6)
+        wrong_recipe = nnUNetPipeline(
+            snapshot.input_path, output_path=snapshot.output_path, trainer=_BottleneckTrainer(16)
+        )
+        with pytest.raises(ValueError, match="Checkpoint provenance is incompatible"):
+            wrong_recipe.load_model(checkpoint="final")
