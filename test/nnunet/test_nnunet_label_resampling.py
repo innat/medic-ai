@@ -72,6 +72,38 @@ def test_label_resampling_compiles_on_jax():
     np.testing.assert_array_equal(ops.convert_to_numpy(result), [[1, 9, 9], [1, 0, 9], [0, 4, 4]])
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("jit_compile", (False, True), ids=["eager", "jax-jit"])
+def test_label_resampling_gpu_preserves_categorical_planes(jit_compile):
+    if jit_compile and keras.config.backend() != "jax":
+        pytest.skip("This test verifies JAX compilation.")
+    # Coarse height is not the leading spatial axis. In-plane interpolation
+    # must treat each height plane independently before gathering across height.
+    planes = np.array([[[1, 2], [4, 9]], [[0, 4], [0, 4]]], dtype=np.int32)
+    expected_planes = np.array(
+        [[[1, 2, 2], [4, 0, 9], [4, 9, 9]], [[0, 4, 4], [0, 4, 4], [0, 4, 4]]],
+        dtype=np.int32,
+    )
+    expected = np.moveaxis(expected_planes[[0, 0, 1, 1, 1]], 0, 1)
+
+    def resize(label):
+        return resampling._resize_label_memberships(
+            label, (3, 5, 3), (0, 1, 2, 4, 9), coarse_axis=1
+        )
+
+    if jit_compile:
+        import jax
+
+        resize = jax.jit(resize)
+
+    with keras.device("gpu:0"):
+        output = resize(ops.convert_to_tensor(np.moveaxis(planes, 0, 1)))
+
+    assert any(name in str(output.device).lower() for name in ("cuda", "gpu"))
+    assert keras.backend.standardize_dtype(output.dtype) == "int32"
+    np.testing.assert_array_equal(ops.convert_to_numpy(output), expected)
+
+
 @pytest.mark.integration
 def test_new_label_policy_resamples_before_regions_and_rebuilds_old_cache(tmp_path):
     image_path, label_path = tmp_path / "image.npy", tmp_path / "label.npy"
