@@ -284,3 +284,24 @@ The comparison rejects mismatched plans, folds, or revisions and incomplete
 runs. It reports first- and warm-epoch times, optimizer updates, augmentation
 worker time, and each framework's allocator peak. Worker timings overlap; the
 allocator peaks do not represent total device usage.
+
+### BraTS 3D on One T4
+
+[Kaggle v35](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/35)
+ran revision `62d2af0` with `128 x 128 x 128` patches, batch size 2, and
+`mixed_float16`. Both recipes completed 250/50 batches in each epoch with
+finite losses and zero error when reloading their own final checkpoint.
+
+| Measurement | TensorFlow 2.21, JIT off | JAX 0.12.1, JIT on |
+| --- | ---: | ---: |
+| First epoch | 44m 03s | 10m 06s |
+| Warm epoch | 43m 18s | 8m 33s |
+| Total fit | 89m 04s | 19m 06s |
+| GPU allocator peak | 11.20 GiB | 5.09 GiB |
+| Augmentation worker seconds per patch | 20.50 | 1.06 |
+| Applied optimizer updates | 500 | 496 |
+
+JAX's loss scale decreased from 32768 to 2048; TensorFlow's stayed at 32768.
+These are short-run performance measurements, not quality comparisons. They
+favor the JAX recipe on this workload but do not isolate the effect of JIT
+or justify changing defaults across devices and datasets.
