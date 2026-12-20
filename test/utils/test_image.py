@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from keras import device
 from keras import ops
 from scipy.interpolate import BSpline
 
@@ -48,6 +49,85 @@ def scipy_bspline_reference(field, target_shape):
                 )
                 output[(batch, *output_index)] += field[(batch, *source)] * weight
     return output
+
+
+def numpy_tricubic_reference(volumes, target_shape, align_corners=False):
+    """Evaluate the tensor product of the Keys distance kernel directly."""
+
+    def weight(distance):
+        t = abs(distance)
+        if t <= 1:
+            return 1.5 * t**3 - 2.5 * t**2 + 1
+        if t < 2:
+            return -0.5 * t**3 + 2.5 * t**2 - 4 * t + 2
+        return 0.0
+
+    output = np.empty((volumes.shape[0], *target_shape, volumes.shape[-1]))
+    for position in np.ndindex(*target_shape):
+        axes = []
+        for index, source, target in zip(position, volumes.shape[1:4], target_shape, strict=True):
+            if align_corners:
+                center = index * (source - 1) / max(target - 1, 1)
+            else:
+                center = (index + 0.5) * source / target - 0.5
+            base = int(np.floor(center))
+            axes.append(
+                [
+                    (min(max(i, 0), source - 1), weight(center - i))
+                    for i in range(base - 1, base + 3)
+                ]
+            )
+        output[(slice(None), *position)] = sum(
+            wz * wy * wx * volumes[:, z, y, x].astype(np.float64)
+            for z, wz in axes[0]
+            for y, wy in axes[1]
+            for x, wx in axes[2]
+        )
+    return output
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("align_corners", (False, True), ids=["half-pixel", "align-corners"])
+@pytest.mark.parametrize(
+    ("spatial_shape", "target"),
+    [((4, 3, 5), (3, 7, 8)), ((1, 4, 5), (3, 1, 8))],
+    ids=["mixed-up-down", "singleton-axes"],
+)
+def test_tricubic_volume_matches_numpy(spatial_shape, target, align_corners):
+    data = np.random.default_rng(7).normal(size=(2, *spatial_shape, 2)).astype(np.float32)
+    output = resize_volumes(
+        as_tensor(data), *target, method="tricubic", align_corners=align_corners
+    )
+    expected = numpy_tricubic_reference(data, target, align_corners=align_corners)
+    np.testing.assert_allclose(ops.convert_to_numpy(output), expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.unit
+def test_tricubic_preserves_samples_at_unchanged_size_and_float16_output():
+    data = np.arange(3 * 4 * 5, dtype=np.float16).reshape(1, 3, 4, 5, 1)
+    output = resize_volumes(as_tensor(data), 3, 4, 5, method="tricubic")
+    assert ops.convert_to_numpy(output).dtype == np.float16
+    np.testing.assert_array_equal(ops.convert_to_numpy(output), data)
+    constant = resize_volumes(as_tensor(np.full_like(data, -3)), 6, 7, 2, method="tricubic")
+    np.testing.assert_array_equal(ops.convert_to_numpy(constant), np.full((1, 6, 7, 2, 1), -3))
+
+
+@pytest.mark.unit
+def test_tricubic_requires_floating_intensities():
+    with pytest.raises(ValueError, match="floating-point"):
+        resize_volumes(ops.ones((1, 2, 2, 2, 1), dtype="int32"), 3, 4, 5, method="tricubic")
+
+
+@pytest.mark.gpu
+def test_tricubic_gpu_matches_numpy():
+    data = np.random.default_rng(7).normal(size=(2, 3, 4, 5, 2)).astype(np.float32)
+    target = (4, 5, 3)
+    with device("gpu:0"):
+        output = resize_volumes(as_tensor(data), *target, method="tricubic")
+    assert any(name in str(output.device).lower() for name in ("cuda", "gpu"))
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(output), numpy_tricubic_reference(data, target), atol=2e-6, rtol=2e-6
+    )
 
 
 @pytest.mark.unit

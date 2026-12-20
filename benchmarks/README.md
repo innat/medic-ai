@@ -331,3 +331,16 @@ cache grew from `(15, 320, 320, 2)` to `(30, 320, 320, 2)` with exact image
 and label repetition. After fitting and reopening fold 0, each backend
 restored the held-out source shape `(320, 320, 15)`, affine, and three
 normalized probability channels.
+
+### Cubic Convolution Compared With Cubic Spline
+
+MedicAI's opt-in `bicubic` and `tricubic` modes use Keys cubic convolution
+with replicated edge samples. They are not numerically equivalent to the
+prefiltered order-3 spline used by upstream nnU-Net. On the normalized
+`prostate_00` cache above, resizing each `320 x 320` plane to `256 x 288`
+gave RMSE of 0.0170 (T2) and 0.0040 (ADC) against the upstream-style
+reference (`scikit-image`, order 3, edge padding, no anti-aliasing).
+Maximum absolute errors were 0.2495 and 0.0764. A whole-volume resize to
+`21 x 256 x 288` gave RMSE of 0.0323 and 0.0424. These are interpolation
+differences in normalized units, not segmentation accuracy measurements.
+The nnU-Net preprocessing recipe remains unchanged.

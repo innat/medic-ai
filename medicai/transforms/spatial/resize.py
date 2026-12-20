@@ -4,7 +4,7 @@ from typing import Any, Mapping, Sequence
 
 from keras import ops
 
-from medicai.utils.image import resize_volumes
+from medicai.utils.image import _resize_cubic, resize_volumes
 
 from ..base import InvertibleTransform, KeyedTransform, _pop_last_transform_trace
 from ..tensor_bundle import TensorBundle
@@ -25,8 +25,10 @@ class Resize(KeyedTransform, InvertibleTransform):
     ``Resize`` resamples channel-last tensors to a fixed 2D or 3D spatial
     shape while preserving the channel dimension. It supports both image-like
     tensors and label-like tensors, with interpolation configured per key so
-    continuous images can use linear interpolation while discrete labels can
-    use nearest-neighbor interpolation.
+    continuous images can use linear or cubic interpolation while discrete
+    labels can use nearest-neighbor interpolation. Cubic uses half-pixel
+    coordinates and edge-replicated Keys convolution. It requires floating-point
+    input and can overshoot the input intensity range.
 
     ``Resize`` is invertible in the limited sense that it records the original
     spatial shape and can resize the transformed result back to that shape via
@@ -37,8 +39,8 @@ class Resize(KeyedTransform, InvertibleTransform):
         keys: Keys of tensors to resize.
         interpolation: Interpolation mode specified as a single string, a sequence
             aligned with ``keys``, or a mapping from key to interpolation mode. Valid modes
-            are ``"bilinear"`` and ``"nearest"`` for 2D targets, and
-            ``"trilinear"`` and ``"nearest"`` for 3D targets. This argument
+            are ``"bilinear"``, ``"bicubic"``, and ``"nearest"`` for 2D targets, and
+            ``"trilinear"``, ``"tricubic"``, and ``"nearest"`` for 3D targets. This argument
             is required so callers explicitly choose a rank-appropriate mode.
         target_shape: Target spatial shape. Must be length 2 for 2D resizing
             or length 3 for 3D resizing. This argument is required so callers
@@ -154,7 +156,11 @@ class Resize(KeyedTransform, InvertibleTransform):
         if ndim not in (2, 3):
             raise ValueError(f"`target_shape` must be 2D or 3D, got {ndim}D.")
 
-        valid_interpolations = {"bilinear", "nearest"} if ndim == 2 else {"trilinear", "nearest"}
+        valid_interpolations = (
+            {"bilinear", "bicubic", "nearest"}
+            if ndim == 2
+            else {"trilinear", "tricubic", "nearest"}
+        )
 
         if isinstance(interpolation, str):
             self.interpolation = {key: interpolation for key in keys}
@@ -303,6 +309,8 @@ class Resize(KeyedTransform, InvertibleTransform):
         )
 
     def _resize_2d(self, tensor: Any, key: str, target_shape: Any) -> Any:
+        if self.interpolation[key] == "bicubic":
+            return _resize_cubic(tensor, target_shape)
         return ops.image.resize(tensor, target_shape, interpolation=self.interpolation.get(key))
 
     def _resize_3d(self, tensor: Any, key: str, target_shape: Any) -> Any:
