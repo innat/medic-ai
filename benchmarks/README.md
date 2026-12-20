@@ -305,3 +305,29 @@ JAX's loss scale decreased from 32768 to 2048; TensorFlow's stayed at 32768.
 These are short-run performance measurements, not quality comparisons. They
 favor the JAX recipe on this workload but do not isolate the effect of JIT
 or justify changing defaults across devices and datasets.
+
+## Real Thick-Slice 3D Workflow
+
+Download and unpack [MSD Task05 Prostate](https://medicaldecathlon.com/dataaws/).
+With `medicai[nnunet]` and your Keras backend installed, run:
+
+```bash
+python -m benchmarks.nnunet_thick_slice --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
+```
+
+The runner selects three labeled scans with a unique coarse axis and splits
+the packed T2/ADC channels into separate NIfTI files. It records the default
+plan, then halves the held-out scan's coarse-axis spacing in a bounded smoke
+plan. It checks that image and label planes are repeated exactly,
+trains one fold for two batches, reopens the final checkpoint, and verifies
+source-space shape, affine, and multiclass probabilities. This tests the
+workflow, not segmentation quality or default-plan performance.
+
+The native Windows CPU smoke passed on JAX 0.12.1 and TensorFlow 2.21.0 with
+Keras 3.16.0. Cases were `prostate_00` through `prostate_02`. The planner
+proposed `3.6 x 0.625 x 0.625 mm` spacing in DHW order. The controlled run
+halved `prostate_00`'s original 4 mm slice spacing to 2 mm: the channel-last
+cache grew from `(15, 320, 320, 2)` to `(30, 320, 320, 2)` with exact image
+and label repetition. After fitting and reopening fold 0, each backend
+restored the held-out source shape `(320, 320, 15)`, affine, and three
+normalized probability channels.

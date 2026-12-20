@@ -921,6 +921,7 @@ provenance for resume checks.
 - Rotation and scaling are independently selected per patch and use one
   resampling pass when combined. Remaining augmentation gaps include the
   exact scaling distribution, intensity transforms, and simulated low resolution.
-- Validate the new 3D resampling on a real thick-slice workload. Remaining
-  parity gaps include cubic in-plane image interpolation and the upstream
+- The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
+  verified coarse-axis resampling, checkpoint reload, and source-space export.
+  Remaining parity gaps include cubic image interpolation and the upstream
   label-aware in-plane interpolation rule.
