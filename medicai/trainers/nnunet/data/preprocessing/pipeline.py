@@ -10,7 +10,7 @@ from keras import ops
 import numpy as np
 from tqdm import tqdm
 
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
 from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
 from medicai.transforms import Resize
@@ -27,19 +27,18 @@ from medicai.trainers.nnunet.utils.io import (
 )
 
 
-def compute_nonzero_bbox(image: np.ndarray) -> tuple[slice, ...]:
+def compute_nonzero_bbox(
+    image: np.ndarray, *, spatial_dims: int | None = None
+) -> tuple[slice, ...]:
     """Compute a bounding box around the nonzero region of an image.
 
-    Handles channel-last arrays: if ndim > 3, the last axis is treated as
-    channels and collapsed via ``any``.  Pure spatial arrays (2D or 3D) are
-    used directly.
+    Pass ``spatial_dims=2`` for an ``HWC`` image to distinguish it from
+    a channel-free ``DHW`` volume. ``DHWC`` is inferred as 3D by default.
     """
-    if image.ndim == 4:
-        # (D, H, W, C) — collapse channels
-        mask = np.any(image != 0, axis=-1)
-    else:
-        # 2D (H, W) or 3D (D, H, W) — purely spatial
-        mask = image != 0
+    rank = min(image.ndim, 3) if spatial_dims is None else spatial_dims
+    if rank not in (2, 3) or image.ndim not in (rank, rank + 1):
+        raise ValueError(f"Expected {rank} spatial axes with optional channels, got {image.shape}.")
+    mask = np.any(image != 0, axis=-1) if image.ndim > rank else image != 0
 
     nonzero = np.nonzero(mask)
     if len(nonzero[0]) == 0:
@@ -120,15 +119,11 @@ def crop_to_nonzero(
     image: np.ndarray,
     label: np.ndarray | None = None,
     pad: int = 0,
+    *,
+    spatial_dims: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, tuple[slice, ...]]:
-    bbox = compute_nonzero_bbox(image)
-
-    if image.ndim == 4:
-        shape = image.shape[:3]
-    elif image.ndim == 3:
-        shape = image.shape
-    else:
-        shape = image.shape[:2]
+    bbox = compute_nonzero_bbox(image, spatial_dims=spatial_dims)
+    shape = image.shape[: len(bbox)]
 
     padded_bbox = tuple(
         slice(max(0, s.start - pad), min(sh, s.stop + pad))
@@ -150,24 +145,31 @@ def crop_to_nonzero(
     return cropped_image, cropped_label, padded_bbox
 
 
-def _resample_channels(images, original_spacing, target_spacing, configuration):
-    if len(images[0].shape) != 3 or len(original_spacing) != 3:
-        raise ValueError("nnU-Net preprocessing currently expects 3D input volumes and spacing.")
-    spatial_shape = images[0].shape
-    if configuration == "2d":
-        # A 2D network configuration still consumes 3D cases; preserve depth
-        # and resample only the in-plane dimensions.
+def _resampled_shape(spatial_shape, original_spacing, target_spacing, configuration):
+    rank = len(spatial_shape)
+    sliced_volume = configuration == "2d" and rank == 3
+    target_ranks = (2, 3) if sliced_volume else (rank,)
+    if (
+        rank not in (2, 3)
+        or len(original_spacing) != rank
+        or len(target_spacing) not in target_ranks
+    ):
+        raise ValueError("Expected matching 2D or 3D spatial shape and spacing.")
+    if sliced_volume:
         zoom = compute_zoom_factors(original_spacing[-2:], target_spacing[-2:])
-        target_shape = (spatial_shape[0],) + tuple(
-            max(1, int(round(size * factor)))
-            for size, factor in zip(spatial_shape[-2:], zoom, strict=True)
-        )
+        zoom = (1, *zoom)
     else:
         zoom = compute_zoom_factors(original_spacing, target_spacing)
-        target_shape = tuple(
-            max(1, int(round(size * factor)))
-            for size, factor in zip(spatial_shape, zoom, strict=True)
-        )
+    return tuple(
+        max(1, int(round(size * factor))) for size, factor in zip(spatial_shape, zoom, strict=True)
+    )
+
+
+def _resample_channels(images, original_spacing, target_spacing, configuration):
+    target_shape = _resampled_shape(
+        images[0].shape, original_spacing, target_spacing, configuration
+    )
+    is_2d = len(target_shape) == 2
 
     result = []
     for image in images:
@@ -175,9 +177,9 @@ def _resample_channels(images, original_spacing, target_spacing, configuration):
             image_tensor = ops.convert_to_tensor(image[..., np.newaxis], dtype="float32")
             resized = Resize(
                 keys=["image"],
-                interpolation="trilinear",
+                interpolation="bilinear" if is_2d else "trilinear",
                 target_shape=target_shape,
-                input_layout="DHWC",
+                input_layout="HWC" if is_2d else "DHWC",
             )({"image": image_tensor})
             # TODO: Add cubic interpolation to Resize for closer nnU-Net parity.
             result.append(ops.convert_to_numpy(resized["image"])[..., 0])
@@ -213,21 +215,7 @@ def _normalize_and_resample_images(
 
 
 def _resample_label_map(label, original_spacing, target_spacing, configuration):
-    if label.ndim != 3 or len(original_spacing) != 3:
-        raise ValueError("nnU-Net preprocessing currently expects 3D label volumes and spacing.")
-    spatial_shape = label.shape
-    if configuration == "2d":
-        zoom = compute_zoom_factors(original_spacing[-2:], target_spacing[-2:])
-        target_shape = (spatial_shape[0],) + tuple(
-            max(1, int(round(size * factor)))
-            for size, factor in zip(spatial_shape[-2:], zoom, strict=True)
-        )
-    else:
-        zoom = compute_zoom_factors(original_spacing, target_spacing)
-        target_shape = tuple(
-            max(1, int(round(size * factor)))
-            for size, factor in zip(spatial_shape, zoom, strict=True)
-        )
+    target_shape = _resampled_shape(label.shape, original_spacing, target_spacing, configuration)
 
     with keras.device("cpu"):
         label_tensor = ops.convert_to_tensor(label[..., np.newaxis], dtype="float32")
@@ -235,7 +223,7 @@ def _resample_label_map(label, original_spacing, target_spacing, configuration):
             keys=["label"],
             interpolation="nearest",
             target_shape=target_shape,
-            input_layout="DHWC",
+            input_layout="HWC" if len(target_shape) == 2 else "DHWC",
         )({"label": label_tensor})
         return ops.convert_to_numpy(resized["label"])[..., 0].astype(np.int64)
 
@@ -266,7 +254,9 @@ def _load_image_channels(
         candidate_spacing = (
             original_spacing_override if original_spacing_override is not None else loaded_spacing
         )
-        image_dims = infer_spatial_dims(img, spacing=candidate_spacing)
+        image_dims = _layout_spatial_dims(image_layout, field_name="Image layout")
+        if image_dims is None:
+            image_dims = infer_spatial_dims(img, spacing=candidate_spacing)
         if spatial_dims is None:
             spatial_dims = image_dims
         img, candidate_spacing = normalize_layout_and_spacing(
@@ -360,6 +350,8 @@ def _validate_label_alignment(
     )
     label = collapse_single_channel(label, label_dims)
     label_shape = get_spatial_shape(label, label_dims)
+    if spatial_dims == 2 and label.ndim != 2:
+        raise ValueError(f"Native 2D label {label_path} must contain one categorical ID per pixel.")
     if label_dims != spatial_dims or label_shape != image_shape:
         raise ValueError(
             f"Label {label_path} has spatial shape {label_shape} ({label_dims}D); "
@@ -582,6 +574,7 @@ def preprocess_case(
         image_stack, label, bbox = crop_to_nonzero(
             image_stack,
             label,
+            spatial_dims=spatial_dims,
         )
         bbox_list = _bbox_to_list(bbox)
     else:

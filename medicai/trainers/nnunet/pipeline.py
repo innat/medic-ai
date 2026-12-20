@@ -42,6 +42,7 @@ from medicai.trainers.nnunet.inference import (
     _ensemble_contract,
     _export_prediction,
     _ordered_nifti_paths,
+    _ordered_npy_paths,
     _predict_volume,
     _prepare_volume,
     _resolve_predict_folds,
@@ -258,11 +259,15 @@ class nnUNetPipeline:
                 continue
 
             try:
-                _, spacing, shape, spatial_dims, affine = _load_image_channels(
+                images, spacing, shape, spatial_dims, affine = _load_image_channels(
                     item.images,
                     original_spacing_override=item.spacing,
                     image_layout=item.image_layout or manifest.image_layout,
                 )
+                if manifest.spatial_dims == 2 and (
+                    spatial_dims != 2 or len(images) != len(manifest.modalities)
+                ):
+                    raise ValueError("Native 2D image channels must match TaskSpec.modalities.")
                 _validate_label_alignment(
                     label_paths=item.labels,
                     image_shape=shape,
@@ -1206,7 +1211,7 @@ class nnUNetPipeline:
         """Predict and score the full volumes held out by a trained fold.
 
         The checkpoint's saved split selects the cases; the matching training
-        manifest provides the raw 3D NIfTI volumes and reference labels. This
+        manifest provides the raw 3D NIfTI or native 2D NumPy images and labels. This
         does not use sampled validation patches or recompute cross-validation.
         Scoring uses the exported source-space hard map. Overlapping regions
         are measured by their declared label memberships, even when separate
@@ -1220,8 +1225,8 @@ class nnUNetPipeline:
                 :meth:`load_model`. Defaults to the final checkpoint.
             output_path: Directory for predictions and ``summary.json``.
                 Defaults to ``validation`` alongside the checkpoint.
-            save_probabilities: Also export one source-space ``(X, Y, Z, C)``
-                probability archive per case.
+            save_probabilities: Also export source-space probabilities, with
+                trailing channels, per case.
             mirroring: Average each window over flips on the checkpoint's
                 recorded training axes. The chosen axes are saved in the report.
 
@@ -1441,31 +1446,34 @@ class nnUNetPipeline:
         padding_mode: str = "constant",
         cval: float = 0.0,
         mirroring: bool = False,
+        input_layout: str | None = None,
+        spacing: Sequence[float] | None = None,
     ) -> Path:
-        """Predict one registered 3D NIfTI case using one or more trained folds.
+        """Predict a 3D NIfTI or native 2D NumPy case using trained folds.
 
         The selected plan controls normalization, spacing, axes, and patch size.
-        The 2D configuration uses slices along the first planned axis; 3D uses
-        volumetric windows. Predictions are restored to the NIfTI source
-        shape and affine before export. With multiple folds, equal-weight
+        The 2D configuration uses slices for volumes and 2D windows for native
+        images. The 3D configuration uses volumetric windows. Predictions are
+        restored to the source array shape and, for NIfTI, affine. With multiple folds, equal-weight
         probabilities are averaged before restoration and decoding. The new
         case needs no label or cache. A cascade first ensembles the recorded
         low-resolution folds, then passes their aligned foreground masks into
         the full-resolution network. Mirroring applies to both stages.
 
         Args:
-            input_path: One path for a single modality, a sequence in manifest
-                modality order, or a mapping from modality name to NIfTI path.
-                All inputs must share a shape and affine.
-            output_path: Destination ``.nii`` or ``.nii.gz`` segmentation.
+            input_path: One path per modality in manifest order, or a mapping
+                from modality to path. Native 2D can also use one packed
+                channel array in manifest order. All modalities must be aligned.
+            output_path: Destination ``.nii[.gz]`` for NIfTI or ``.npy`` for native 2D.
             folds: One fold ID, a sequence of distinct IDs, or ``"all"`` to
                 discover available checkpoints for the selected configuration.
                 Ensembles require matching training data contracts.
             checkpoint: ``"best"``, ``"final"``, or ``"latest"`` for all requested
                 folds. A custom weights path is supported for a single fold.
             probabilities_path: Optional ``.npz`` for source-order ``(X, Y, Z, C)``
-                probabilities in [0, 1], with ``affine``, ``channel_names``, and
-                the contributing ``folds``.
+                probabilities in [0, 1] for NIfTI, or spatial axes followed by
+                channels for native 2D. Includes ``channel_names``, the
+                contributing ``folds``, and ``affine`` only for NIfTI.
                 Region channels remain separate even where they overlap.
             overlap: Window overlap as a fraction in [0, 1).
             mode: Window blending, ``"gaussian"`` or ``"constant"``.
@@ -1474,6 +1482,10 @@ class nnUNetPipeline:
             mirroring: Include all combinations of the checkpoint's recorded
                 spatial flip axes. Requires a checkpoint with training mirror
                 metadata. The default uses only the original window.
+            input_layout: Native 2D NumPy layout, such as ``"HW"`` or ``"HWC"``.
+                Defaults to the manifest image layout, then ``"HW"``.
+            spacing: Native 2D pixel spacing in source spatial axis order.
+                Defaults to unit spacing. NIfTI spacing comes from the header.
 
         Returns:
             Path to the source-space segmentation.
@@ -1483,19 +1495,26 @@ class nnUNetPipeline:
             FileNotFoundError: If a source file or required training artifact is missing.
         """
         output_path = Path(output_path)
-        if not output_path.name.lower().endswith(_NIFTI_EXTENSIONS):
+        plan = nnUNetPlan.from_json(self.plan_path)
+        self._sync_configuration(plan)
+        native_2d = len(plan.transpose_forward) == 2
+        if native_2d:
+            if output_path.suffix.lower() != ".npy":
+                raise ValueError("output_path must end in .npy for native 2D.")
+        elif not output_path.name.lower().endswith(_NIFTI_EXTENSIONS):
             raise ValueError("output_path must end in .nii or .nii.gz.")
+        elif input_layout is not None or spacing is not None:
+            raise ValueError("input_layout and spacing are only for native 2D NumPy prediction.")
         if probabilities_path is not None:
             probabilities_path = Path(probabilities_path)
             if probabilities_path.suffix != ".npz":
                 raise ValueError("probabilities_path must end in .npz.")
-        plan = nnUNetPlan.from_json(self.plan_path)
-        self._sync_configuration(plan)
         fold_ids = _resolve_predict_folds(folds, checkpoint, self._configuration_directory(plan))
         manifest = DatasetManifest.from_json(self.manifest_file)
         fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
         network = plan.configurations[self.configuration]
-        paths = _ordered_nifti_paths(input_path, manifest.modalities)
+        order_paths = _ordered_npy_paths if native_2d else _ordered_nifti_paths
+        paths = order_paths(input_path, manifest.modalities)
         if output_path.resolve() in {path.resolve() for path in paths}:
             raise ValueError("output_path cannot overwrite an input modality.")
         volume = _prepare_volume(
@@ -1505,6 +1524,8 @@ class nnUNetPipeline:
             network=network,
             fingerprint=fingerprint,
             configuration=self.configuration,
+            spacing=spacing,
+            input_layout=input_layout,
         )
         contract = (
             _ensemble_contract(manifest, plan, fingerprint, self.configuration)

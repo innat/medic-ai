@@ -202,8 +202,9 @@ class CaseRecord:
     channel axis when modalities are stacked. For NIfTI, the configured reader
     derives axis geometry from the file header. Spacing follows the image's
     source spatial-axis order and is permuted with the array at ingestion.
-    A single ``image`` path is used for one modality; multiple paths follow the
-    modality order declared by :class:`TaskSpec`.
+    Multiple image paths follow the modality order declared by
+    :class:`TaskSpec`. Native 2D NumPy cases can also store those modalities
+    in the channel axis of one file.
 
     Args:
         id: Stable, unique case identifier.
@@ -449,20 +450,27 @@ class DatasetManifest:
             raise ValueError("Case IDs must be non-empty and unique.")
 
         for case in self.cases:
-            try:
-                image_map = case.image_map(self.modalities)
-            except ValueError as exc:
-                raise ValueError(f"Case {case.id!r}: {exc}") from exc
-            if not image_map:
-                raise ValueError(f"Case {case.id!r} must provide at least one image modality.")
-            if any(not path for path in image_map.values()):
-                raise ValueError(f"Case {case.id!r} contains an empty image path.")
-            if not case.label:
-                raise ValueError(f"Case {case.id!r} must provide a non-empty label path.")
             image_layout, label_layout = _resolve_case_layouts(
                 case.input_layout,
                 self.input_layout,
             )
+            packed_2d = (
+                dataset_spatial_dims == 2
+                and isinstance(case.image, str)
+                and Path(case.image).suffix.lower() == ".npy"
+                and image_layout is not None
+                and "C" in image_layout
+            )
+            try:
+                ordered_paths = (
+                    [case.image] if packed_2d else list(case.image_map(self.modalities).values())
+                )
+            except ValueError as exc:
+                raise ValueError(f"Case {case.id!r}: {exc}") from exc
+            if any(not path for path in ordered_paths):
+                raise ValueError(f"Case {case.id!r} contains an empty image path.")
+            if not case.label:
+                raise ValueError(f"Case {case.id!r} must provide a non-empty label path.")
             image_dims = _layout_spatial_dims(
                 image_layout, field_name=f"case {case.id} input_layout"
             )
@@ -481,12 +489,15 @@ class DatasetManifest:
                     f"image layout declares {expected_dims}D data."
                 )
 
-            suffixes = {Path(path).suffix.lower() for path in image_map.values()}
-            if (
-                any(
-                    str(path).lower().endswith((".nii", ".nii.gz"))
-                    for path in image_map.values()
+            suffixes = {Path(path).suffix.lower() for path in ordered_paths}
+            if dataset_spatial_dims == 2 and (
+                suffixes != {".npy"} or Path(case.label).suffix.lower() != ".npy"
+            ):
+                raise ValueError(
+                    f"Case {case.id!r}: native 2D requires .npy image and label files."
                 )
+            if (
+                any(str(path).lower().endswith((".nii", ".nii.gz")) for path in ordered_paths)
                 and image_layout
             ):
                 raise ValueError(
@@ -517,7 +528,6 @@ class DatasetManifest:
                     )
                 case.spacing = tuple(spacing)
 
-            ordered_paths = list(image_map.values())
             case.image = ordered_paths[0] if len(ordered_paths) == 1 else ordered_paths
             self.items.append(self._adapt_case(case, image_layout, label_layout))
 
@@ -533,7 +543,7 @@ class DatasetManifest:
             label_output = "auto"
         return ManifestItem(
             case_id=case.id,
-            images=list(case.image_map(self.modalities).values()),
+            images=case.image_paths,
             labels=case.label,
             spacing=list(case.spacing) if case.spacing is not None else None,
             task_type=internal_task,
@@ -569,7 +579,7 @@ class DatasetManifest:
         cases = []
         for case in self.cases:
             record = case.to_dict()
-            ordered_paths = list(case.image_map(self.modalities).values())
+            ordered_paths = case.image_paths
             record["image"] = ordered_paths[0] if len(ordered_paths) == 1 else ordered_paths
             cases.append(record)
         return {

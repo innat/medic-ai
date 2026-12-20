@@ -1,4 +1,4 @@
-"""Sliding-window prediction and fold ensembling for registered NIfTI volumes."""
+"""Sliding-window prediction for native NumPy images and registered NIfTI volumes."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -36,9 +36,10 @@ class _PreparedVolume:
     image: np.ndarray
     shape: tuple[int, ...]
     bbox: tuple[slice, ...]
-    affine: np.ndarray
+    affine: np.ndarray | None
     reference: Path
-    transpose_backward: tuple[int, int, int] = (0, 1, 2)
+    transpose_backward: tuple[int, ...] = (0, 1, 2)
+    array_order: tuple[int, ...] = (2, 1, 0)
 
 
 def _resolve_predict_folds(
@@ -92,9 +93,11 @@ def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
     }
 
 
-def _ordered_nifti_paths(
+def _ordered_paths(
     inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
     modalities: Sequence[str],
+    *,
+    packed: bool = False,
 ) -> list[Path]:
     if isinstance(inputs, Mapping):
         if set(inputs) != set(modalities):
@@ -104,22 +107,51 @@ def _ordered_nifti_paths(
         paths = [Path(inputs)]
     else:
         paths = [Path(path) for path in inputs]
-    if len(paths) != len(modalities):
+    if len(paths) != len(modalities) and not (packed and len(paths) == 1):
         raise ValueError(f"Expected {len(modalities)} modality paths, got {len(paths)}.")
+    return paths
+
+
+def _ordered_nifti_paths(
+    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path], modalities: Sequence[str]
+) -> list[Path]:
+    paths = _ordered_paths(inputs, modalities)
     if not all(path.name.lower().endswith(_NIFTI_EXTENSIONS) for path in paths):
         raise ValueError("Volume prediction currently requires registered 3D NIfTI inputs.")
     return paths
 
 
+def _ordered_npy_paths(
+    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path], modalities: Sequence[str]
+) -> list[Path]:
+    paths = _ordered_paths(inputs, modalities, packed=True)
+    if not all(path.suffix.lower() == ".npy" for path in paths):
+        raise ValueError("Native 2D prediction requires .npy input images.")
+    return paths
+
+
 def _prepare_volume(
-    paths, *, manifest, plan, network, fingerprint, configuration, spacing=None
+    paths, *, manifest, plan, network, fingerprint, configuration, spacing=None, input_layout=None
 ) -> _PreparedVolume:
+    expected_rank = len(plan.transpose_forward)
+    if expected_rank == 2:
+        input_layout = (input_layout or manifest.image_layout or "HW").upper()
+        if spacing is not None and (
+            len(spacing) != 2 or any(not np.isfinite(value) or value <= 0 for value in spacing)
+        ):
+            raise ValueError("Native 2D spacing must contain two finite positive values.")
     images, source_spacing, shape, rank, affine = _load_image_channels(
-        paths, original_spacing_override=spacing
+        paths,
+        original_spacing_override=spacing,
+        image_layout=input_layout,
     )
-    if rank != 3 or len(images) != network.n_modalities or len(images) != len(paths):
+    if rank != expected_rank or len(images) != network.n_modalities:
+        raise ValueError(
+            f"Expected {network.n_modalities} input channels with {expected_rank} spatial axes."
+        )
+    if rank == 3 and len(images) != len(paths):
         raise ValueError("Provide one 3D NIfTI volume per planned modality.")
-    cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1))
+    cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=rank)
     order = plan.transpose_forward
     image = _normalize_and_resample_images(
         cropped.transpose((*order, rank)),
@@ -131,8 +163,11 @@ def _prepare_volume(
         fingerprint.intensity_stats,
         fingerprint.use_mask_for_norm,
     )
+    array_order = (
+        tuple("HW".index(axis) for axis in input_layout if axis != "C") if rank == 2 else (2, 1, 0)
+    )
     return _PreparedVolume(
-        image, tuple(shape), bbox, affine, paths[0], tuple(plan.transpose_backward)
+        image, tuple(shape), bbox, affine, paths[0], tuple(plan.transpose_backward), array_order
     )
 
 
@@ -202,7 +237,7 @@ def _predict_volume(
             cval=cval,
         )
 
-    if network.spatial_dims == 3:
+    if image.ndim == network.spatial_dims + 1:
         return predict_windows(image[None])[0]
 
     probabilities = np.empty((*image.shape[:3], network.n_classes), dtype=np.float32)
@@ -216,8 +251,12 @@ def _resize_probabilities(probabilities: np.ndarray, shape: tuple[int, ...]) -> 
     if probabilities.shape[:-1] == shape:
         return probabilities
     with keras.device("cpu"):
+        is_2d = len(shape) == 2
         resize = Resize(
-            keys=["image"], target_shape=shape, interpolation="trilinear", input_layout="DHWC"
+            keys=["image"],
+            target_shape=shape,
+            interpolation="bilinear" if is_2d else "trilinear",
+            input_layout="HWC" if is_2d else "DHWC",
         )
         return ops.convert_to_numpy(resize({"image": probabilities})["image"])
 
@@ -255,12 +294,18 @@ def _export_prediction(
     crop_shape = tuple(axis.stop - axis.start for axis in volume.bbox)
     backward = volume.transpose_backward
     planned_crop_shape = tuple(crop_shape[backward.index(i)] for i in range(len(backward)))
-    cropped = _resize_probabilities(probabilities, planned_crop_shape).transpose((*backward, 3))
+    rank = len(volume.shape)
+    cropped = _resize_probabilities(probabilities, planned_crop_shape).transpose((*backward, rank))
     segmentation, names = _decode(cropped, task)
     full_segmentation = np.zeros(volume.shape, dtype=np.int32)
     full_segmentation[volume.bbox] = segmentation
-    header = nib.load(str(volume.reference)).header
-    save_nifti(full_segmentation, volume.affine, output_path, header, dtype=np.int32)
+    if rank == 2:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("wb") as stream:
+            np.save(stream, full_segmentation.transpose(volume.array_order), allow_pickle=False)
+    else:
+        header = nib.load(str(volume.reference)).header
+        save_nifti(full_segmentation, volume.affine, output_path, header, dtype=np.int32)
 
     if probabilities_path is not None:
         full = np.zeros((*volume.shape, cropped.shape[-1]), dtype=np.float32)
@@ -268,10 +313,11 @@ def _export_prediction(
             full[..., 0] = 1.0  # Outside the training crop only background is possible.
         full[volume.bbox] = cropped
         archive = {
-            "probabilities": full.transpose(2, 1, 0, 3),
+            "probabilities": full.transpose((*volume.array_order, rank)),
             "channel_names": np.asarray(names),
-            "affine": volume.affine,
         }
+        if rank == 3:
+            archive["affine"] = volume.affine
         if folds is not None:
             archive["folds"] = np.asarray(folds, dtype=np.int64)
         save_npz(archive, probabilities_path)

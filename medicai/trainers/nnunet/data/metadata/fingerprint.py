@@ -4,7 +4,10 @@ import numpy as np
 from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.preprocessing.normalization import compute_intensity_stats
-from medicai.trainers.nnunet.data.preprocessing.pipeline import compute_nonzero_bbox
+from medicai.trainers.nnunet.data.preprocessing.pipeline import (
+    _load_image_channels,
+    compute_nonzero_bbox,
+)
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
@@ -178,28 +181,35 @@ def fingerprint_dataset(
             continue
         image_layout = item.image_layout or manifest.image_layout
 
-        # 1. Load first mod to get spatial dims and spacing
-        data_0, _, _, loaded_spacing = load_medical_image(
-            case_files[0],
-        )
-        case_spatial_dims = infer_spatial_dims(
-            data_0,
-            spacing=item.spacing if item.spacing is not None else loaded_spacing,
-            is_3d=(manifest.spatial_dims == 3),
-        )
-        data_0, spacing = normalize_layout_and_spacing(
-            data_0,
-            case_spatial_dims,
-            spacing=item.spacing if item.spacing is not None else loaded_spacing,
-            layout=image_layout,
-        )
-        spacing = ensure_spacing(spacing, case_spatial_dims)
-        first_mod = collapse_single_channel(data_0, case_spatial_dims)
-        if first_mod.ndim > case_spatial_dims:
-            first_mod = first_mod[..., 0]
-
-        # 2. Compute bbox and relative size for GAP-1
-        bbox = compute_nonzero_bbox(first_mod)
+        # Native 2D may store several modalities in one channel-last file.
+        channels = None
+        if manifest.spatial_dims == 2:
+            channels, spacing, _, case_spatial_dims, _ = _load_image_channels(
+                case_files,
+                expected_spatial_dims=2,
+                original_spacing_override=item.spacing,
+                image_layout=image_layout,
+            )
+            if len(channels) != len(modalities):
+                raise ValueError(
+                    f"Case {item.case_id}: image channel count must match TaskSpec.modalities."
+                )
+            first_mod = channels[0]
+            bbox = compute_nonzero_bbox(np.stack(channels, axis=-1), spatial_dims=2)
+        else:
+            data_0, _, _, loaded_spacing = load_medical_image(case_files[0])
+            case_spatial_dims = 3
+            data_0, spacing = normalize_layout_and_spacing(
+                data_0,
+                case_spatial_dims,
+                spacing=item.spacing if item.spacing is not None else loaded_spacing,
+                layout=image_layout,
+            )
+            spacing = ensure_spacing(spacing, case_spatial_dims)
+            first_mod = collapse_single_channel(data_0, case_spatial_dims)
+            if first_mod.ndim > case_spatial_dims:
+                first_mod = first_mod[..., 0]
+            bbox = compute_nonzero_bbox(first_mod)
         full_shape = first_mod.shape
         cropped_first_mod = first_mod[bbox]
         cropped_shape = cropped_first_mod.shape
@@ -286,6 +296,15 @@ def fingerprint_dataset(
 
         # Other modalities
         for mod_idx in range(1, len(modalities)):
+            if channels is not None:
+                all_images_per_modality[mod_idx].append(
+                    _sample_intensities(
+                        channels[mod_idx][bbox],
+                        foreground_mask,
+                        nonzero_only=not is_ct_modality[mod_idx],
+                    )
+                )
+                continue
             if mod_idx >= len(case_files):
                 continue
             image, _, _, image_spacing = load_medical_image(case_files[mod_idx])
@@ -326,10 +345,6 @@ def fingerprint_dataset(
     num_dims = len(spacings[0])
     median_spacing = [float(np.median([s[i] for s in spacings])) for i in range(num_dims)]
     median_size = [int(np.median([sz[i] for sz in sizes])) for i in range(num_dims)]
-
-    if num_dims == 2:
-        median_spacing = [1.0, *median_spacing]
-        median_size = [1, *median_size]
 
     anisotropy_ratio = max(median_spacing) / max(min(median_spacing), 1e-8)
     is_anisotropic = anisotropy_ratio > 3.0

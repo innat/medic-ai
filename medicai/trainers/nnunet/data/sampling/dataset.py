@@ -25,8 +25,8 @@ class nnUNetDataset:
 
     Args:
         case_files: Paths to preprocessed ``.npz`` cases containing ``image`` and
-            ``label`` arrays. Images use ``DHWC`` layout; labels use
-            ``DHW`` or ``DHWR`` for categorical or region targets. Region
+            ``label`` arrays. Images use ``HWC`` or ``DHWC`` layout; labels
+            have matching spatial axes plus a channel axis for regions. Region
             targets with ignore IDs append one valid-voxel channel.
         batch_size: Planned number of patches per batch.
         patch_size: Initial spatial size sampled before augmentation. Two-dimensional
@@ -187,14 +187,16 @@ class nnUNetDataset:
         self, rng: Any, case_file: Path, slot: int
     ) -> tuple[np.ndarray, np.ndarray]:
         image, label = self._load_case(case_file)
-        if image.ndim != 4:
-            raise ValueError(f"Expected channel-last DHWC preprocessed image, got {image.shape}.")
-        if label.shape[:3] != image.shape[:3]:
+        spatial_rank = len(self.patch_size)
+        source_rank = image.ndim - 1
+        if source_rank not in (2, 3) or source_rank < spatial_rank:
+            raise ValueError(
+                f"Preprocessed image {image.shape} cannot provide {spatial_rank}D patches."
+            )
+        if label.shape[:source_rank] != image.shape[:source_rank]:
             raise ValueError(f"Image and label spatial shapes differ for case {case_file}.")
 
-        spatial_rank = len(self.patch_size)
-        # nnU-Net's 2D configuration still reads a 3D case, then samples a slice.
-        is_2d_from_3d = spatial_rank == 2
+        is_2d_from_3d = spatial_rank == 2 and source_rank == 3
         requested_patch_size = self.patch_size if self.augment else self.final_patch_size
         patch_size = (1, *requested_patch_size) if is_2d_from_3d else requested_patch_size
         final_patch_size = (
@@ -228,8 +230,10 @@ class nnUNetDataset:
         if force_foreground and locations_by_class:
             class_key = random.choice(list(locations_by_class))
             location = random.choice(locations_by_class[class_key])
-            if len(location) != 3:
-                raise ValueError(f"Expected DHW foreground coordinates, got {location} in {case_file}.")
+            if len(location) != source_rank:
+                raise ValueError(
+                    f"Expected {source_rank}D foreground coordinates, got {location} in {case_file}."
+                )
             if is_2d_from_3d:
                 depth, row, column = (int(value) for value in location)
                 source_shape = image.shape[1:3]

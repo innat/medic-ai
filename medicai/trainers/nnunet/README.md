@@ -142,6 +142,14 @@ image has no channel axis, declare only its spatial axes (for example `"DHW"`);
 preprocessing adds the trailing channel axis while stacking modalities. Spacing
 is ordered like the image's source spatial axes.
 
+Native 2D datasets use `.npy` images and categorical `.npy` masks, with
+`input_layout="HW"` for channel-free arrays or
+`input_layout={"image": "HWC", "label": "HW"}` for a packed channel image.
+The channel count and order must match `TaskSpec.modalities`. Optional
+`spacing` contains two values in source spatial order; the default is `(1, 1)`.
+The `2d` configuration then trains directly on image patches, not on slices
+from a synthetic depth axis. Its preprocessed image cache uses `HWC`.
+
 ### Build And Save The Manifest
 
 The manifest contains labeled training cases only; MedicAI creates
@@ -481,8 +489,22 @@ tiles the volume (or slices for the `2d` configuration), and writes the hard
 segmentation in source NIfTI geometry. The optional `.npz` contains
 `probabilities` in NIfTI voxel order `(X, Y, Z, C)`, `affine`, and ordered
 `channel_names` as well as the contributing `folds`. It preserves overlapping
-region probabilities even when the hard map collapses them. This path supports
-3D NIfTI inputs; TIFF/array export is not yet supported.
+region probabilities even when the hard map collapses them.
+
+For a native 2D NumPy dataset, use the same training and evaluation methods and
+request a `.npy` segmentation for new images:
+
+```python
+pipeline.predict(
+    "new_image.npy", "segmentation.npy", input_layout="HWC",
+    probabilities_path="probabilities.npz", checkpoint="final",
+)
+```
+
+Native 2D predictions preserve the image's original spatial shape and axis
+order and omit affine metadata. The optional probabilities append channels
+to those spatial axes. Native 2D TIFF and affine-bearing files are not yet
+supported; 3D TIFF/array export is also out of scope.
 
 For fold ensembling, use `folds=[0, 1, 2]` or `folds="all"` on the same call.
 `"all"` discovers the selected checkpoint under the current configuration,
@@ -867,9 +889,9 @@ provenance for resume checks.
 
 - Planner heuristics and online augmentation are not yet fully at official
   nnU-Net v2 feature parity.
-- Full-volume evaluation is currently single-fold and NIfTI-only. Selection
-  compares standalone configurations and optionally pairwise ensembles;
-  learned cleanup is limited to largest connected components.
+- Source-space evaluation runs one fold at a time. Native 2D supports `.npy`
+  masks and fold probability averaging; cross-configuration ensembling and
+  learned largest-component cleanup use NIfTI exports.
 - The cascade supports held-out training inputs and NIfTI prediction. Upstream
   cascade-specific morphology augmentations and exact augmentation RNG replay
   remain incomplete.
