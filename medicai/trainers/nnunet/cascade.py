@@ -247,6 +247,8 @@ def _predict_cascade_input(
     fingerprint,
     dependency,
     mirroring,
+    spacing=None,
+    input_layout=None,
 ):
     """Build the previous-stage channels for a case not in the training cache."""
     lowres = plan.get_configuration(_LOWRES)
@@ -257,6 +259,8 @@ def _predict_cascade_input(
         network=lowres,
         fingerprint=fingerprint,
         configuration=_LOWRES,
+        spacing=spacing,
+        input_layout=input_layout,
     )
     if (prepared.shape, prepared.bbox) != (volume.shape, volume.bbox):
         raise ValueError("The low-resolution and full-resolution prediction grids do not align.")

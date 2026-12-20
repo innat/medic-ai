@@ -1,4 +1,4 @@
-"""Sliding-window prediction for native NumPy images and registered NIfTI volumes."""
+"""Sliding-window prediction for NumPy, TIFF, and registered NIfTI inputs."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ import numpy as np
 from keras import ops
 
 from medicai.trainers.nnunet.data.augmentation.transforms import _validate_mirror_axes
+from medicai.trainers.nnunet.data.metadata.manifest import _ARRAY_SUFFIXES, _load_sidecar_spacing
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     _load_image_channels,
     _normalize_and_resample_images,
@@ -40,6 +41,7 @@ class _PreparedVolume:
     reference: Path
     transpose_backward: tuple[int, ...] = (0, 1, 2)
     array_order: tuple[int, ...] = (2, 1, 0)
+    source_spacing: tuple[float, ...] | None = None
 
 
 def _resolve_predict_folds(
@@ -112,34 +114,45 @@ def _ordered_paths(
     return paths
 
 
-def _ordered_nifti_paths(
-    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path], modalities: Sequence[str]
-) -> list[Path]:
-    paths = _ordered_paths(inputs, modalities)
-    if not all(path.name.lower().endswith(_NIFTI_EXTENSIONS) for path in paths):
-        raise ValueError("Volume prediction currently requires registered 3D NIfTI inputs.")
-    return paths
-
-
-def _ordered_npy_paths(
-    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path], modalities: Sequence[str]
-) -> list[Path]:
-    paths = _ordered_paths(inputs, modalities, packed=True)
-    if not all(path.suffix.lower() == ".npy" for path in paths):
-        raise ValueError("Native 2D prediction requires .npy input images.")
-    return paths
+def _prediction_paths(
+    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
+    modalities: Sequence[str],
+    spatial_dims: int,
+) -> tuple[list[Path], bool]:
+    paths = _ordered_paths(inputs, modalities, packed=spatial_dims == 2)
+    suffixes = {path.suffix.lower() for path in paths}
+    if spatial_dims == 2:
+        if suffixes != {".npy"}:
+            raise ValueError("Native 2D prediction requires .npy input images.")
+        return paths, True
+    if suffixes <= set(_ARRAY_SUFFIXES):
+        return paths, True
+    if all(path.name.lower().endswith(_NIFTI_EXTENSIONS) for path in paths):
+        return paths, False
+    raise ValueError("Use aligned 3D NumPy/TIFF inputs or registered NIfTI volumes, not a mix.")
 
 
 def _prepare_volume(
     paths, *, manifest, plan, network, fingerprint, configuration, spacing=None, input_layout=None
 ) -> _PreparedVolume:
     expected_rank = len(plan.transpose_forward)
-    if expected_rank == 2:
-        input_layout = (input_layout or manifest.image_layout or "HW").upper()
+    array_input = paths[0].suffix.lower() in _ARRAY_SUFFIXES
+    if array_input:
+        input_layout = (
+            input_layout or manifest.image_layout or ("HW" if expected_rank == 2 else None)
+        )
+        if input_layout is None:
+            raise ValueError("3D NumPy/TIFF prediction requires an explicit input_layout.")
+        input_layout = input_layout.upper()
+        if spacing is None and any(path.suffix.lower() in {".tif", ".tiff"} for path in paths):
+            spacing = _load_sidecar_spacing(paths)
+            if spacing is None:
+                raise ValueError("TIFF prediction requires spacing or a TIFF spacing sidecar.")
         if spacing is not None and (
-            len(spacing) != 2 or any(not np.isfinite(value) or value <= 0 for value in spacing)
+            len(spacing) != expected_rank
+            or any(not np.isfinite(value) or value <= 0 for value in spacing)
         ):
-            raise ValueError("Native 2D spacing must contain two finite positive values.")
+            raise ValueError(f"Array spacing must contain {expected_rank} finite positive values.")
     images, source_spacing, shape, rank, affine = _load_image_channels(
         paths,
         original_spacing_override=spacing,
@@ -150,7 +163,7 @@ def _prepare_volume(
             f"Expected {network.n_modalities} input channels with {expected_rank} spatial axes."
         )
     if rank == 3 and len(images) != len(paths):
-        raise ValueError("Provide one 3D NIfTI volume per planned modality.")
+        raise ValueError("Provide one 3D volume per planned modality.")
     cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=rank)
     order = plan.transpose_forward
     image = _normalize_and_resample_images(
@@ -163,11 +176,21 @@ def _prepare_volume(
         fingerprint.intensity_stats,
         fingerprint.use_mask_for_norm,
     )
+    axes = "HW" if rank == 2 else "DHW"
     array_order = (
-        tuple("HW".index(axis) for axis in input_layout if axis != "C") if rank == 2 else (2, 1, 0)
+        tuple(axes.index(axis) for axis in input_layout if axis != "C")
+        if array_input
+        else (2, 1, 0)
     )
     return _PreparedVolume(
-        image, tuple(shape), bbox, affine, paths[0], tuple(plan.transpose_backward), array_order
+        image,
+        tuple(shape),
+        bbox,
+        affine,
+        paths[0],
+        tuple(plan.transpose_backward),
+        array_order,
+        tuple(source_spacing[axis] for axis in array_order),
     )
 
 
@@ -299,7 +322,7 @@ def _export_prediction(
     segmentation, names = _decode(cropped, task)
     full_segmentation = np.zeros(volume.shape, dtype=np.int32)
     full_segmentation[volume.bbox] = segmentation
-    if rank == 2:
+    if volume.affine is None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("wb") as stream:
             np.save(stream, full_segmentation.transpose(volume.array_order), allow_pickle=False)
@@ -316,8 +339,12 @@ def _export_prediction(
             "probabilities": full.transpose((*volume.array_order, rank)),
             "channel_names": np.asarray(names),
         }
-        if rank == 3:
+        if volume.affine is not None:
             archive["affine"] = volume.affine
+        else:
+            axes = "HW" if rank == 2 else "DHW"
+            archive["spacing"] = np.asarray(volume.source_spacing)
+            archive["spatial_layout"] = "".join(axes[axis] for axis in volume.array_order)
         if folds is not None:
             archive["folds"] = np.asarray(folds, dtype=np.int64)
         save_npz(archive, probabilities_path)

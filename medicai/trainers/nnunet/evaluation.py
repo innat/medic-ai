@@ -14,13 +14,16 @@ from medicai.trainers.nnunet.inference import (
     _NIFTI_EXTENSIONS,
     _checkpoint_mirror_axes,
     _export_prediction,
-    _ordered_nifti_paths,
-    _ordered_npy_paths,
+    _prediction_paths,
     _predict_volume,
     _prepare_volume,
     _PreparedVolume,
 )
-from medicai.trainers.nnunet.utils.io import collapse_single_channel, normalize_layout_and_spacing
+from medicai.trainers.nnunet.utils.io import (
+    collapse_single_channel,
+    load_medical_image,
+    normalize_layout_and_spacing,
+)
 
 
 def _validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseRecord]:
@@ -102,10 +105,16 @@ def _summarize_scores(case_scores: list[dict]) -> tuple[dict, dict]:
 def _load_reference(
     path: str, volume: _PreparedVolume, task: TaskSpec, *, label_layout: str | None = None
 ) -> np.ndarray:
-    if len(volume.shape) == 2:
-        labels = np.load(path, allow_pickle=False)
-        labels, _ = normalize_layout_and_spacing(labels, 2, layout=label_layout)
-        labels = collapse_single_channel(labels, 2)
+    if volume.affine is None:
+        rank = len(volume.shape)
+        allowed_formats = {".npy"} if rank == 2 else {".npy", ".tif", ".tiff"}
+        if Path(path).suffix.lower() not in allowed_formats:
+            raise ValueError(
+                f"Validation reference {path} must be an array in the source geometry."
+            )
+        labels, _, _, _ = load_medical_image(path)
+        labels, _ = normalize_layout_and_spacing(labels, rank, layout=label_layout)
+        labels = collapse_single_channel(labels, rank)
         if labels.shape != volume.shape:
             raise ValueError(f"Validation reference {path} shape does not match the source image.")
         labels = labels.transpose(volume.array_order)
@@ -150,11 +159,12 @@ def _evaluate_fold(
         Path(path).resolve() for case in manifest.cases for path in [*case.image_paths, case.label]
     }
     results = []
-    native_2d = len(plan.transpose_forward) == 2
-    items = {item.case_id: item for item in manifest.items} if native_2d else {}
+    rank = len(plan.transpose_forward)
+    items = {item.case_id: item for item in manifest.items}
     for case in cases:
         case_id = normalize_case_id(case.id)
-        suffix = ".npy" if native_2d else ".nii.gz"
+        paths, array_input = _prediction_paths(case.image_paths, manifest.modalities, rank)
+        suffix = ".npy" if array_input else ".nii.gz"
         prediction_path = output / f"{case_id}{suffix}"
         probabilities_path = output / f"{case_id}.npz" if save_probabilities else None
         if any(
@@ -164,12 +174,7 @@ def _evaluate_fold(
         ):
             raise ValueError("Evaluation outputs cannot overwrite raw manifest data.")
 
-        paths = (
-            _ordered_npy_paths(case.image_paths, manifest.modalities)
-            if native_2d
-            else _ordered_nifti_paths(case.image_paths, manifest.modalities)
-        )
-        item = items.get(case.id)
+        item = items[case.id]
         volume = _prepare_volume(
             paths,
             manifest=manifest,
@@ -178,13 +183,13 @@ def _evaluate_fold(
             fingerprint=fingerprint,
             configuration=configuration,
             spacing=case.spacing,
-            input_layout=item.image_layout if item is not None else None,
+            input_layout=item.image_layout,
         )
         reference = _load_reference(
             case.label,
             volume,
             manifest.task,
-            label_layout=item.label_layout if item is not None else None,
+            label_layout=item.label_layout,
         )
         image = volume.image
         if previous_stage is not None:
@@ -205,7 +210,7 @@ def _evaluate_fold(
         )
         hard_map = (
             np.load(prediction_path, allow_pickle=False)
-            if native_2d
+            if array_input
             else np.asanyarray(nib.load(str(prediction_path)).dataobj)
         )
         results.append(

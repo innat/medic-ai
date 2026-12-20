@@ -326,8 +326,8 @@ def _tiff_sidecar(image_path: str) -> Path:
     return path.with_name(f"{case_stem}.json")
 
 
-def _load_sidecar_spacing(case: CaseRecord) -> tuple[float, ...] | None:
-    for path in case.image_paths:
+def _load_sidecar_spacing(image_paths: list[str | Path]) -> tuple[float, ...] | None:
+    for path in image_paths:
         if Path(path).suffix.lower() not in {".tif", ".tiff"}:
             continue
         sidecar = _tiff_sidecar(path)
@@ -510,7 +510,9 @@ class DatasetManifest:
                     f"Case {case.id!r} uses array/TIFF data; declare input_layout (for example 'DHWC' or 'HWDC')."
                 )
 
-            spacing = case.spacing if case.spacing is not None else _load_sidecar_spacing(case)
+            spacing = (
+                case.spacing if case.spacing is not None else _load_sidecar_spacing(ordered_paths)
+            )
             has_tiff = any(suffix in {".tif", ".tiff"} for suffix in suffixes)
             if has_tiff and spacing is None:
                 raise ValueError(

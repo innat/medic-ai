@@ -501,10 +501,14 @@ pipeline.predict(
 )
 ```
 
-Native 2D predictions preserve the image's original spatial shape and axis
-order and omit affine metadata. The optional probabilities append channels
-to those spatial axes. Native 2D TIFF and affine-bearing files are not yet
-supported; 3D TIFF/array export is also out of scope.
+For 3D `.npy` or TIFF input, use the same `.npy` segmentation destination and
+declare the volume's `input_layout` (or set the manifest-wide default). Supply
+`spacing` in the source spatial axis order, or use a TIFF spacing sidecar;
+NumPy defaults to unit spacing. Evaluation uses each case's saved layout and
+spacing. Array output preserves the original spatial shape and axis order.
+The optional probability archive appends the channel axis and records
+`spacing` and `spatial_layout` instead of an affine. Native 2D TIFF and
+affine-bearing files are not yet supported.
 
 For fold ensembling, use `folds=[0, 1, 2]` or `folds="all"` on the same call.
 `"all"` discovers the selected checkpoint under the current configuration,
@@ -889,8 +893,8 @@ provenance for resume checks.
 
 - Planner heuristics and online augmentation are not yet fully at official
   nnU-Net v2 feature parity.
-- Source-space evaluation runs one fold at a time. Native 2D supports `.npy`
-  masks and fold probability averaging; cross-configuration ensembling and
+- Source-space evaluation runs one fold at a time. NumPy and TIFF inputs
+  export `.npy` masks and support fold averaging; cross-configuration ensembling and
   learned largest-component cleanup use NIfTI exports.
 - The cascade supports held-out training inputs and NIfTI prediction. Upstream
   cascade-specific morphology augmentations and exact augmentation RNG replay
