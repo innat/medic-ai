@@ -344,3 +344,9 @@ Maximum absolute errors were 0.2495 and 0.0764. A whole-volume resize to
 `21 x 256 x 288` gave RMSE of 0.0323 and 0.0424. These are interpolation
 differences in normalized units, not segmentation accuracy measurements.
 The nnU-Net preprocessing recipe remains unchanged.
+
+[Kaggle v36](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/36)
+passed all 12 cubic-resize tests on JAX 0.12.1 and one T4, including the
+device-placement and compiled-versus-eager checks. Independent VTK 9.7.2
+goldens now cover half-pixel and aligned-corner sampling in the
+[resize tests](../test/utils/test_image.py), without a VTK dependency.

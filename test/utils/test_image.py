@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 from keras import device
@@ -5,6 +8,11 @@ from keras import ops
 from scipy.interpolate import BSpline
 
 from medicai.utils.image import resample_displacement_field, resize_volumes
+
+
+_VTK_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "tricubic_vtk.json").read_text(encoding="utf-8")
+)["cases"]
 
 
 def as_tensor(array, dtype=None):
@@ -100,6 +108,20 @@ def test_tricubic_volume_matches_numpy(spatial_shape, target, align_corners):
     )
     expected = numpy_tricubic_reference(data, target, align_corners=align_corners)
     np.testing.assert_allclose(ops.convert_to_numpy(output), expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _VTK_CASES, ids=lambda case: case["id"])
+def test_tricubic_volume_matches_vtk_fixture(case):
+    shape = case["input_shape"]
+    target = case["output_shape"]
+    data = np.asarray(case["input"], dtype=np.float32).reshape(1, *shape)
+    expected = np.asarray(case["expected"]).reshape(1, *target, shape[-1])
+    output = resize_volumes(
+        as_tensor(data), *target, method="tricubic", align_corners=case["align_corners"]
+    )
+    # VTK quantizes fractional voxel coordinates; do not require bitwise agreement.
+    np.testing.assert_allclose(ops.convert_to_numpy(output), expected, atol=4e-5, rtol=1e-6)
 
 
 @pytest.mark.unit
