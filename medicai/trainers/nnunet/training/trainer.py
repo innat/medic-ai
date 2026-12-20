@@ -490,6 +490,11 @@ class nnUNetTrainer:
                 "dataset": self.plan.dataset_name,
                 "network": self.plan.network_type,
                 "transpose_forward": self.plan.transpose_forward,
+                **(
+                    {"separate_coarse_axis": True}
+                    if self.plan.uses_separate_coarse_axis(self.configuration)
+                    else {}
+                ),
                 "trainer": f"{type(self).__module__}.{type(self).__qualname__}",
                 "configuration": self.configuration,
                 "fold": self.fold,

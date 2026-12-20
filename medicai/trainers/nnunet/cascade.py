@@ -10,6 +10,7 @@ import numpy as np
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id, validate_splits
 from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
@@ -49,6 +50,7 @@ def _cache_pair(cache_dir, plan, case_id):
             prop.case_id != case_id
             or prop.spatial_dims != 3
             or prop.transpose_forward != plan.transpose_forward
+            or prop.separate_coarse_axis != plan.uses_separate_coarse_axis(configuration)
             or prop.target_spacing != (network.target_spacing or plan.target_spacing)
             or not prop.cache_signature
             or not prop.source_hashes
@@ -150,7 +152,14 @@ def _prepare_cascade(
                 cval=0.0,
                 mirror_axes=axes,
             )
-            aligned = _resize_probabilities(probs, tuple(full.shape_after_resampling))
+            axis = (
+                _coarse_axis(low.target_spacing, full.target_spacing)
+                if low.separate_coarse_axis
+                else None
+            )
+            aligned = _resize_probabilities(
+                probs, tuple(full.shape_after_resampling), coarse_axis=axis
+            )
             if not np.isfinite(aligned).all():
                 raise ValueError(f"Nonfinite low-resolution prediction for {case_id}.")
             segmentation, _ = _decode(aligned, manifest.task)
@@ -295,7 +304,14 @@ def _predict_cascade_input(
         else:
             probabilities += scores
         del model, scores
-    aligned = _resize_probabilities(probabilities / len(folds), volume.image.shape[:-1])
+    axis = (
+        _coarse_axis(prepared.planned_spacing, volume.planned_spacing)
+        if prepared.planned_spacing is not None and volume.planned_spacing is not None
+        else None
+    )
+    aligned = _resize_probabilities(
+        probabilities / len(folds), volume.image.shape[:-1], coarse_axis=axis
+    )
     if not np.isfinite(aligned).all():
         raise ValueError("Low-resolution cascade prediction contains nonfinite probabilities.")
     segmentation, _ = _decode(aligned, manifest.task)

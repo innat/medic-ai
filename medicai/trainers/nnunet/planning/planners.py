@@ -485,6 +485,7 @@ class nnUNetPlanner:
             network_type=network_type,
             target_spacing=target_spacing,
             transpose_forward=order,
+            separate_coarse_axis=len(order) == 3,
             plan_3d_fullres=plan_3d_fullres,
             plan_3d_lowres=plan_3d_lowres,
             plan_2d=plan_2d,

@@ -624,19 +624,22 @@ class nnUNetPipeline:
         case_files = [cached[case_id] for case_id in manifest_ids]
         properties_dir = prep_dir / plan.preprocessed_properties_dirname
         identity = list(range(len(plan.transpose_forward)))
+        separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
         for case_id in manifest_ids:
             path = properties_dir / f"{case_id}.json"
             try:
-                order = (
-                    PreprocessedCaseProperties.from_json(path).transpose_forward
-                    if path.is_file()
-                    else identity
-                )
+                properties = PreprocessedCaseProperties.from_json(path) if path.is_file() else None
+                order = properties.transpose_forward if properties else identity
             except (OSError, ValueError, TypeError) as exc:
                 raise ValueError(f"Unable to read preprocessed geometry: {path}.") from exc
             if order != plan.transpose_forward:
                 raise ValueError(
                     f"Preprocessed case {case_id!r} uses a different planned axis order. "
+                    f"Run pipeline.preprocess(configurations={configuration!r}) again."
+                )
+            if (properties.separate_coarse_axis if properties else False) != separate_coarse_axis:
+                raise ValueError(
+                    f"Preprocessed case {case_id!r} uses a different resampling policy. "
                     f"Run pipeline.preprocess(configurations={configuration!r}) again."
                 )
         case_ids = [normalize_case_id(case_id) for case_id in manifest_ids]
@@ -1191,6 +1194,10 @@ class nnUNetPipeline:
         saved_order = provenance.get("transpose_forward", list(range(len(order))))
         if saved_order != order:
             mismatches["transpose_forward"] = (saved_order, order)
+        separate_coarse_axis = plan.uses_separate_coarse_axis(trainer.configuration)
+        saved_resampling = provenance.get("separate_coarse_axis", False)
+        if saved_resampling != separate_coarse_axis:
+            mismatches["separate_coarse_axis"] = (saved_resampling, separate_coarse_axis)
         if mismatches:
             raise ValueError(
                 "Checkpoint provenance is incompatible with the current pipeline: "

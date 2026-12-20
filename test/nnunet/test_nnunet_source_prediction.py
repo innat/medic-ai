@@ -9,6 +9,36 @@ from medicai.trainers.nnunet.inference import _export_prediction, _PreparedVolum
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 
+def test_anisotropic_probability_export_preserves_planes_and_affine(tmp_path):
+    affine = np.diag([1.0, 1.0, 4.0, 1.0])
+    source = tmp_path / "thick.nii.gz"
+    nib.save(nib.Nifti1Image(np.zeros((4, 3, 2), dtype=np.float32), affine), source)
+    volume = _PreparedVolume(
+        np.empty((4, 3, 2, 1)),
+        (2, 3, 4),
+        (slice(0, 2), slice(0, 3), slice(1, 3)),
+        affine,
+        source,
+        transpose_backward=(0, 2, 1),
+        export_coarse_axis=0,
+    )
+    probabilities = np.broadcast_to(
+        np.array([0.05, 0.1, 0.7, 0.8], dtype=np.float32)[:, None, None, None], (4, 2, 3, 1)
+    )
+    task = TaskSpec("binary", ["CT"], {"background": 0, "lesion": 1})
+    mask_path, score_path = tmp_path / "mask.nii.gz", tmp_path / "scores.npz"
+    _export_prediction(volume, probabilities, task, mask_path, score_path)
+
+    result = nib.load(mask_path)
+    np.testing.assert_array_equal(result.affine, affine)
+    expected = np.zeros((4, 3, 2), dtype=np.float32)
+    expected[1:3, :, 0] = 0.1
+    expected[1:3, :, 1] = 0.8
+    with np.load(score_path) as archive:
+        np.testing.assert_array_equal(archive["probabilities"][..., 0], expected)
+    np.testing.assert_array_equal(np.asarray(result.dataobj), expected > 0.5)
+
+
 class _ConstantRegionModel:
     def __init__(self, expected_rank, scores=(0.8, 0.4, 0.9)):
         self.expected_rank = expected_rank

@@ -46,8 +46,22 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     network.patch_size = [4] * network.spatial_dims
     network.target_spacing = [1.0] * network.spatial_dims
     plan.to_json(pipeline.plan_path)
-    pipeline.preprocess(configurations=configuration, num_workers=1)
     pipeline.set_configuration(configuration)
+    if configuration == "3d_fullres" and file_format == "npy":
+        # Reopening a saved plan without the new policy still uses its old cache recipe.
+        old_plan = plan.to_dict()
+        old_plan.pop("separate_coarse_axis")
+        pipeline.plan_path.write_text(json.dumps(old_plan), encoding="utf-8")
+        pipeline.preprocess(configurations=configuration, num_workers=1)
+        plan.to_json(pipeline.plan_path)
+        with pytest.raises(ValueError, match="different resampling policy"):
+            pipeline.dataset()
+    report = pipeline.preprocess(configurations=configuration, num_workers=1)
+    assert report["configurations"][configuration]["processed_cases"] == ["train", "holdout"]
+    with np.load(pipeline.preprocessed_dir / configuration / "holdout.npz") as cache:
+        if configuration == "3d_fullres":
+            image_planes = cache["image"]
+            np.testing.assert_array_equal(image_planes[::4], image_planes[3::4])
 
     class ConstantModel:
         def __call__(self, image, training=False):

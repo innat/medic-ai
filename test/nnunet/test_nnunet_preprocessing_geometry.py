@@ -8,6 +8,39 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
 )
 
 
+@pytest.mark.parametrize(
+    ("source_spacing", "target_spacing", "axis"),
+    [((4, 1, 1), (2, 0.5, 1), 0), ((1, 4, 1), (0.5, 2, 1), 1), ((1, 1, 2), (1, 0.5, 4), 2)],
+    ids=["coarse-depth", "coarse-height", "coarse-target-width"],
+)
+def test_thick_slice_preprocessing_keeps_planes_separate(source_spacing, target_spacing, axis):
+    values = np.asarray([0, 2, 4, 7], dtype=np.float32)
+    source = np.moveaxis(np.broadcast_to(values[:, None, None], (4, 2, 3)), 0, axis)
+    labels = source.astype(np.int64)
+    (image,) = preprocessing._resample_channels(
+        [source], source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
+    )
+    label = preprocessing._resample_label_map(
+        labels, source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
+    )
+    expected = np.repeat(values, 2) if axis != 2 else values[1::2]
+    index = [0, 0, 0]
+    index[axis] = slice(None)
+    np.testing.assert_array_equal(image[tuple(index)], expected)
+    np.testing.assert_array_equal(label, image)
+    assert label.dtype == np.int64
+
+
+def test_thick_slice_preprocessing_does_not_choose_an_arbitrary_tied_axis():
+    image = np.arange(12, dtype=np.float32).reshape(3, 2, 2)
+    source, target = (4, 4, 1), (2, 2, 1)
+    (ordinary,) = preprocessing._resample_channels([image], source, target, "3d_fullres")
+    (tied,) = preprocessing._resample_channels(
+        [image], source, target, "3d_fullres", separate_coarse_axis=True
+    )
+    np.testing.assert_array_equal(tied, ordinary)
+
+
 def _loaded(data, affine=None, spacing=(1.0, 1.0, 1.0)):
     return data, affine if affine is not None else np.eye(4), None, spacing
 

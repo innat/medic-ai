@@ -204,6 +204,7 @@ class PreprocessedCaseProperties:
         source_hashes=None,
         cache_signature=None,
         transpose_forward=None,
+        separate_coarse_axis: bool = False,
     ):
         self.case_id = case_id
         self.original_spacing = original_spacing
@@ -224,6 +225,7 @@ class PreprocessedCaseProperties:
         self.source_spacing = source_spacing
         self.source_hashes = source_hashes if source_hashes is not None else {}
         self.cache_signature = cache_signature
+        self.separate_coarse_axis = separate_coarse_axis
         self.transpose_forward = _spatial_permutation(transpose_forward, spatial_dims)
 
     def to_dict(self):
@@ -262,6 +264,7 @@ class nnUNetPlan:
     ``transpose_forward`` maps reader array axes to planning axes, and
     ``transpose_backward`` reverses that operation on prediction export.
     ``target_spacing`` follows the planning axes.
+    New plans select separate coarse-axis resampling for 3D configurations.
     """
 
     def __init__(
@@ -286,6 +289,7 @@ class nnUNetPlan:
         transpose_forward=None,
         transpose_backward=None,
         plan_3d_cascade_fullres=None,
+        separate_coarse_axis: bool = False,
     ):
         self.dataset_name = dataset_name
         self.network_type = network_type
@@ -316,6 +320,11 @@ class nnUNetPlan:
         self.selected_configuration = selected_configuration
         self.regions = regions if regions is not None else {}
         self.regions_class_order = regions_class_order
+        self.separate_coarse_axis = separate_coarse_axis
+
+    def uses_separate_coarse_axis(self, configuration: str) -> bool:
+        """Return whether this configuration selects anisotropic resampling."""
+        return self.separate_coarse_axis and configuration != "2d"
 
     @property
     def configurations(self) -> dict[str, NetworkConfig]:

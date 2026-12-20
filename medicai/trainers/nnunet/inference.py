@@ -7,7 +7,6 @@ from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal
 
-import keras
 import nibabel as nib
 import numpy as np
 from keras import ops
@@ -19,8 +18,8 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     _normalize_and_resample_images,
     crop_to_nonzero,
 )
+from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis, _resize_spatial
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
-from medicai.transforms import Resize
 from medicai.utils.inference import sliding_window_inference
 
 _NIFTI_EXTENSIONS = (".nii", ".nii.gz")
@@ -42,6 +41,8 @@ class _PreparedVolume:
     transpose_backward: tuple[int, ...] = (0, 1, 2)
     array_order: tuple[int, ...] = (2, 1, 0)
     source_spacing: tuple[float, ...] | None = None
+    planned_spacing: tuple[float, ...] | None = None
+    export_coarse_axis: int | None = None
 
 
 def _resolve_predict_folds(
@@ -84,7 +85,7 @@ def _resolve_predict_folds(
 def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
     """Record the data contract independently of the network architecture."""
     network = plan.configurations[configuration]
-    return {
+    contract = {
         "task": manifest.task.to_dict(),
         "region_names": list(manifest.task.regions),
         "target_spacing": network.target_spacing or plan.target_spacing,
@@ -93,6 +94,9 @@ def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
         "intensity_stats": fingerprint.intensity_stats,
         "use_mask_for_norm": fingerprint.use_mask_for_norm,
     }
+    if plan.uses_separate_coarse_axis(configuration):
+        contract["separate_coarse_axis"] = True
+    return contract
 
 
 def _ordered_paths(
@@ -166,15 +170,19 @@ def _prepare_volume(
         raise ValueError("Provide one 3D volume per planned modality.")
     cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=rank)
     order = plan.transpose_forward
+    planned_source_spacing = tuple(source_spacing[i] for i in order)
+    planned_spacing = tuple(network.target_spacing or plan.target_spacing)
+    separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
     image = _normalize_and_resample_images(
         cropped.transpose((*order, rank)),
-        [source_spacing[i] for i in order],
-        network.target_spacing or plan.target_spacing,
+        planned_source_spacing,
+        planned_spacing,
         configuration,
         manifest.modalities,
         plan.normalization_schemes,
         fingerprint.intensity_stats,
         fingerprint.use_mask_for_norm,
+        separate_coarse_axis=separate_coarse_axis,
     )
     axes = "HW" if rank == 2 else "DHW"
     array_order = (
@@ -191,6 +199,8 @@ def _prepare_volume(
         tuple(plan.transpose_backward),
         array_order,
         tuple(source_spacing[axis] for axis in array_order),
+        planned_spacing if separate_coarse_axis else None,
+        _coarse_axis(planned_spacing, planned_source_spacing) if separate_coarse_axis else None,
     )
 
 
@@ -270,18 +280,10 @@ def _predict_volume(
     return probabilities
 
 
-def _resize_probabilities(probabilities: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
-    if probabilities.shape[:-1] == shape:
-        return probabilities
-    with keras.device("cpu"):
-        is_2d = len(shape) == 2
-        resize = Resize(
-            keys=["image"],
-            target_shape=shape,
-            interpolation="bilinear" if is_2d else "trilinear",
-            input_layout="HWC" if is_2d else "DHWC",
-        )
-        return ops.convert_to_numpy(resize({"image": probabilities})["image"])
+def _resize_probabilities(
+    probabilities: np.ndarray, shape: tuple[int, ...], *, coarse_axis: int | None = None
+) -> np.ndarray:
+    return _resize_spatial(probabilities, shape, coarse_axis=coarse_axis)
 
 
 def _channel_names(task) -> list[str]:
@@ -318,7 +320,9 @@ def _export_prediction(
     backward = volume.transpose_backward
     planned_crop_shape = tuple(crop_shape[backward.index(i)] for i in range(len(backward)))
     rank = len(volume.shape)
-    cropped = _resize_probabilities(probabilities, planned_crop_shape).transpose((*backward, rank))
+    cropped = _resize_probabilities(
+        probabilities, planned_crop_shape, coarse_axis=volume.export_coarse_axis
+    ).transpose((*backward, rank))
     segmentation, names = _decode(cropped, task)
     full_segmentation = np.zeros(volume.shape, dtype=np.int32)
     full_segmentation[volume.bbox] = segmentation

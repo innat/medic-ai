@@ -313,6 +313,15 @@ Changing only patch size may permit reuse of the full-volume cache. Changing
 the axis order, spacing, normalization, crop, or resampling requires
 preprocessing again.
 
+New 3D plans use separate-axis resampling when the spacing ratio is greater
+than 3 and the coarsest axis is unique. They check the current grid first and
+the target grid if the current grid is not anisotropic. Images and
+probabilities use linear interpolation in-plane and nearest-neighbor along
+the coarse axis; labels use nearest-neighbor throughout. Native and
+slice-based 2D configurations are unchanged. Keep the original plan to
+reopen existing caches or checkpoints. To adopt the new policy, create a
+new plan, regenerate the 3D cache, and train new folds.
+
 ## Workflow Choices
 
 Choose the workflow that matches how you want to use the persistent cache:
@@ -614,10 +623,11 @@ plan/sampler, not user arguments.
 
 Training patch augmentation runs on CPU. nnU-Net compiles its transform
 chain by default on JAX and uses eager transforms on TensorFlow and Torch.
-This is separate from the model's `compile(jit_compile=...)` option. When
-the joint affine gate is off, nnU-Net skips resampling both the image and
-label; flips and the final crop still run. The gate preserves its per-patch
-probability, but the seeded augmentation sequence differs from older runs.
+This is separate from the model's `compile(jit_compile=...)` option.
+Rotation and scaling are selected independently per patch. If both are
+selected, one resampling pass applies the combined operation. If neither is
+selected, only flips and the final crop run. TensorFlow augmentation stays
+eager while the RandomAffine XLA path is not validated on released versions.
 
 Binary and sparse multiclass targets are `int32` batches with one trailing
 channel: `(B, H, W, 1)` or `(B, D, H, W, 1)`. Multiclass predictions still
@@ -902,14 +912,15 @@ provenance for resume checks.
 
 ## Next Steps
 
-- Compare TensorFlow and JAX on the same 3D BraTS fold, plan, and 250/50
-  epoch budget, using the same augmentation recipe on both. Record first- and
-  warm-epoch wall time, CPU augmentation time, and peak allocator usage.
+- The [matched 3D BraTS benchmark](../../../benchmarks/README.md#brats-3d-on-one-t4)
+  compares the supported JAX and TensorFlow recipes. For deeper profiling,
+  isolate augmentation cost without enabling unsupported TensorFlow affine JIT.
 - Calibrate 3D patch and batch planning against measured allocator usage.
   Validate isotropic and thick-slice plans on each backend before changing
   defaults; keep existing plans and checkpoints reusable.
 - Rotation and scaling are independently selected per patch and use one
   resampling pass when combined. Remaining augmentation gaps include the
   exact scaling distribution, intensity transforms, and simulated low resolution.
-- Verify anisotropic resampling and source-space round trips across supported
-  formats, and validate the complete cascade on a representative GPU workload.
+- Validate the new 3D resampling on a real thick-slice workload. Remaining
+  parity gaps include cubic in-plane image interpolation and the upstream
+  label-aware in-plane interpolation rule.

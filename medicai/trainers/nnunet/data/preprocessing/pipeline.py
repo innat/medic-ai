@@ -5,15 +5,16 @@ import multiprocessing
 from functools import partial
 from pathlib import Path
 
-import keras
-from keras import ops
 import numpy as np
 from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
-from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
-from medicai.transforms import Resize
+from medicai.trainers.nnunet.data.preprocessing.resampling import (
+    _coarse_axis,
+    _resize_spatial,
+    compute_zoom_factors,
+)
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties, _spatial_permutation
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
@@ -165,25 +166,18 @@ def _resampled_shape(spatial_shape, original_spacing, target_spacing, configurat
     )
 
 
-def _resample_channels(images, original_spacing, target_spacing, configuration):
+def _resample_channels(
+    images, original_spacing, target_spacing, configuration, *, separate_coarse_axis=False
+):
     target_shape = _resampled_shape(
         images[0].shape, original_spacing, target_spacing, configuration
     )
-    is_2d = len(target_shape) == 2
-
-    result = []
-    for image in images:
-        with keras.device("cpu"):
-            image_tensor = ops.convert_to_tensor(image[..., np.newaxis], dtype="float32")
-            resized = Resize(
-                keys=["image"],
-                interpolation="bilinear" if is_2d else "trilinear",
-                target_shape=target_shape,
-                input_layout="HWC" if is_2d else "DHWC",
-            )({"image": image_tensor})
-            # TODO: Add cubic interpolation to Resize for closer nnU-Net parity.
-            result.append(ops.convert_to_numpy(resized["image"])[..., 0])
-    return result
+    axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    # TODO(nnUNet-parity): Upstream uses cubic rather than linear for image intensities.
+    return [
+        _resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
+        for image in images
+    ]
 
 
 def _normalize_and_resample_images(
@@ -195,6 +189,8 @@ def _normalize_and_resample_images(
     normalization_schemes,
     intensity_stats,
     use_mask_for_norm,
+    *,
+    separate_coarse_axis=False,
 ):
     """Apply the same modality normalization and spacing in training and inference."""
     use_mask_for_norm = use_mask_for_norm or {}
@@ -209,23 +205,24 @@ def _normalize_and_resample_images(
         kwargs = {"mask": global_mask} if use_mask else {}
         normalized_channels.append(normalizer(image_stack[..., index], **kwargs))
     resampled = _resample_channels(
-        normalized_channels, original_spacing, target_spacing, configuration
+        normalized_channels,
+        original_spacing,
+        target_spacing,
+        configuration,
+        separate_coarse_axis=separate_coarse_axis,
     )
     return np.stack(resampled, axis=-1).astype(np.float32)
 
 
-def _resample_label_map(label, original_spacing, target_spacing, configuration):
+def _resample_label_map(
+    label, original_spacing, target_spacing, configuration, *, separate_coarse_axis=False
+):
     target_shape = _resampled_shape(label.shape, original_spacing, target_spacing, configuration)
 
-    with keras.device("cpu"):
-        label_tensor = ops.convert_to_tensor(label[..., np.newaxis], dtype="float32")
-        resized = Resize(
-            keys=["label"],
-            interpolation="nearest",
-            target_shape=target_shape,
-            input_layout="HWC" if len(target_shape) == 2 else "DHWC",
-        )({"label": label_tensor})
-        return ops.convert_to_numpy(resized["label"])[..., 0].astype(np.int64)
+    axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    return _resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)[
+        ..., 0
+    ].astype(np.int64)
 
 
 def _load_image_channels(
@@ -522,6 +519,7 @@ def preprocess_case(
     source_hashes=None,
     cache_signature=None,
     transpose_forward=None,
+    separate_coarse_axis: bool = False,
 ):
     output_path = Path(output_path)
     properties_output_path = (
@@ -596,6 +594,7 @@ def preprocess_case(
         normalization_schemes=normalization_schemes,
         intensity_stats=intensity_stats,
         use_mask_for_norm=use_mask_for_norm,
+        separate_coarse_axis=separate_coarse_axis,
     )
 
     if label is not None:
@@ -609,6 +608,7 @@ def preprocess_case(
                         planned_source_spacing,
                         target_spacing,
                         configuration,
+                        separate_coarse_axis=separate_coarse_axis,
                     )
                 )
             label = np.stack(label_channels, axis=-1)
@@ -618,6 +618,7 @@ def preprocess_case(
                 planned_source_spacing,
                 target_spacing,
                 configuration,
+                separate_coarse_axis=separate_coarse_axis,
             )
 
     shape_after_resampling = get_spatial_shape(image_stack, spatial_dims)
@@ -671,6 +672,7 @@ def preprocess_case(
         source_hashes=source_hashes,
         cache_signature=cache_signature,
         transpose_forward=order,
+        separate_coarse_axis=separate_coarse_axis,
     )
     properties.to_json(properties_output_path)
 
@@ -729,6 +731,9 @@ def _process_item_helper(
     }
     if plan.transpose_forward != list(range(len(plan.transpose_forward))):
         signature_data["transpose_forward"] = plan.transpose_forward
+    separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
+    if separate_coarse_axis:
+        signature_data["separate_coarse_axis"] = True
     cache_signature = hashlib.sha256(
         json.dumps(signature_data, sort_keys=True, default=str, separators=(",", ":")).encode()
     ).hexdigest()
@@ -764,6 +769,7 @@ def _process_item_helper(
         source_hashes=source_hashes,
         cache_signature=cache_signature,
         transpose_forward=plan.transpose_forward,
+        separate_coarse_axis=separate_coarse_axis,
     )
     return {"case_id": item.case_id, "status": "processed"}
 
