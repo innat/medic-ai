@@ -637,7 +637,10 @@ class nnUNetPipeline:
                     f"Preprocessed case {case_id!r} uses a different planned axis order. "
                     f"Run pipeline.preprocess(configurations={configuration!r}) again."
                 )
-            if (properties.separate_coarse_axis if properties else False) != separate_coarse_axis:
+            if (
+                getattr(properties, "separate_coarse_axis", False) != separate_coarse_axis
+                or getattr(properties, "label_aware_resampling", False) != plan.label_aware_resampling
+            ):
                 raise ValueError(
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "
                     f"Run pipeline.preprocess(configurations={configuration!r}) again."
@@ -1198,6 +1201,11 @@ class nnUNetPipeline:
         saved_resampling = provenance.get("separate_coarse_axis", False)
         if saved_resampling != separate_coarse_axis:
             mismatches["separate_coarse_axis"] = (saved_resampling, separate_coarse_axis)
+        saved_label_resampling = provenance.get("label_aware_resampling", False)
+        if saved_label_resampling != plan.label_aware_resampling:
+            mismatches["label_aware_resampling"] = (
+                saved_label_resampling, plan.label_aware_resampling
+            )
         if mismatches:
             raise ValueError(
                 "Checkpoint provenance is incompatible with the current pipeline: "

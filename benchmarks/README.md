@@ -332,6 +332,12 @@ and label repetition. After fitting and reopening fold 0, each backend
 restored the held-out source shape `(320, 320, 15)`, affine, and three
 normalized probability channels.
 
+The JAX CPU rerun with label-aware resampling also passed. The held-out
+case still repeated its labels exactly. The two cases that also resized
+in-plane differed from the nearest-neighbor cache at 484 and 359 voxels,
+respectively, with no new IDs. The smoke fit, checkpoint reload, and
+source-space export passed under the new saved plan.
+
 ### Cubic Convolution Compared With Cubic Spline
 
 MedicAI's opt-in `bicubic` and `tricubic` modes use Keys cubic convolution

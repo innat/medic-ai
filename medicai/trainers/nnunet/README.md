@@ -317,10 +317,20 @@ New 3D plans use separate-axis resampling when the spacing ratio is greater
 than 3 and the coarsest axis is unique. They check the current grid first and
 the target grid if the current grid is not anisotropic. Images and
 probabilities use linear interpolation in-plane and nearest-neighbor along
-the coarse axis; labels use nearest-neighbor throughout. Native and
-slice-based 2D configurations are unchanged. Keep the original plan to
-reopen existing caches or checkpoints. To adopt the new policy, create a
-new plan, regenerate the 3D cache, and train new folds.
+the coarse axis.
+
+New 2D and 3D plans resize binary class-membership masks instead of
+interpolating integer label IDs. A class is eligible at membership 0.5 or
+higher; higher IDs win ties, and locations with no qualifying class become
+background. Slice-based 2D never blends between slices, and anisotropic 3D
+uses nearest-neighbor along the coarse axis. Binary targets, overlapping
+regions, and ignore masks are encoded after resampling the categorical map.
+
+Keep the original plan to reopen existing caches or checkpoints. To adopt
+the new label policy, create a new plan, regenerate the cache, and train new
+folds. Image and probability interpolation are unchanged by the label policy.
+It only affects the full-case preprocessing cache, not augmentation or
+deep-supervision target resizing.
 
 ## Workflow Choices
 
@@ -923,5 +933,5 @@ provenance for resume checks.
   exact scaling distribution, intensity transforms, and simulated low resolution.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
-  Remaining parity gaps include cubic image interpolation and the upstream
-  label-aware in-plane interpolation rule.
+  Cubic image interpolation remains a parity gap: the shared MedicAI cubic
+  convolution is not equivalent to upstream's prefiltered spline.

@@ -495,6 +495,7 @@ class nnUNetTrainer:
                     if self.plan.uses_separate_coarse_axis(self.configuration)
                     else {}
                 ),
+                **({"label_aware_resampling": True} if self.plan.label_aware_resampling else {}),
                 "trainer": f"{type(self).__module__}.{type(self).__qualname__}",
                 "configuration": self.configuration,
                 "fold": self.fold,

@@ -5,13 +5,16 @@ import multiprocessing
 from functools import partial
 from pathlib import Path
 
+import keras
 import numpy as np
+from keras import ops
 from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
     _coarse_axis,
+    _resize_label_memberships,
     _resize_spatial,
     compute_zoom_factors,
 )
@@ -215,14 +218,28 @@ def _normalize_and_resample_images(
 
 
 def _resample_label_map(
-    label, original_spacing, target_spacing, configuration, *, separate_coarse_axis=False
+    label,
+    original_spacing,
+    target_spacing,
+    configuration,
+    *,
+    separate_coarse_axis=False,
+    class_ids: tuple[int, ...] | None = None,
 ):
     target_shape = _resampled_shape(label.shape, original_spacing, target_spacing, configuration)
 
     axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
-    return _resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)[
-        ..., 0
-    ].astype(np.int64)
+    if class_ids is not None:
+        if configuration == "2d" and label.ndim == 3:
+            axis = 0  # Resize within each slice, not between slices.
+        # Cache preparation runs on CPU; the tensor resampler does not select a device.
+        with keras.device("cpu"):
+            result = _resize_label_memberships(
+                ops.convert_to_tensor(label, dtype="int32"), target_shape, class_ids, coarse_axis=axis
+            )
+            return ops.convert_to_numpy(result).astype(np.int64)
+    result = _resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)
+    return result[..., 0].astype(np.int64)
 
 
 def _load_image_channels(
@@ -386,6 +403,8 @@ def _load_labels(
     label_layout=None,
     label_output="auto",
     regions=None,
+    *,
+    encode_targets: bool = True,
 ):
     if label_paths is None:
         return None
@@ -468,6 +487,16 @@ def _load_labels(
         label_data = label_data[..., 0]
 
     label_data = label_data.astype(np.int64)
+    if not encode_targets:
+        return label_data
+    return _encode_label_targets(
+        label_data, task_type, ignore_class_ids, target_class_ids, label_output, regions
+    )
+
+
+def _encode_label_targets(
+    label_data, task_type, ignore_class_ids, target_class_ids, label_output, regions
+):
     if task_type == "region_based" or label_output == "regions":
         region_definitions = (
             list(regions.values()) if isinstance(regions, dict) else list(regions or [])
@@ -520,6 +549,7 @@ def preprocess_case(
     cache_signature=None,
     transpose_forward=None,
     separate_coarse_axis: bool = False,
+    label_class_ids: tuple[int, ...] | None = None,
 ):
     output_path = Path(output_path)
     properties_output_path = (
@@ -558,6 +588,7 @@ def preprocess_case(
         label_layout=label_layout,
         label_output=label_output,
         regions=regions,
+        encode_targets=label_class_ids is None,
     )
     # Official nnU-Net order: crop → normalize → resample
     # "normalization MUST happen before resampling or we get huge problems
@@ -598,7 +629,19 @@ def preprocess_case(
     )
 
     if label is not None:
-        if item_type in {"multi-label", "region_based"} and label.ndim > spatial_dims:
+        if label_class_ids is not None:
+            label = _resample_label_map(
+                label,
+                planned_source_spacing,
+                target_spacing,
+                configuration,
+                separate_coarse_axis=separate_coarse_axis,
+                class_ids=label_class_ids,
+            )
+            label = _encode_label_targets(
+                label, item_type, ignore_class_ids or [], target_class_ids, label_output, regions
+            )
+        elif item_type in {"multi-label", "region_based"} and label.ndim > spatial_dims:
             n_channels = label.shape[-1]
             label_channels = []
             for chan_idx in range(n_channels):
@@ -673,6 +716,7 @@ def preprocess_case(
         cache_signature=cache_signature,
         transpose_forward=order,
         separate_coarse_axis=separate_coarse_axis,
+        label_aware_resampling=label_class_ids is not None,
     )
     properties.to_json(properties_output_path)
 
@@ -734,6 +778,16 @@ def _process_item_helper(
     separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
     if separate_coarse_axis:
         signature_data["separate_coarse_axis"] = True
+    label_class_ids = None
+    if plan.label_aware_resampling:
+        label_class_ids = tuple(
+            sorted(set(manifest.task.labels.values()) | set(manifest.ignore_class_ids))
+        )
+        bounds = np.iinfo(np.int32)
+        if label_class_ids[0] < bounds.min or label_class_ids[-1] > bounds.max:
+            raise ValueError("Label-aware resampling requires label IDs representable as int32.")
+        signature_data["label_aware_resampling"] = True
+        signature_data["label_class_ids"] = label_class_ids
     cache_signature = hashlib.sha256(
         json.dumps(signature_data, sort_keys=True, default=str, separators=(",", ":")).encode()
     ).hexdigest()
@@ -770,6 +824,7 @@ def _process_item_helper(
         cache_signature=cache_signature,
         transpose_forward=plan.transpose_forward,
         separate_coarse_axis=separate_coarse_axis,
+        label_class_ids=label_class_ids,
     )
     return {"case_id": item.case_id, "status": "processed"}
 

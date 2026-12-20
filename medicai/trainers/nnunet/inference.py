@@ -96,6 +96,8 @@ def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
     }
     if plan.uses_separate_coarse_axis(configuration):
         contract["separate_coarse_axis"] = True
+    if plan.label_aware_resampling:
+        contract["label_aware_resampling"] = True
     return contract
 
 

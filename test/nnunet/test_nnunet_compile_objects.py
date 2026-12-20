@@ -104,6 +104,13 @@ def test_checkpoint_provenance_requires_matching_resampling_policy(
             fold=0,
         )
 
+    if compatible:
+        plan.label_aware_resampling = True
+        with pytest.raises(ValueError, match="label_aware_resampling"):
+            nnUNetPipeline._validate_checkpoint_provenance(
+                checkpoint_path=checkpoint, trainer=trainer, plan=plan, fold=0
+            )
+
 
 def test_checkpoint_provenance_rejects_trainer_mismatch(tmp_path):
     checkpoint = tmp_path / "fold_0" / "best_model.weights.h5"
