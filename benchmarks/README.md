@@ -266,3 +266,21 @@ work before stopping the timer, and reports forward timings. Input-case setup
 is reported separately as `case_setup_ms`; it is not included in transform
 timings. The benchmark is a timing tool, not a correctness replacement for
 `test/transforms/`.
+# nnU-Net Backend Comparison
+
+The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
+and two `3d_fullres` fold 0 epochs (250 training and 50 validation batches each).
+It compares the TensorFlow eager-augmentation and JAX compiled-augmentation
+recipes, including their respective model JIT settings. This is not a
+backend-only or JIT-only comparison.
+
+After downloading the Kaggle outputs, compare the two backend directories:
+
+```bash
+python benchmarks/nnunet_backend_comparison.py path/to/tensorflow path/to/jax
+```
+
+The comparison rejects mismatched plans, folds, or revisions and incomplete
+runs. It reports first- and warm-epoch times, optimizer updates, augmentation
+worker time, and each framework's allocator peak. Worker timings overlap; the
+allocator peaks do not represent total device usage.
