@@ -59,6 +59,9 @@ class AugmentationPipeline:
     Both image and label are required. The transform chain defaults to JIT
     compilation on JAX and eager execution on TensorFlow and Torch. An explicit
     ``jit_compile`` value overrides this nnU-Net-specific default.
+
+    Rotation and scaling have independent probabilities per patch. When both
+    are selected, one affine resampling pass applies the combined operation.
     """
 
     def __init__(
@@ -77,6 +80,8 @@ class AugmentationPipeline:
         self.spacing = tuple(float(value) for value in spacing) if spacing is not None else None
 
         c = self.config
+        if not (0.0 <= c.p_rotation <= 1.0 and 0.0 <= c.p_scale <= 1.0):
+            raise ValueError("p_rotation and p_scale must be in [0, 1].")
         keys = ["image", "label"]
         if cascade:
             keys.append("previous_stage")
@@ -102,14 +107,14 @@ class AugmentationPipeline:
         # MedicAI scale factors are relative offsets from 1.0: nnU-Net's
         # actual [0.7, 1.4] range therefore maps to [-0.3, 0.4].
         scale_factor = (c.scale_range[0] - 1.0, c.scale_range[1] - 1.0)
-        rotation_factor = self.rotation_factor if c.p_rotation > 0 else 0.0
-        if c.p_scale <= 0:
-            scale_factor = 0.0
-
-        # TODO(nnUNet-parity): sample rotation and scale independently while
-        # retaining one interpolation pass. For now they share one patch gate.
-        affine_prob = max(c.p_rotation, c.p_scale)
-        spatial = []
+        rotate, scale = c.p_rotation, c.p_scale
+        # Select at most one affine using the joint distribution of two independent gates.
+        affine_prob = rotate + (1.0 - rotate) * scale
+        affine_choices = (
+            (rotate * (1.0 - scale), self.rotation_factor, None),
+            ((1.0 - rotate) * scale, None, scale_factor),
+            (rotate * scale, self.rotation_factor, scale_factor),
+        )
         interpolation = {
             "image": "bilinear" if spatial_rank == 2 else "trilinear",
             "label": "nearest",
@@ -120,28 +125,34 @@ class AugmentationPipeline:
             fill_values["previous_stage"] = 0.0
         # Keep generator state on the same device as the CPU patch tensors.
         with keras.device("cpu"):
-            if affine_prob != 0:
-                affine = RandomAffine(
-                    keys=keys,
-                    rotation_factor=rotation_factor,
-                    scale_factor=scale_factor,
-                    prob=1.0,
-                    interpolation=interpolation,
-                    fill_mode="constant",
-                    fill_value=fill_values,
-                    input_layout=self.input_layout,
-                    seed=seed,
-                )
-                spatial.append(
-                    affine
-                    if affine_prob == 1
-                    else RandomChoice(
-                        transforms=[affine],
-                        num_choices=1,
-                        prob=affine_prob,
-                        seed=None if seed is None else seed + spatial_rank + 1,
+            affines, weights = [], []
+            for index, (weight, rotation, scaling) in enumerate(affine_choices):
+                if weight == 0.0:
+                    continue
+                affines.append(
+                    RandomAffine(
+                        keys=keys,
+                        rotation_factor=rotation,
+                        scale_factor=scaling,
+                        prob=1.0,
+                        interpolation=interpolation,
+                        fill_mode="constant",
+                        fill_value=fill_values,
+                        input_layout=self.input_layout,
+                        seed=None if seed is None else seed + spatial_rank + 2 + index,
                     )
                 )
+                weights.append(weight)
+            spatial = affines
+            if affines and (len(affines) > 1 or affine_prob < 1.0):
+                spatial = [
+                    RandomChoice(
+                        transforms=affines,
+                        prob=affine_prob,
+                        weights=weights,
+                        seed=None if seed is None else seed + spatial_rank + 1,
+                    )
+                ]
             flips = [
                 RandomFlip(
                     keys=keys,
@@ -210,8 +221,7 @@ class AugmentationPipeline:
 
         # Scale up the source patch so zoom-in still covers the final crop.
         return tuple(
-            max(size, int(math.ceil(2 * value / min_scale)))
-            for size, value in zip(patch, extent)
+            max(size, int(math.ceil(2 * value / min_scale))) for size, value in zip(patch, extent)
         )
 
     def __call__(

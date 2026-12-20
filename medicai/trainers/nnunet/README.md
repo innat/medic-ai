@@ -902,14 +902,14 @@ provenance for resume checks.
 
 ## Next Steps
 
-- Measure the affine skip and JAX augmentation JIT on matched BraTS folds.
-  Report first- and warm-epoch times separately so compilation and CPU
-  augmentation costs are visible.
+- Compare TensorFlow and JAX on the same 3D BraTS fold, plan, and 250/50
+  epoch budget, using the same augmentation recipe on both. Record first- and
+  warm-epoch wall time, CPU augmentation time, and peak allocator usage.
 - Calibrate 3D patch and batch planning against measured allocator usage.
   Validate isotropic and thick-slice plans on each backend before changing
   defaults; keep existing plans and checkpoints reusable.
-- Close augmentation parity gaps: independent rotation and scale gates
-  with one resampling pass, the remaining intensity transforms, and
-  simulated low resolution.
+- Rotation and scaling are independently selected per patch and use one
+  resampling pass when combined. Remaining augmentation gaps include the
+  exact scaling distribution, intensity transforms, and simulated low resolution.
 - Verify anisotropic resampling and source-space round trips across supported
   formats, and validate the complete cascade on a representative GPU workload.
