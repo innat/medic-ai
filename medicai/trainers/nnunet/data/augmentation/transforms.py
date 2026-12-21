@@ -11,6 +11,7 @@ from medicai.transforms import Compose, RandomChoice, RandomFlip
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
+from .cascade import _RandomCascadeMorphology
 from .intensity import _image_transforms
 from .spatial import _LabelAwareAffine, _SynchronizedScaleAffine
 
@@ -45,6 +46,7 @@ class AugmentationConfig:
     p_contrast: float = 0.15
     p_low_resolution: float = 0.25
     p_mirror: float = 0.5
+    p_cascade_morphology: float = 0.4
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
     scale_range: tuple[float, float] = (0.7, 1.4)  # Output-to-input sampling grid factors.
     elastic_alpha: float = 300.0
@@ -69,6 +71,8 @@ class AugmentationPipeline:
     patches are warped in-plane only.
     The opt-in intensity recipe operates on the cropped patch, before joint
     mirroring. It only receives image keys for intensity augmentation.
+    For 3D cascades, binary morphology perturbs only the cropped, mirrored
+    previous-stage segmentation before its foreground channels are appended.
     """
 
     def __init__(
@@ -128,6 +132,7 @@ class AugmentationPipeline:
         )
         self.rotation_factor = self._rotation_ranges(c)
         self.initial_patch_size = self._compute_initial_patch_size(c)
+        foreground_ids = tuple(label for label in (previous_stage_ids or ()) if label > 0)
 
         rotate, scale = c.p_rotation, c.p_scale
         # Select at most one affine using the joint distribution of two independent gates.
@@ -193,6 +198,7 @@ class AugmentationPipeline:
                 )
                 for axis in self.mirror_axes
             ]
+            intensity = []
             if c.intensity_augmentation:
                 intensity, stages = _image_transforms(
                     c,
@@ -200,11 +206,25 @@ class AugmentationPipeline:
                     self._low_resolution_ignored_axes(),
                     None if seed is None else seed + 2 * spatial_rank + 8,
                 )
+            cascade_ops = []
+            if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_morphology:
+                cascade_ops.append(
+                    _RandomCascadeMorphology(
+                        foreground_ids,
+                        prob=c.p_cascade_morphology,
+                        seed=seed + 3 * spatial_rank + 16,
+                    )
+                )
         self.intensity_recipe = None
         self.patch_transform = None
-        if c.intensity_augmentation:
+        if c.intensity_augmentation or cascade_ops:
             self.transform = Compose(spatial, jit_compile=jit_compile)
-            self.patch_transform = Compose([*intensity, *flips], jit_compile=jit_compile)
+            self.patch_transform = Compose(
+                [*intensity, *flips, *cascade_ops], jit_compile=jit_compile
+            )
+        else:
+            self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
+        if c.intensity_augmentation:
             self.intensity_recipe = {
                 "version": 1,
                 "jit_compile": jit_compile,
@@ -215,8 +235,6 @@ class AugmentationPipeline:
                 self.intensity_recipe["normalization_mask_channels"] = (
                     self.normalization_mask_channels
                 )
-        else:
-            self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
         self._seed_variables = _collect_seed_variables((self.transform, self.patch_transform))
 
     def _patch_random_state(self, patch_key: tuple[int, int, int] | None):

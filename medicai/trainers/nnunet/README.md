@@ -432,8 +432,14 @@ hard label maps on the `3d_fullres` cache grid. The index under
 checkpoint digest, and cache signatures. The active configuration is unchanged.
 
 The cascade reuses the `3d_fullres` image cache and appends one channel per
-foreground label after spatial augmentation. It uses the built-in Grain
-streams and the same fold assignments as the low-resolution stage. New-case
+foreground label after spatial augmentation. During training, a patch has a
+40% chance of applying binary morphology to the previous-stage prediction.
+Each foreground channel is then selected independently with 50% probability
+and gets a random dilation, erosion, opening, or closing using a ball sampled
+from radii 1 to 8 voxels. The ball includes exact boundary ties symmetrically;
+the upstream floating-point footprint can differ at those ties. Ground-truth
+targets, validation priors, and inference priors are not perturbed. The
+cascade uses the same fold assignments as the low-resolution stage. New-case
 prediction runs the recorded low-resolution checkpoints first, then the
 selected cascade folds. It needs neither labels nor a preprocessing cache;
 keep the low-resolution checkpoints alongside the full-resolution ones.
@@ -964,7 +970,7 @@ The spatial-only recipe remains the default.
   export `.npy` masks and support fold averaging; cross-configuration ensembling and
   learned largest-component cleanup use NIfTI exports.
 - The cascade supports held-out training inputs and NIfTI prediction. Upstream
-  cascade-specific morphology augmentations and exact augmentation RNG replay
+  cascade-specific connected-component removal and exact upstream RNG replay
   remain incomplete.
 
 ## Next Steps
@@ -987,8 +993,8 @@ The spatial-only recipe remains the default.
   during voting and becomes background (`0`) before targets or cascade input
   channels are built. User-defined ignore IDs are preserved. Region memberships
   and validity are derived from the resulting categorical map;
-  normalization masks still use nearest-neighbor interpolation. Cascade-specific
-  label perturbations remain open.
+  normalization masks still use nearest-neighbor interpolation. Cascade priors
+  also use training-only binary morphology; component removal remains open.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in

@@ -259,6 +259,7 @@ def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp
         p_rotation=0,
         p_scale=0,
         p_mirror=1,
+        p_cascade_morphology=0,
         mirror_axes=(2,),
         intensity_augmentation=masked,
         p_noise=0,

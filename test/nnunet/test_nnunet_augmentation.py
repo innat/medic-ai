@@ -185,7 +185,9 @@ def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape)
     rank = len(shape)
     label = np.full(shape, 1, dtype=np.int32)
     label[(1,) * rank] = 4
-    config = AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6))
+    config = AugmentationConfig(
+        p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6), p_cascade_morphology=0
+    )
     augment = AugmentationPipeline(
         config,
         patch_size=shape,
