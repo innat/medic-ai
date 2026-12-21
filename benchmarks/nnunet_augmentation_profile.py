@@ -54,11 +54,7 @@ def _prepare(dataset_root: Path, work_dir: Path, force_masks: bool) -> None:
     pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)
 
 
-def _profile(work_dir: Path, enabled: bool, batches: int) -> dict:
-    keras.utils.set_random_seed(_SEED)
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
-    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
-
+def _matched_augmentor(enabled: bool):
     def create_augmentor(config, **kwargs):
         if not enabled:
             # Keep post-crop flipping identical even when the oversized patch has odd padding.
@@ -76,7 +72,15 @@ def _profile(work_dir: Path, enabled: bool, batches: int) -> dict:
             kwargs["seed"] = _SEED
         return AugmentationPipeline(config, **kwargs)
 
-    with patch.object(pipeline_module, "AugmentationPipeline", create_augmentor):
+    return create_augmentor
+
+
+def _profile(work_dir: Path, enabled: bool, batches: int) -> dict:
+    keras.utils.set_random_seed(_SEED)
+    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+
+    with patch.object(pipeline_module, "AugmentationPipeline", _matched_augmentor(enabled)):
         dataset = pipeline.dataset(
             configuration=_CONFIGURATION,
             cross_validation=CrossValidationConfig(n_folds=3),

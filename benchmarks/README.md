@@ -494,3 +494,25 @@ exactly across recipes, while image digests differed.
 The opt-in recipe took 1.47 times as long for the median warm batch and added
 281 MiB of sampled peak RSS in this setting. Keep the spatial-only default
 until training quality and production loader throughput are evaluated.
+
+### Matched BraTS Fit Smoke Test
+
+Prepare the same BraTS cache with `nnunet_augmentation_profile` as above. In
+fresh JAX processes on one GPU, run each recipe against that cache:
+
+```bash
+KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.nnunet_augmentation_fit \
+  --work-dir /tmp/brats-profile --recipe spatial --output-dir /tmp/brats-spatial \
+  --report spatial_fit.json
+KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.nnunet_augmentation_fit \
+  --work-dir /tmp/brats-profile --recipe intensity --output-dir /tmp/brats-intensity \
+  --report intensity_fit.json
+```
+
+Both runs retain the saved 3D patch and batch sizes, use the same holdout and
+seed, and start with a fresh optimizer. The comparison matches the initial
+weights, network and compile settings, and batch counts. The default smoke
+budget is eight training and two validation batches per recipe. Each run
+reopens the final checkpoint, checks patch predictions against the in-memory
+model, and exports the held-out case on its original NIfTI grid. This checks
+workflow compatibility; the measured losses do not establish higher quality.
