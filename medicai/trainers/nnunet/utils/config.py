@@ -190,6 +190,8 @@ class PreprocessedCaseProperties:
     categorical memberships instead of nearest-neighbor label resampling.
     ``image_resampling`` records the separate interpolation policy for intensities.
     ``has_normalization_mask`` indicates a spatial boolean mask stored in the case archive.
+    ``foreground_sampling_version`` tracks how class locations were sampled,
+    independently of the full-case cache signature.
     """
 
     def __init__(
@@ -218,6 +220,7 @@ class PreprocessedCaseProperties:
         label_aware_resampling: bool = False,
         image_resampling: str = "linear",
         has_normalization_mask: bool = False,
+        foreground_sampling_version: int = 0,
     ):
         self.case_id = case_id
         self.original_spacing = original_spacing
@@ -231,6 +234,7 @@ class PreprocessedCaseProperties:
         self.image_files = image_files
         self.label_file = label_file
         self.class_locations = class_locations if class_locations is not None else {}
+        self.foreground_sampling_version = foreground_sampling_version
         self.item_type = item_type
         self.spatial_dims = spatial_dims
         self.source_affine = source_affine

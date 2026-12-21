@@ -323,6 +323,15 @@ Changing only patch size may permit reuse of the full-volume cache. Changing
 the axis order, spacing, normalization, crop, or resampling requires
 preprocessing again.
 
+Foreground sampling pools keep every coordinate when a class or region has
+at most 10,000 voxels. Larger pools are sampled uniformly without replacement,
+retaining at least 10,000 coordinates or 1% of that class or region, whichever
+is larger. Overlapping regions are sampled independently. To update existing
+pools, rerun `preprocess(incremental=True)`. Cases whose sampling metadata was
+updated are listed in `refreshed_sampling_cases`; their cached arrays and cascade
+dependencies are unchanged. Updating the pools can change training patch
+sequences even when the seed is unchanged.
+
 New 3D plans use separate-axis resampling when the spacing ratio is greater
 than 3 and the coarsest axis is unique. They check the current grid first and
 the target grid if the current grid is not anisotropic. Images and

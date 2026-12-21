@@ -873,3 +873,7 @@ The no-ignore BraTS regression had zero sampling replay mismatches, four
 optimizer updates with finite losses, exact checkpoint reload on the checked
 patch, and source-grid segmentation and probability exports. Fit took 253 s,
 with a 1.02 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v3](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/3)
+also passed 67 tests per CPU backend on TensorFlow and PyTorch. The two
+GPU-only cascade checks were deselected on each backend.

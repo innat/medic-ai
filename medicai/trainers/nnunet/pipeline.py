@@ -521,6 +521,8 @@ class nnUNetPipeline:
 
         Cache entries are reused only when source-file hashes and all
         preprocessing-relevant settings match the saved per-case properties.
+        Older foreground sampling pools can be refreshed without rewriting the
+        arrays; those cases appear in ``refreshed_sampling_cases`` and ``skipped_cases``.
         ``3d_cascade_fullres`` reuses the ``3d_fullres`` image cache and is
         reported under that name; its masks come from :meth:`prepare_cascade`.
         """

@@ -32,10 +32,16 @@ def _collect_annotated_locations(
     labels: np.ndarray, ignore_class_ids: Collection[int]
 ) -> np.ndarray:
     """Sample flat indices of non-ignored voxels, including valid background."""
-    locations = np.flatnonzero(~np.isin(labels, tuple(ignore_class_ids)))
-    # Keep all of small maps, otherwise at least 10,000 voxels or 1%, whichever is larger.
-    count = min(locations.size, max(10_000, (locations.size + 99) // 100))
-    if count < locations.size:
-        locations = np.random.default_rng(1234).choice(locations, size=count, replace=False)
+    annotated = ~np.isin(labels, tuple(ignore_class_ids))
+    locations = _sample_voxel_locations(annotated, np.random.default_rng(1234))
     dtype = np.int32 if labels.size - 1 <= np.iinfo(np.int32).max else np.int64
     return locations.astype(dtype, copy=False)
+
+
+def _sample_voxel_locations(mask: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Keep small pools whole; otherwise sample up to the 10,000-or-1% target."""
+    locations = np.flatnonzero(mask)
+    count = min(locations.size, max(10_000, (locations.size + 99) // 100))
+    if count < locations.size:
+        locations = rng.choice(locations, size=count, replace=False)
+    return locations

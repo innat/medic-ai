@@ -2,6 +2,7 @@ import concurrent.futures
 import hashlib
 import json
 import multiprocessing
+from collections.abc import Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -10,7 +11,10 @@ import numpy as np
 from keras import ops
 from tqdm import tqdm
 
-from medicai.trainers.nnunet.data.metadata.labels import _collect_annotated_locations, _encode_regions
+from medicai.trainers.nnunet.data.metadata.labels import (
+    _collect_annotated_locations,
+    _sample_voxel_locations,
+)
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
@@ -35,6 +39,8 @@ from medicai.trainers.nnunet.utils.io import (
     normalize_layout_and_spacing,
     save_npz,
 )
+
+_FOREGROUND_SAMPLING_VERSION = 1
 
 
 def compute_nonzero_bbox(
@@ -65,63 +71,48 @@ def _bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
 
 def _collect_class_locations(
     label: np.ndarray | None,
-    task_type="multi-class",
-    target_class_ids=None,
-    max_locations_per_class: int = 10_000,
-    ignore_class_ids=None,
+    task_type: str = "multi-class",
+    target_class_ids: Sequence[int] | None = None,
+    ignore_class_ids: Collection[int] | None = None,
+    *,
+    regions: Mapping[str, Sequence[int]] | Sequence[Sequence[int]] | None = None,
 ) -> dict[str, list[list[int]]]:
+    """Sample independent foreground pools per class or overlapping region."""
     if label is None:
         return {}
 
-    target_class_ids = target_class_ids if target_class_ids is not None else []
-    ignore_class_ids = ignore_class_ids if ignore_class_ids is not None else []
+    ignore_class_ids = tuple(ignore_class_ids or ())
     class_locations: dict[str, list[list[int]]] = {}
+    rng = np.random.default_rng(1234)
 
-    if task_type in {"multi-label", "region_based"} and label.ndim >= 3:
-        if task_type == "region_based" and ignore_class_ids:
-            # The last channel records validity and is not a foreground region.
-            label = label[..., :-1]
-        n_channels = label.shape[-1]
-        class_ids = (
-            list(range(1, n_channels + 1))
-            if task_type == "region_based"
-            else target_class_ids or list(range(1, n_channels + 1))
-        )
-        for chan_idx in range(n_channels):
-            foreground = label[..., chan_idx] > 0
-            if task_type != "region_based":
-                for ignored_id in ignore_class_ids:
-                    foreground &= label[..., chan_idx] != ignored_id
-            coords = np.argwhere(foreground)
-            if coords.size == 0:
-                continue
-            if len(coords) > max_locations_per_class:
-                indices = np.linspace(
-                    0,
-                    len(coords) - 1,
-                    num=max_locations_per_class,
-                    dtype=np.int64,
-                )
-                coords = coords[indices]
-            class_locations[str(class_ids[chan_idx])] = coords.astype(np.int64).tolist()
+    def collect(class_id: int, foreground: np.ndarray) -> None:
+        sampled = _sample_voxel_locations(foreground, rng)
+        if sampled.size:
+            coords = np.unravel_index(sampled, foreground.shape)
+            class_locations[str(class_id)] = np.stack(coords, axis=-1).tolist()
+
+    if task_type == "region_based":
+        definitions = list(regions.values()) if isinstance(regions, Mapping) else regions
+        if not definitions:
+            raise ValueError("Region-based preprocessing requires at least one region definition.")
+        valid = ~np.isin(label, ignore_class_ids) if ignore_class_ids else None
+        for region_id, members in enumerate(definitions, start=1):
+            foreground = np.isin(label, members)
+            if valid is not None:
+                foreground &= valid
+            collect(region_id, foreground)
         return class_locations
 
-    foreground_classes = [
-        int(c) for c in np.unique(label) if int(c) > 0 and int(c) not in ignore_class_ids
-    ]
-    for class_id in foreground_classes:
-        coords = np.argwhere(label == class_id)
-        if coords.size == 0:
-            continue
-        if len(coords) > max_locations_per_class:
-            indices = np.linspace(
-                0,
-                len(coords) - 1,
-                num=max_locations_per_class,
-                dtype=np.int64,
-            )
-            coords = coords[indices]
-        class_locations[str(class_id)] = coords.astype(np.int64).tolist()
+    if task_type == "multi-label" and label.ndim >= 3:
+        class_ids = target_class_ids or range(1, label.shape[-1] + 1)
+        for channel, class_id in enumerate(class_ids):
+            values = label[..., channel]
+            collect(class_id, (values > 0) & ~np.isin(values, ignore_class_ids))
+        return class_locations
+
+    for class_id in np.unique(label):
+        if class_id > 0 and class_id not in ignore_class_ids:
+            collect(int(class_id), label == class_id)
     return class_locations
 
 
@@ -678,20 +669,13 @@ def preprocess_case(
                 separate_coarse_axis=separate_coarse_axis,
             )
 
-    location_labels = label
-    if region_based and label is not None:
-        region_definitions = list(regions.values()) if isinstance(regions, dict) else regions
-        if not region_definitions:
-            raise ValueError("Region-based preprocessing requires at least one region definition.")
-        # Cache categorical labels; region masks are only needed here for foreground sampling.
-        location_labels = _encode_regions(label, region_definitions, ignore_class_ids or ())
     class_locations = _collect_class_locations(
-        location_labels,
+        label,
         task_type="region_based" if region_based else item_type,
         target_class_ids=target_class_ids,
         ignore_class_ids=ignore_class_ids,
+        regions=regions,
     )
-    del location_labels
 
     shape_after_resampling = get_spatial_shape(image_stack, spatial_dims)
     metadata_target_spacing = list(target_spacing)
@@ -742,6 +726,7 @@ def preprocess_case(
             )
         ),
         class_locations=class_locations,
+        foreground_sampling_version=_FOREGROUND_SAMPLING_VERSION,
         item_type=item_type,
         spatial_dims=spatial_dims,
         source_affine=source_affine.tolist() if source_affine is not None else None,
@@ -793,6 +778,8 @@ def _process_item_helper(
     image_layout = item.image_layout or manifest.image_layout
     label_layout = item.label_layout or manifest.label_layout
     label_output = item.label_output or manifest.label_output
+    item_type = item.task_type or manifest.task_type
+    regions = item.regions or manifest.regions
     label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
     source_paths = [*item.images, *(path for path in label_paths if path is not None)]
     source_hashes = {str(path): _hash_source_file(path) for path in source_paths}
@@ -805,11 +792,11 @@ def _process_item_helper(
         "intensity_stats": fingerprint.intensity_stats,
         "use_mask_for_norm": fingerprint.use_mask_for_norm,
         "modalities": list(fingerprint.modalities),
-        "task_type": item.task_type or manifest.task_type,
+        "task_type": item_type,
         "ignore_class_ids": manifest.ignore_class_ids,
         "target_class_ids": manifest.target_class_ids,
         "label_output": label_output,
-        "regions": item.regions or manifest.regions,
+        "regions": regions,
         "spacing": item.spacing,
         "image_layout": image_layout,
         "label_layout": label_layout,
@@ -845,12 +832,27 @@ def _process_item_helper(
                 valid_cache = "image" in cache and "spacing" in cache
                 if needs_mask:
                     valid_cache &= cached.has_normalization_mask and "normalization_mask" in cache
-            if (
-                cached.cache_signature == cache_signature
-                and cached.image_resampling == plan.image_resampling
-                and valid_cache
-            ):
-                return {"case_id": item.case_id, "status": "skipped"}
+                if (
+                    cached.cache_signature == cache_signature
+                    and cached.image_resampling == plan.image_resampling
+                    and valid_cache
+                ):
+                    refresh = cached.foreground_sampling_version < _FOREGROUND_SAMPLING_VERSION
+                    if refresh:
+                        cached.class_locations = _collect_class_locations(
+                            cache["label"] if "label" in cache else None,
+                            task_type="region_based" if label_output == "regions" else item_type,
+                            target_class_ids=manifest.target_class_ids,
+                            ignore_class_ids=manifest.ignore_class_ids,
+                            regions=regions,
+                        )
+                        cached.foreground_sampling_version = _FOREGROUND_SAMPLING_VERSION
+                        cached.to_json(properties_output_path)
+                    return {
+                        "case_id": item.case_id,
+                        "status": "skipped",
+                        "refreshed_sampling": refresh,
+                    }
         except Exception:
             pass
     preprocess_case(
@@ -866,12 +868,12 @@ def _process_item_helper(
         properties_output_path=properties_output_path,
         ignore_class_ids=manifest.ignore_class_ids,
         target_class_ids=manifest.target_class_ids,
-        item_type=item.task_type or manifest.task_type,
+        item_type=item_type,
         original_spacing_override=item.spacing,
         image_layout=image_layout,
         label_layout=label_layout,
         label_output=label_output,
-        regions=item.regions or manifest.regions,
+        regions=regions,
         use_mask_for_norm=fingerprint.use_mask_for_norm,
         source_hashes=source_hashes,
         cache_signature=cache_signature,
@@ -961,5 +963,8 @@ def preprocess_dataset(
         ],
         "skipped_cases": [
             result["case_id"] for result in results if result["status"] == "skipped"
+        ],
+        "refreshed_sampling_cases": [
+            result["case_id"] for result in results if result.get("refreshed_sampling")
         ],
     }
