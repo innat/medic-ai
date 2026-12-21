@@ -818,3 +818,17 @@ thread change. The T4 fit made four optimizer updates with finite losses;
 checkpoint reload matched the checked patch exactly, and the segmentation and
 three probability channels matched the source NIfTI grid. Fit took 253 s,
 with a 1.03 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+#### Cascade Morphology
+
+[Kaggle v55](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/55)
+verified `a6401cf`: all 156 tests passed with no skips. The suite included
+23 morphology checks, a `128 x 128 x 128` dilation on the T4, patch replay,
+unperturbed validation priors, and synthetic cascade training, evaluation,
+and prediction.
+
+The separate real BraTS region-based run was a non-cascade regression check.
+It had no sampling replay mismatches, made four optimizer updates, matched
+predictions exactly on checkpoint reload for the checked patch, and exported
+segmentation and probabilities on the original NIfTI grid. Fit took 254 s,
+with a 1.10 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
