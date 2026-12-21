@@ -392,6 +392,13 @@ benchmark above with `--image-resampling cubic_spline` and `scikit-image`
 installed. This run also changes in-plane spacing to exercise the spline
 rather than just nearest-neighbor sampling on the coarse axis.
 
+The three-case JAX CPU spline workflow resized the held-out cache from
+`15 x 320 x 320 x 2` to `30 x 256 x 256 x 2`. Its in-plane values matched
+scikit-image within `1.19e-6`, and paired slices matched exactly. After a
+two-step smoke fit, the reloaded checkpoint exported three probability
+channels and a label map on the original `320 x 320 x 15` NIfTI grid with the
+original affine. This verifies the workflow, not segmentation quality.
+
 [Kaggle v39](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/39)
 passed all 22 CUDA-session tests at revision `f2a681d`, including spline
 device placement and JAX JIT. The BraTS `BraTS20_Training_001_t1.nii` volume
