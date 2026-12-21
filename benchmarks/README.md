@@ -479,3 +479,18 @@ before comparing warm batch times and sampled process RSS. `--force-masks`
 exercises all four modalities' mask handling rather than relying on the
 fingerprint heuristic. This is a CPU loader profile, not a model fit or a
 segmentation-quality test.
+
+[Kaggle v41](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/41)
+ran this comparison at `988e863` using JAX 0.12.1 on CPU. Both streams used
+`128 x 128 x 128` patches, batch size two, four modalities, and ten batches.
+The profile enabled masks for all four modalities. Target digests matched
+exactly across recipes, while image digests differed.
+
+| Recipe | First batch | Median warm batch | Sampled peak process RSS |
+| --- | ---: | ---: | ---: |
+| Spatial only | 8.05 s | 2.83 s | 4,010 MiB |
+| With intensity and mask restoration | 12.46 s | 4.16 s | 4,291 MiB |
+
+The opt-in recipe took 1.47 times as long for the median warm batch and added
+281 MiB of sampled peak RSS in this setting. Keep the spatial-only default
+until training quality and production loader throughput are evaluated.
