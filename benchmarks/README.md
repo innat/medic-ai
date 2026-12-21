@@ -619,3 +619,22 @@ calls were higher in the v45 stage profile (164.5 vs. 138.9 ms, and 137.1 vs.
 116.9 ms, respectively); those timings come from different notebook runs.
 The fitted gamma curves, recipe probabilities, and opt-in default did not
 change.
+
+#### Lazy Contrast
+
+[Kaggle v46](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/46)
+compared always-computed contrast (`76c8f1a`) with gated contrast (`bda8c6c`).
+Both versions used gated noise and gamma, the same seed, and one shared BraTS
+cache. Images and targets were byte-identical across all 16 batches of two
+`128 x 128 x 128` patches. All seven regression cases passed on the notebook's T4.
+
+| Loader metric (JAX CPU) | Original | Gated correction |
+| --- | ---: | ---: |
+| Median warm batch | 3.158 s | 3.076 s |
+| First batch, including compilation | 10.27 s | 10.22 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by 2.6% in this matched run. In the separate v45/v46
+stage profiles, the median unchanged contrast call fell from 66.1 to 13.5 ms.
+Those stage timings span different notebook runs, and the loader comparison
+does not measure training throughput.
