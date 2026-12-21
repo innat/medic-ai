@@ -4,13 +4,17 @@ import random
 import numpy as np
 import pytest
 
+from medicai.trainers.nnunet.data.augmentation.transforms import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
 from medicai.trainers.nnunet.data.sampling.dataset import build_pygrain_dataset, nnUNetDataset
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
 pytestmark = pytest.mark.unit
 
 
-def _dataset(tmp_path, patch_size, foreground):
+def _dataset(tmp_path, patch_size, foreground, augmentor=None):
     shape = (12, 13, 14)
     coordinates = np.arange(np.prod(shape), dtype=np.int32).reshape(shape)
     properties = tmp_path / "properties"
@@ -23,7 +27,7 @@ def _dataset(tmp_path, patch_size, foreground):
         labels[voxels[0]] = 1
         labels[voxels[1]] = 2
         image = (coordinates + 10000 * index)[..., None].astype(np.float32)
-        np.savez(path, image=image, label=labels)
+        np.savez(path, image=image, label=labels, normalization_mask=coordinates % 7 != 0)
         (properties / f"{path.stem}.json").write_text(
             json.dumps({"class_locations": {"1": [voxels[0]], "2": [voxels[1]]}}),
             encoding="utf-8",
@@ -32,11 +36,12 @@ def _dataset(tmp_path, patch_size, foreground):
     return nnUNetDataset(
         cases,
         batch_size=2,
-        patch_size=patch_size,
-        augmentor=None,
+        patch_size=patch_size if augmentor is None else augmentor.initial_patch_size,
+        final_patch_size=patch_size,
+        augmentor=augmentor,
         train_cfg=TrainingConfig(iters_per_epoch=4),
         net_cfg=None,
-        augment=False,
+        augment=augmentor is not None,
         oversample_foreground_percent=float(foreground),
     )
 
@@ -79,3 +84,25 @@ def test_seeded_grain_batches_survive_probes_and_change_across_epochs(tmp_path):
         not np.array_equal(a[0], b[0])
         for a, b in zip(actual[: len(dataset)], different_seed, strict=True)
     )
+
+
+@pytest.mark.parametrize("patch_size", [(5, 6), (4, 5, 6)], ids=["slice", "volume"])
+@pytest.mark.parametrize("intensity", [False, True], ids=["spatial", "intensity"])
+def test_seeded_augmentation_survives_probes_and_reader_changes(tmp_path, patch_size, intensity):
+    pytest.importorskip("grain")
+    augmentor = AugmentationPipeline(
+        AugmentationConfig(p_rotation=1, p_scale=0.5, intensity_augmentation=intensity),
+        patch_size=patch_size,
+        seed=27,
+        normalization_mask_channels=(0,) if intensity else (),
+    )
+    dataset = _dataset(tmp_path, patch_size, foreground=True, augmentor=augmentor)
+    expected = list(build_pygrain_dataset(dataset, shuffle=True, seed=27, num_threads=1))
+    stream = build_pygrain_dataset(dataset, shuffle=True, seed=27, num_threads=3)
+    probe = iter(stream)
+    next(probe)
+    del probe
+    actual = list(stream)
+    for observed, reference in zip(actual, expected, strict=True):
+        for value, expected_value in zip(observed, reference, strict=True):
+            np.testing.assert_array_equal(value, expected_value)

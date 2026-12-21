@@ -1,5 +1,6 @@
 import math
 import random
+from contextlib import nullcontext
 from dataclasses import dataclass
 from numbers import Integral
 
@@ -7,6 +8,7 @@ import keras
 from keras import ops
 
 from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomFlip
+from medicai.transforms.base import _collect_seed_variables
 
 from .intensity import _image_transforms
 
@@ -98,8 +100,7 @@ class AugmentationPipeline:
         backend = keras.config.backend()
         if jit_compile is None:
             jit_compile = backend == "jax"
-        if jit_compile and backend == "jax" and seed is None:
-            # Seeded transforms carry their generator state through JAX Compose.
+        if seed is None:
             seed = random.randrange(1 << 30)
 
         spatial_rank = len(self.patch_size)
@@ -200,6 +201,19 @@ class AugmentationPipeline:
                 )
         else:
             self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
+        self._seed_variables = _collect_seed_variables((self.transform, self.patch_transform))
+
+    def _patch_random_state(self, patch_key: tuple[int, int, int] | None):
+        """Give a patch private generator state without rebuilding its transforms."""
+        if patch_key is None or not self._seed_variables:
+            return nullcontext()
+        if self.transform.jit_compile and keras.config.backend() != "jax":
+            raise ValueError("Keyed nnU-Net augmentation requires eager mode outside JAX.")
+        seed, batch_index, slot = patch_key
+        rng = random.Random(f"nnunet-augmentation:{seed}:{batch_index}:{slot}")
+        return keras.StatelessScope(
+            [(variable, (rng.getrandbits(31), 0)) for variable in self._seed_variables]
+        )
 
     def _low_resolution_ignored_axes(self) -> tuple[int, ...]:
         if len(self.patch_size) != 3:
@@ -275,9 +289,11 @@ class AugmentationPipeline:
         label_is_regions=False,
         previous_stage=None,
         normalization_mask=None,
+        *,
+        patch_key: tuple[int, int, int] | None = None,
     ):
-
-        with keras.device("cpu"):
+        """Apply transforms, optionally keyed by (stream seed, batch index, slot)."""
+        with keras.device("cpu"), self._patch_random_state(patch_key):
             image_tensor = ops.convert_to_tensor(image, dtype="float32")
             label_tensor = ops.convert_to_tensor(label, dtype="float32")
             label_without_channel = len(label_tensor.shape) == len(image_tensor.shape) - 1

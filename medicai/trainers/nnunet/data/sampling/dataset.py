@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy.ndimage import zoom as ndimage_zoom
 
+from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
@@ -203,7 +204,12 @@ class nnUNetDataset:
         return cropped
 
     def _sample_patch(
-        self, rng: random.Random, case_file: Path, slot: int
+        self,
+        rng: random.Random,
+        case_file: Path,
+        slot: int,
+        *,
+        patch_key: tuple[int, int, int] | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         image, label, mask = self._load_case(case_file)
         spatial_rank = len(self.patch_size)
@@ -289,11 +295,15 @@ class nnUNetDataset:
         image_patch = self._crop_and_pad(image, lower, patch_size, value=0).astype(
             np.float32, copy=False
         )
-        mask_kwargs = {}
+        augmentation_kwargs = {}
+        if patch_key is not None and isinstance(self.augmentor, AugmentationPipeline):
+            augmentation_kwargs["patch_key"] = patch_key
         if mask is not None:
             if is_2d_from_3d:
                 mask = mask[depth]
-            mask_kwargs["normalization_mask"] = self._crop_and_pad(mask, lower, patch_size, value=0)
+            augmentation_kwargs["normalization_mask"] = self._crop_and_pad(
+                mask, lower, patch_size, value=0
+            )
         label_pad_value = (
             min(self.ignore_class_ids)
             if self.ignore_class_ids and self.task_type != "region_based"
@@ -308,7 +318,7 @@ class nnUNetDataset:
                 image_patch, label_patch, prior_patch = self.augmentor(
                     image_patch, label_patch, patch_size=self.final_patch_size,
                     label_is_regions=self.task_type == "region_based", previous_stage=prior_patch,
-                    **mask_kwargs,
+                    **augmentation_kwargs,
                 )
             return (
                 _append_previous_stage(np.asarray(image_patch), np.asarray(prior_patch), self.cascade_labels),
@@ -321,7 +331,7 @@ class nnUNetDataset:
                 label_patch,
                 patch_size=self.final_patch_size,
                 label_is_regions=self.task_type == "region_based",
-                **mask_kwargs,
+                **augmentation_kwargs,
             )
             image_patch = np.asarray(image_patch, dtype=np.float32)
             label_patch = np.asarray(label_patch)
@@ -340,7 +350,7 @@ class nnUNetDataset:
         batch_labels = []
         for slot in range(self.batch_size):
             case_file = rng.choice(self.case_files)
-            image, label = self._sample_patch(rng, case_file, slot)
+            image, label = self._sample_patch(rng, case_file, slot, patch_key=(seed, index, slot))
             batch_images.append(image)
             batch_labels.append(label)
 

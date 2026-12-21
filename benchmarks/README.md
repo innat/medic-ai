@@ -732,3 +732,10 @@ In both augmented comparisons, images and every target head still differed.
 This verifies stable case and crop selection, not read-order-independent
 augmentation. The remaining target is to key spatial augmentation draws to
 the patch rather than the order in which workers read it.
+
+The patch-keyed follow-up uses the stream seed, absolute batch index, and
+patch slot for both spatial and intensity draws. On the local synthetic
+cache, all four fully augmented batches matched in both probe comparisons.
+The regression cases also check 2D and 3D streams with spatial-only and
+masked intensity augmentation. This checks data inputs, not bitwise GPU
+training.

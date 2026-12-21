@@ -103,6 +103,27 @@ def test_default_jax_augmentation_compiles_with_implicit_seed(patch):
         assert set(np.unique(ops.convert_to_numpy(label_out))) <= {0.0, 1.0}
 
 
+def test_patch_key_changes_draws_without_advancing_the_unkeyed_stream():
+    config = AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0)
+    augment, reference = [
+        AugmentationPipeline(config, patch_size=(8, 10), seed=12) for _ in range(2)
+    ]
+    shape = (*augment.initial_patch_size, 1)
+    image = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    label = (image % 3 == 0).astype(np.int32)
+
+    def draw(patch_key):
+        return tuple(map(ops.convert_to_numpy, augment(image, label, patch_key=patch_key)))
+
+    first = draw((12, 0, 0))
+    assert not np.array_equal(first[0], draw((12, 1, 0))[0])
+    assert not np.array_equal(first[0], draw((12, 0, 1))[0])
+    for actual, expected in zip(draw((12, 0, 0)), first, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    for actual, expected in zip(augment(image, label), reference(image, label), strict=True):
+        np.testing.assert_array_equal(ops.convert_to_numpy(actual), ops.convert_to_numpy(expected))
+
+
 def test_jax_augmentation_keeps_rng_on_the_patch_device():
     if keras.config.backend() != "jax":
         pytest.skip("Only JAX compiles nnU-Net augmentation by default.")

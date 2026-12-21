@@ -764,7 +764,7 @@ class nnUNetPipeline:
             ),
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
-            seed=seed if self._intensity_augmentation else None,
+            seed=seed,
             cascade=previous_stage is not None,
             normalization_mask_channels=mask_channels,
         )
@@ -880,7 +880,7 @@ class nnUNetPipeline:
                 configuration passed to :meth:`train` to inspect its fold.
             configuration: Planned configuration such as ``"3d_fullres"``.
             num_threads: PyGrain reader threads.
-            seed: Seed for patch selection and training shuffle order.
+            seed: Seed for patch selection, augmentation, and training shuffle order.
 
         Returns:
             PyGrain iterator yielding ``(image_batch, label_batch)`` pairs.
@@ -1099,6 +1099,7 @@ class nnUNetPipeline:
                     "fold_train_cases": fold_split["train"],
                     "fold_validation_cases": fold_split["val"],
                     "inference_mirror_axes": list(augmentor.mirror_axes),
+                    "augmentation_seed_strategy": "epoch_slot_v1",
                 }
             )
             if augmentor.intensity_recipe is not None:
