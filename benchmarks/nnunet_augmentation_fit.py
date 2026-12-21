@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from statistics import median
 from time import perf_counter
 from unittest.mock import patch
 
@@ -23,13 +24,25 @@ from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
 
+def _weight_digest(model: keras.Model) -> str:
+    digest = hashlib.sha256()
+    for weight in model.get_weights():
+        digest.update(weight.tobytes())
+    return digest.hexdigest()
+
+
 class _FitAudit(_FoldAudit):
     def on_train_begin(self, logs=None):
         super().on_train_begin(logs)
-        initial = hashlib.sha256()
-        for weight in self.model.get_weights():
-            initial.update(weight.tobytes())
-        self.metrics["initial_weights_sha256"] = initial.hexdigest()
+        self.metrics["initial_weights_sha256"] = _weight_digest(self.model)
+        self.metrics["train_batch_intervals_seconds"] = []
+        self._last_train_batch_end = perf_counter()
+
+    def on_train_batch_end(self, batch, logs=None):
+        super().on_train_batch_end(batch, logs)
+        finished = perf_counter()
+        self.metrics["train_batch_intervals_seconds"].append(finished - self._last_train_batch_end)
+        self._last_train_batch_end = finished
 
     def on_train_end(self, logs=None):
         self.metrics["optimizer_updates"] = int(
@@ -107,10 +120,13 @@ def _run(
     reopened.set_configuration(_CONFIGURATION)
     images, _ = next(iter(reopened.dataset(split="validation", cross_validation=cv, num_threads=1)))
     before = pipeline._compiled_trainer.model(images[:1], training=False)["final"]
-    restored = reopened.load_model(checkpoint="final")(images[:1], training=False)["final"]
+    restored_model = reopened.load_model(checkpoint="final")
+    restored = restored_model(images[:1], training=False)["final"]
     before, restored = (np.asarray(value) for value in (before, restored))
     np.testing.assert_allclose(restored, before, atol=1e-5, rtol=1e-5)
     reload_error = float(np.max(np.abs(before - restored)))
+    final_weights = _weight_digest(restored_model)
+    del restored_model
 
     holdout = next(
         case for case in manifest.cases if case.id == metadata["fold_validation_cases"][0]
@@ -124,6 +140,7 @@ def _run(
         probabilities_path=scores,
     )
     export = _verify_export(Path(holdout.image[0]), segmentation, scores)
+    warm_intervals = audit["train_batch_intervals_seconds"][1:]
     return {
         "recipe": "intensity" if enabled else "spatial",
         "device": device.device_kind,
@@ -138,8 +155,10 @@ def _run(
         "mask_modalities": fingerprint.use_mask_for_norm,
         "augmentation": recipe,
         "fit_seconds": fit_seconds,
+        "median_warm_train_batch_seconds": median(warm_intervals) if warm_intervals else None,
         "peak_gpu_allocator_bytes": (allocator or {}).get("peak_bytes_in_use"),
         "checkpoint_reload_max_abs_error": reload_error,
+        "final_weights_sha256": final_weights,
         "prediction_seconds": perf_counter() - start,
         "export": export,
         **losses,

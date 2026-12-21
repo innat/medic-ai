@@ -535,6 +535,12 @@ includes compilation. The roughly 5% increase in this short fit is not a
 steady-state throughput estimate, and the small loss differences are not
 evidence of segmentation quality. Intensity augmentation remains opt-in.
 
+For matched revisions of the same recipe, the fit report also gives the
+intervals between training-batch completion callbacks (including loader and
+training work), the warm median excluding the first interval, and a digest
+of the reloaded final weights. This keeps warm batch timing separate from
+fit time, which also includes compile, validation, and checkpoint work.
+
 ### BraTS Intensity Stage Profile
 
 With JAX and `medicai[nnunet]`, profile the seven intensity operations and the
