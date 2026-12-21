@@ -753,19 +753,14 @@ class nnUNetPipeline:
                 index for index, modality in enumerate(fingerprint.modalities)
                 if fingerprint.use_mask_for_norm.get(modality, False)
             )
-        label_ids = None
         if plan.task_type == "binary":
             label_ids = (0, 1, *plan.ignore_class_ids)
-        elif plan.task_type != "region_based":
+        else:
             label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 intensity_augmentation=self._intensity_augmentation,
-                label_fill_value=(
-                    min(plan.ignore_class_ids)
-                    if plan.ignore_class_ids and plan.task_type != "region_based"
-                    else 0
-                )
+                label_fill_value=min(plan.ignore_class_ids, default=0),
             ),
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
@@ -799,6 +794,7 @@ class nnUNetPipeline:
                 final_patch_size=patch_size,
                 ignore_class_ids=plan.ignore_class_ids,
                 previous_stage=previous_stage,
+                regions=manifest.regions,
             )
             return build_pygrain_dataset(
                 patch_dataset,

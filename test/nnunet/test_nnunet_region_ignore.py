@@ -4,6 +4,10 @@ import keras
 import numpy as np
 import pytest
 
+from medicai.trainers.nnunet.data.augmentation.transforms import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
 from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_case
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
@@ -37,6 +41,7 @@ def _dataset(case_file):
         task_type="region_based",
         augment=False,
         ignore_class_ids=[4, 9],
+        regions=((1, 4), (1,)),
     )
 
 
@@ -72,10 +77,7 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
 
     with np.load(cache) as archive:
         cached = archive["label"]
-    np.testing.assert_array_equal(cached[1, 1, 1], [1, 1, 1])
-    np.testing.assert_array_equal(cached[2, 2, 2], [0, 0, 0])
-    np.testing.assert_array_equal(cached[3, 3, 3], [0, 0, 0])
-    np.testing.assert_array_equal(cached[0, 0, 0], [0, 0, 1])
+    np.testing.assert_array_equal(cached, label)
     locations = json.loads(properties_path.read_text())["class_locations"]
     assert locations == {"1": [[1, 1, 1]], "2": [[1, 1, 1]]}
 
@@ -85,6 +87,8 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
     assert targets["aux_0"].shape == (1, 4, 4, 4, 3)
     assert int(final[..., -1].sum()) == image.size - 2
     assert (final[..., :-1][final[..., -1] == 0] == 0).all()
+    np.testing.assert_array_equal(final[0, 3, 3, 3], [1, 1, 1])
+    np.testing.assert_array_equal(final[0, 2, 2, 2], [0, 0, 1])
 
     config = _config()
     plan = nnUNetPlan(task_type="region_based", plan_3d_fullres=config, ignore_class_ids=[4, 9])
@@ -104,15 +108,73 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
     assert np.isfinite(validation["final_binary_dice_score"])
 
 
-def test_region_ignore_rejects_an_old_cache_without_valid_channel(tmp_path):
+@pytest.mark.parametrize("channels", [2, 3], ids=["regions", "regions-with-validity"])
+def test_region_sampler_rejects_a_pre_encoded_cache(tmp_path, channels):
     cache = tmp_path / "old_case.npz"
     np.savez(
         cache,
         image=np.zeros((4, 4, 4, 1), dtype=np.float32),
-        label=np.zeros((4, 4, 4, 2), dtype=np.int16),
+        label=np.zeros((4, 4, 4, channels), dtype=np.int16),
     )
-    with pytest.raises(ValueError, match="valid-voxel channel"):
+    with pytest.raises(ValueError, match=r"categorical region labels.*pipeline\.preprocess"):
         _dataset(cache)[0]
+
+
+@pytest.mark.parametrize("shape", [(5, 5), (5, 5, 5)], ids=["2d", "3d"])
+def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, shape):
+    rank = len(shape)
+    layout = "HW" if rank == 2 else "DHW"
+    image = np.ones(shape, dtype=np.float32)
+    label = np.ones(shape, dtype=np.int32)
+    boundary = (1,) * rank
+    center = (2,) * rank
+    label[boundary] = 4
+    label[center] = 9
+    image_path, label_path = tmp_path / "image.npy", tmp_path / "label.npy"
+    np.save(image_path, image)
+    np.save(label_path, label)
+    cache = tmp_path / "case.npz"
+    regions = ((1, 4), (4,))
+    preprocess_case(
+        image_paths=[image_path],
+        label_paths=label_path,
+        target_spacing=[1] * rank,
+        normalization_schemes=["z_score"],
+        intensity_stats={},
+        modalities=["T1"],
+        output_path=cache,
+        configuration="2d" if rank == 2 else "3d_fullres",
+        item_type="region_based",
+        label_output="regions",
+        regions=regions,
+        ignore_class_ids=[9],
+        original_spacing_override=[1] * rank,
+        image_layout=layout,
+        label_layout=layout,
+        do_crop=False,
+    )
+    augmentor = AugmentationPipeline(
+        AugmentationConfig(
+            p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6), label_fill_value=9
+        ),
+        patch_size=shape,
+        label_ids=(0, 1, 4, 9),
+    )
+    dataset = nnUNetDataset(
+        [cache],
+        1,
+        shape,
+        augmentor,
+        TrainingConfig(deep_supervision=False),
+        None,
+        task_type="region_based",
+        ignore_class_ids=[9],
+        regions=regions,
+    )
+    _, target = dataset[0]
+    # Label 4 is closest, but label 1 has the most interpolation support.
+    np.testing.assert_array_equal(target[(0, *boundary)], [1, 0, 1])
+    np.testing.assert_array_equal(target[(0, *center)], [0, 0, 0])
 
 
 def test_region_ignore_masks_default_loss_and_metric(tmp_path):

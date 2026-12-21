@@ -87,7 +87,7 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     cache = pipeline.preprocessed_dir / "2d"
     with np.load(cache / "case_0.npz") as archive:
         assert archive["image"].shape == (28, 18, channels)
-        assert archive["label"].shape == ((28, 18, 3) if packed else (28, 18))
+        assert archive["label"].shape == (28, 18)
     props = json.loads((cache / "properties" / "case_0.json").read_text())
     assert props["bbox"] == [[3, 17], [5, 23]]
     assert all(len(coord) == 2 for coords in props["class_locations"].values() for coord in coords)

@@ -10,6 +10,7 @@ import numpy as np
 from keras import ops
 from tqdm import tqdm
 
+from medicai.trainers.nnunet.data.metadata.labels import _encode_regions
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
@@ -429,7 +430,6 @@ def _load_labels(
     original_spacing_override=None,
     label_layout=None,
     label_output="auto",
-    regions=None,
     *,
     encode_targets: bool = True,
 ):
@@ -516,30 +516,10 @@ def _load_labels(
     label_data = label_data.astype(np.int64)
     if not encode_targets:
         return label_data
-    return _encode_label_targets(
-        label_data, task_type, ignore_class_ids, target_class_ids, label_output, regions
-    )
+    return _encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids)
 
 
-def _encode_label_targets(
-    label_data, task_type, ignore_class_ids, target_class_ids, label_output, regions
-):
-    if task_type == "region_based" or label_output == "regions":
-        region_definitions = (
-            list(regions.values()) if isinstance(regions, dict) else list(regions or [])
-        )
-        if not region_definitions:
-            raise ValueError("Region-based preprocessing requires at least one region definition.")
-        region_targets = np.stack(
-            [np.isin(label_data, region_ids) for region_ids in region_definitions],
-            axis=-1,
-        )
-        if ignore_class_ids:
-            valid = ~np.isin(label_data, ignore_class_ids)
-            region_targets &= valid[..., None]
-            region_targets = np.concatenate((region_targets, valid[..., None]), axis=-1)
-        return region_targets.astype(np.int64)
-
+def _encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids):
     if task_type == "binary":
         positive_ids = target_class_ids if target_class_ids else [1]
         binary_mask = np.zeros_like(label_data, dtype=np.int64)
@@ -606,6 +586,7 @@ def preprocess_case(
     )
 
     target_spacing = ensure_spacing(target_spacing, spatial_dims)
+    region_based = item_type == "region_based" or label_output == "regions"
     label = _load_labels(
         label_paths=label_paths,
         spatial_dims=spatial_dims,
@@ -615,8 +596,7 @@ def preprocess_case(
         original_spacing_override=original_spacing_override,
         label_layout=label_layout,
         label_output=label_output,
-        regions=regions,
-        encode_targets=label_class_ids is None,
+        encode_targets=label_class_ids is None and not region_based,
     )
     # Official nnU-Net order: crop → normalize → resample
     # "normalization MUST happen before resampling or we get huge problems
@@ -671,9 +651,10 @@ def preprocess_case(
                 separate_coarse_axis=separate_coarse_axis,
                 class_ids=label_class_ids,
             )
-            label = _encode_label_targets(
-                label, item_type, ignore_class_ids or [], target_class_ids, label_output, regions
-            )
+            if not region_based:
+                label = _encode_label_targets(
+                    label, item_type, ignore_class_ids or [], target_class_ids
+                )
         elif item_type in {"multi-label", "region_based"} and label.ndim > spatial_dims:
             n_channels = label.shape[-1]
             label_channels = []
@@ -696,6 +677,21 @@ def preprocess_case(
                 configuration,
                 separate_coarse_axis=separate_coarse_axis,
             )
+
+    location_labels = label
+    if region_based and label is not None:
+        region_definitions = list(regions.values()) if isinstance(regions, dict) else regions
+        if not region_definitions:
+            raise ValueError("Region-based preprocessing requires at least one region definition.")
+        # Cache categorical labels; region masks are only needed here for foreground sampling.
+        location_labels = _encode_regions(label, region_definitions, ignore_class_ids or ())
+    class_locations = _collect_class_locations(
+        location_labels,
+        task_type="region_based" if region_based else item_type,
+        target_class_ids=target_class_ids,
+        ignore_class_ids=ignore_class_ids,
+    )
+    del location_labels
 
     shape_after_resampling = get_spatial_shape(image_stack, spatial_dims)
     metadata_target_spacing = list(target_spacing)
@@ -743,12 +739,7 @@ def preprocess_case(
                 else str(label_paths)
             )
         ),
-        class_locations=_collect_class_locations(
-            label,
-            task_type="region_based" if label_output == "regions" else item_type,
-            target_class_ids=target_class_ids,
-            ignore_class_ids=ignore_class_ids,
-        ),
+        class_locations=class_locations,
         item_type=item_type,
         spatial_dims=spatial_dims,
         source_affine=source_affine.tolist() if source_affine is not None else None,
@@ -804,7 +795,7 @@ def _process_item_helper(
     source_paths = [*item.images, *(path for path in label_paths if path is not None)]
     source_hashes = {str(path): _hash_source_file(path) for path in source_paths}
     signature_data = {
-        "cache_version": 2 if label_output == "regions" and manifest.ignore_class_ids else 1,
+        "cache_version": 3 if label_output == "regions" else 1,
         "source_hashes": source_hashes,
         "configuration": configuration,
         "target_spacing": list(target_spacing),

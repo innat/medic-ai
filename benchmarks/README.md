@@ -779,8 +779,7 @@ nnU-Net's training affine now votes over interpolated memberships for
 binary/multiclass labels and categorical cascade priors. Coordinate fixtures
 cover a closest voxel that loses the weighted vote, constant ignore padding,
 and a nearest-neighbor tie in both 2D and 3D. These compare label values, not
-segmentation quality. Pre-encoded region targets and normalization masks
-still use nearest-neighbor warping.
+segmentation quality. Normalization masks still use nearest-neighbor warping.
 
 [Kaggle v52](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/52)
 verified categorical warping at `742cc28`. All 18 affine, label-warp, and
@@ -789,3 +788,11 @@ tumor masks, the JAX CPU probe found zero mismatches in all four crop-only
 and all four augmented batches after two extra reads or a switch from one
 reader thread to three. This verifies the binary loader path; it does not
 measure training throughput or establish overlapping-region parity.
+
+#### Overlapping Region Targets
+
+Region-based patches now use the same categorical warp before expanding
+memberships. The grouped smoke run covers 2D and 3D boundary fixtures, ignore
+IDs, padding, cache reuse, and cascade alignment. It also reuses one
+three-case BraTS cache for the CPU sampling replay probe and the T4 fit,
+checkpoint reload, and source-grid export checks.

@@ -124,7 +124,7 @@ def test_label_resampling_gpu_preserves_categorical_planes(jit_compile):
 
 
 @pytest.mark.integration
-def test_new_label_policy_resamples_before_regions_and_rebuilds_old_cache(tmp_path):
+def test_new_label_policy_resamples_region_ids_and_rebuilds_old_cache(tmp_path):
     image_path, label_path = tmp_path / "image.npy", tmp_path / "label.npy"
     np.save(image_path, np.ones((2, 2), dtype=np.float32))
     np.save(label_path, np.array([[1, 2], [4, 9]], dtype=np.int32))
@@ -160,9 +160,10 @@ def test_new_label_policy_resamples_before_regions_and_rebuilds_old_cache(tmp_pa
     assert properties.label_aware_resampling
     with np.load(directory / "case.npz", allow_pickle=False) as archive:
         target = archive["label"]
-    np.testing.assert_array_equal(target[0, 1], [1, 0, 1])  # Class 2 wins the tie with class 1.
-    np.testing.assert_array_equal(target[1, 1], [0, 0, 1])  # No individual class reaches 0.5.
-    np.testing.assert_array_equal(target[2, 1], [0, 0, 0])  # Ignore ID 9 wins the tie with class 4.
+    assert target.shape == (3, 3)
+    assert target[0, 1] == 2  # Class 2 wins the tie with class 1.
+    assert target[1, 1] == 0  # No individual class reaches 0.5.
+    assert target[2, 1] == 9  # Ignore ID 9 wins the tie with class 4.
     assert "2" in properties.class_locations
     report = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]["2d"]
     assert report["skipped_cases"] == ["case"]

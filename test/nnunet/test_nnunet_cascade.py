@@ -253,7 +253,7 @@ def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp
     mask = np.zeros(prior.shape, dtype=bool)
     mask[..., 0] = True
     payload = {"normalization_mask": mask} if masked else {}
-    np.savez(path, image=image, label=target, **payload)
+    np.savez(path, image=image, label=prior, **payload)
     np.savez(prior_path, segmentation=prior)
     config = AugmentationConfig(
         p_rotation=0,
@@ -278,11 +278,14 @@ def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp
             patch_size=(4, 4, 4),
             cascade=True,
             normalization_mask_channels=(0,) if masked else (),
+            label_ids=(0, 1, 4),
+            previous_stage_ids=(0, 1, 4),
         ),
         TrainingConfig(deep_supervision=False),
         NetworkConfig(cascade_labels=[1, 4]),
         task_type="region_based",
         previous_stage={"case": prior_path},
+        regions=((1, 4),),
     )
     x, y = dataset[0]
     expected_image = np.where(mask[..., None], image, 0.0) if masked else image

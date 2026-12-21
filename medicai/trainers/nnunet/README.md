@@ -335,8 +335,9 @@ higher; higher IDs win ties, and locations with no qualifying class become
 background. The threshold uses integer half-pixel weights so floating-point
 rounding cannot change a tie between CPU and GPU. Slice-based 2D never blends
 between slices, and anisotropic 3D uses nearest-neighbor along the coarse
-axis. Binary targets, overlapping regions, and ignore masks are encoded
-after resampling the categorical map.
+axis. Region-based caches retain the resampled categorical map, including
+ignore IDs. The patch loader builds overlapping regions and their optional
+validity channel after spatial augmentation (or after cropping for validation).
 
 Keep the original plan to reopen existing caches or checkpoints. To adopt
 the new label policy, create a new plan, regenerate the cache, and train new
@@ -344,7 +345,11 @@ folds. Image and probability interpolation are unchanged by the label policy.
 It only affects the full-case preprocessing cache, not augmentation or
 deep-supervision target resizing.
 If you already have a label-aware cache from before the tie fix, rerun
-`preprocess()` to rebuild it with the corrected weights.
+`preprocess()` to rebuild it with the corrected weights. Also rerun
+`preprocess()` before training from an older cache with pre-encoded region
+channels. Existing plans and checkpoints can still be used for inference.
+For cascade training, rerun `prepare_cascade()` after refreshing the cache
+so its saved dependencies match the new cache signatures.
 
 ## Workflow Choices
 
@@ -621,7 +626,7 @@ cache_file = (
 )
 with np.load(cache_file, allow_pickle=False) as case:
     image = case["image"]      # DHWC
-    label = case["label"]      # categorical or region target, when present
+    label = case["label"]      # categorical IDs, when present
     spacing = case["spacing"]
 ```
 
@@ -975,13 +980,13 @@ The spatial-only recipe remains the default.
   [default spatial recipe](https://github.com/MIC-DKFZ/nnUNet/blob/master/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py)
   uses one output-to-input scale across the transformed axes. In dummy-2D
   mode the coarse axis is neither rotated nor scaled.
-- Binary and multiclass targets and categorical cascade priors use
+- Binary, multiclass, and region-based tasks and categorical cascade priors use
   [label membership voting](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/spatial.py#L319-L346)
   when warped: interpolate label indicators and select the highest-scoring ID.
   A tied nearest label wins, and the configured padding ID participates in the
-  vote. Pre-encoded overlapping regions and validity/normalization masks still
-  use nearest-neighbor interpolation. Cascade-specific label perturbations
-  remain open.
+  vote. Region memberships and validity are derived from the winning ID;
+  normalization masks still use nearest-neighbor interpolation. Cascade-specific
+  label perturbations remain open.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in

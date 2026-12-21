@@ -12,6 +12,7 @@ from scipy.ndimage import zoom as ndimage_zoom
 
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
+from medicai.trainers.nnunet.data.metadata.labels import _encode_regions
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
 
@@ -27,9 +28,8 @@ class nnUNetDataset:
     Args:
         case_files: Paths to preprocessed ``.npz`` cases containing ``image`` and
             ``label`` arrays. Images use ``HWC`` or ``DHWC`` layout; labels
-            have matching spatial axes plus a channel axis for regions. Region
-            targets with ignore IDs append one valid-voxel channel. Intensity
-            augmentation may also read a spatial ``normalization_mask``.
+            contain categorical IDs on matching spatial axes. Intensity augmentation
+            may also read a spatial ``normalization_mask``.
         batch_size: Planned number of patches per batch.
         patch_size: Initial spatial size sampled before augmentation. Two-dimensional
             patches are sampled from 3D cases one depth slice at a time.
@@ -49,6 +49,9 @@ class nnUNetDataset:
         previous_stage: Optional mapping from cascade case ID to a hard label
             map on the full-resolution grid. Foreground channels are appended
             after categorical spatial augmentation, not used as targets.
+        regions: For region-based tasks, ordered groups of source IDs. Region
+            channels are generated after the spatial warp, with a trailing
+            valid-voxel channel if ignore IDs are configured.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
@@ -71,6 +74,7 @@ class nnUNetDataset:
         ignore_class_ids: Sequence[int] | None = None,
         case_cache_size: int = 2,
         previous_stage: Mapping[str, Path] | None = None,
+        regions: Sequence[Sequence[int]] = (),
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -86,6 +90,7 @@ class nnUNetDataset:
         self.ignore_class_ids = {int(value) for value in (ignore_class_ids or [])}
         self.case_cache_size = int(case_cache_size)
         self.previous_stage = previous_stage
+        self.regions = tuple(tuple(region) for region in regions)
         self.cascade_labels = getattr(net_cfg, "cascade_labels", ())
         self._read_normalization_mask = augment and bool(
             getattr(augmentor, "normalization_mask_channels", ())
@@ -109,6 +114,8 @@ class nnUNetDataset:
             raise ValueError("case_cache_size cannot be negative.")
         if previous_stage is not None and (len(self.patch_size) != 3 or not self.cascade_labels):
             raise ValueError("Previous-stage masks require a 3D cascade network configuration.")
+        if self.task_type == "region_based" and not self.regions:
+            raise ValueError("Region-based patch sampling requires ordered region definitions.")
 
         self.properties_map = {}
         for case_file in self.case_files:
@@ -148,14 +155,11 @@ class nnUNetDataset:
                 if mask.dtype != np.bool_ or mask.shape != image.shape[:-1]:
                     raise ValueError(f"Case {case_file} has an invalid normalization mask.")
 
-        if self.task_type == "region_based" and self.ignore_class_ids and self.net_cfg is not None:
-            expected_channels = self.net_cfg.n_classes + 1
-            if label.ndim != image.ndim or label.shape[-1] != expected_channels:
-                raise ValueError(
-                    f"Preprocessed case {case_file} must have {expected_channels} label "
-                    "channels, including the trailing valid-voxel channel. "
-                    "Run pipeline.preprocess() to refresh the region targets."
-                )
+        if self.task_type == "region_based" and label.ndim != image.ndim - 1:
+            raise ValueError(
+                f"Preprocessed case {case_file} must contain categorical region labels, "
+                "not pre-encoded region channels. Run pipeline.preprocess() to refresh the cache."
+            )
 
         if self.previous_stage is not None:
             prior = _load_previous_stage(self.previous_stage[case_file.stem], image.shape[:-1])
@@ -304,37 +308,32 @@ class nnUNetDataset:
             augmentation_kwargs["normalization_mask"] = self._crop_and_pad(
                 mask, lower, patch_size, value=0
             )
-        label_pad_value = (
-            min(self.ignore_class_ids)
-            if self.ignore_class_ids and self.task_type != "region_based"
-            else 0
-        )
+        label_pad_value = min(self.ignore_class_ids, default=0)
+        prior_patch = None
         if self.previous_stage is not None:
             prior_patch = self._crop_and_pad(label[..., -1], lower, patch_size, value=0)
-            label_patch = self._crop_and_pad(label[..., :-1], lower, patch_size, value=label_pad_value)
-            if self.task_type != "region_based":
-                label_patch = label_patch[..., 0]
-            if self.augment and self.augmentor is not None:
-                image_patch, label_patch, prior_patch = self.augmentor(
-                    image_patch, label_patch, patch_size=self.final_patch_size,
-                    label_is_regions=self.task_type == "region_based", previous_stage=prior_patch,
-                    **augmentation_kwargs,
-                )
-            return (
-                _append_previous_stage(np.asarray(image_patch), np.asarray(prior_patch), self.cascade_labels),
-                np.asarray(label_patch),
-            )
+            label = label[..., 0]
+            augmentation_kwargs["previous_stage"] = prior_patch
         label_patch = self._crop_and_pad(label, lower, patch_size, value=label_pad_value)
         if self.augment and self.augmentor is not None:
-            image_patch, label_patch = self.augmentor(
+            image_patch, label_patch, *prior = self.augmentor(
                 image_patch,
                 label_patch,
                 patch_size=self.final_patch_size,
-                label_is_regions=self.task_type == "region_based",
+                label_is_regions=False,
                 **augmentation_kwargs,
             )
             image_patch = np.asarray(image_patch, dtype=np.float32)
             label_patch = np.asarray(label_patch)
+            if prior:
+                prior_patch = prior[0]
+
+        if prior_patch is not None:
+            image_patch = _append_previous_stage(
+                image_patch, np.asarray(prior_patch), self.cascade_labels
+            )
+        if self.task_type == "region_based":
+            label_patch = _encode_regions(label_patch, self.regions, self.ignore_class_ids)
 
         return image_patch, label_patch
 
