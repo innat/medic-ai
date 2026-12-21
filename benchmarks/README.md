@@ -426,5 +426,15 @@ GPU timings use the same interpolation kernels without the pipeline's CPU
 placement. Both include input transfer and readback when applicable. The
 profile reports first-call time and warm median separately, samples process RSS
 every 5 ms, and reports the JAX allocator high-water mark on GPU. RSS includes
-runtime and loaded input; allocator peak is not whole-device GPU usage. Neither
-path measures normalization, label resampling, disk writes, or training.
+runtime, loaded input, and output validation; allocator peak is not whole-device
+GPU usage. Neither path measures normalization, label resampling, disk writes,
+or training.
+
+On Windows with JAX CPU, two-modality `prostate_00` (`15 x 320 x 320 x 2`)
+had the following five-call warm medians and sampled peak RSS. These are
+single-case measurements, not end-to-end pipeline or GPU results.
+
+| Output grid (D x H x W) | Linear | Cubic spline | Peak RSS, linear / spline |
+| --- | ---: | ---: | ---: |
+| `10 x 192 x 256` (volume) | 39 ms | 121 ms | 352 / 425 MiB |
+| `15 x 192 x 256` (slices) | 43 ms | 81 ms | 358 / 390 MiB |
