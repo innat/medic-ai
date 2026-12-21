@@ -7,11 +7,11 @@ from medicai.transforms.base import (
     RandomTransform,
     Transform,
 )
+from medicai.transforms.intensity.gaussian_noise import GaussianNoise
 from medicai.transforms.intensity.normalize_intensity import NormalizeIntensity
 from medicai.transforms.intensity.scaling import ScaleIntensityRange
 from medicai.transforms.intensity.shift_intensity import ShiftIntensity
 from medicai.transforms.intensity.signal_fill_empty import SignalFillEmpty
-from medicai.transforms.random.gaussian_noise import GaussianNoise
 from medicai.transforms.random.random_crop_pos_neg import RandomCropByPosNegLabel
 from medicai.transforms.random.random_affine import RandomAffine
 from medicai.transforms.random.random_cutout import RandomCutOut

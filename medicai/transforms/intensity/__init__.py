@@ -1,3 +1,4 @@
+from medicai.transforms.intensity.gaussian_noise import GaussianNoise
 from medicai.transforms.intensity.normalize_intensity import NormalizeIntensity
 from medicai.transforms.intensity.scaling import ScaleIntensityRange
 from medicai.transforms.intensity.shift_intensity import ShiftIntensity

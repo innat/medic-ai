@@ -4,10 +4,19 @@ from typing import Any, Sequence
 import keras
 from keras import ops
 
-from ._image_augmentation import _RandomImageAugmentation, _validate_range
+from ..base import RandomTransform, _normalize_keys
+from ..tensor_bundle import TensorBundle
+from ..utils import (
+    _reshape_batch_channel_values,
+    _validate_nonnegative_range,
+    ensure_batch_axis_for_layout,
+    get_input_layout_info,
+    resolve_input_layout,
+    restore_from_batch_axis,
+)
 
 
-class RandomGaussianBlur(_RandomImageAugmentation):
+class RandomGaussianBlur(RandomTransform):
     """Randomly smooth floating-point images with a separable Gaussian filter.
 
     The filter works across spatial axes, never mixing channels or batch items.
@@ -58,40 +67,80 @@ class RandomGaussianBlur(_RandomImageAugmentation):
         seed: int | keras.random.SeedGenerator | None = None,
         allow_missing_keys: bool = False,
     ) -> None:
-        super().__init__(
-            keys,
-            prob=prob,
-            channel_wise=channel_wise,
-            channel_prob=channel_prob,
-            input_layout=input_layout,
-            seed=seed,
-            allow_missing_keys=allow_missing_keys,
+        super().__init__(prob=prob, seed=seed)
+        self.keys = _normalize_keys(keys)
+        self.allow_missing_keys = allow_missing_keys
+        self.input_layout = resolve_input_layout(
+            input_layout=input_layout, transform_name=type(self).__name__
         )
-        self.sigma_range = _validate_range(sigma_range, "sigma_range")
+        self.layout_info = get_input_layout_info(self.input_layout)
+        if not 0 <= channel_prob <= 1:
+            raise ValueError("`channel_prob` must be in the range [0, 1].")
+        self.channel_prob = channel_prob
+        self.channel_wise = channel_wise
+        self.sigma_range = _validate_nonnegative_range(sigma_range, "sigma_range")
         self.axis_wise = axis_wise
         self._radius = floor(4 * self.sigma_range[1] + 0.5)
 
-    def _augment(self, image: Any, active: Any) -> Any:
-        if self._radius == 0:
-            return image
-        spatial_rank = len(image.shape) - 2
-        sigma = self._sample_range(
-            self.sigma_range,
-            (*self._strength_shape(image), spatial_rank if self.axis_wise else 1),
-            ops.dtype(image),
+    def apply(self, bundle: TensorBundle) -> TensorBundle:
+        """Apply independently sampled Gaussian blurs to selected images."""
+        present = [key for key in self.keys if key in bundle.data]
+        if not self.allow_missing_keys and len(present) != len(self.keys):
+            missing = next(key for key in self.keys if key not in bundle.data)
+            raise KeyError(f"Key {missing!r} not found in input data.")
+        applied = False
+        if present and self.prob > 0 and self.channel_prob > 0 and self._radius:
+            reference = bundle[present[0]]
+            batch_size = ops.shape(reference)[0] if self.layout_info.batched else 1
+            shape = (batch_size, 1)
+            apply_mask = (
+                ops.ones(shape, dtype="bool")
+                if self.prob == 1
+                else self.random_uniform(shape=shape) < self.prob
+            )
+            for key in present:
+                bundle[key], active = self._transform_tensor(bundle[key], apply_mask)
+                applied = ops.logical_or(applied, ops.any(active))
+        return self.record_random_transform(
+            bundle, params={"keys": present, "input_layout": self.input_layout}, applied=applied
         )
 
+    def _transform_tensor(self, tensor: Any, apply_mask: Any) -> tuple[Any, Any]:
+        image, added_batch = ensure_batch_axis_for_layout(tensor, input_layout=self.input_layout)
+        dtype = ops.dtype(image)
+        if dtype not in {"float16", "bfloat16", "float32", "float64"}:
+            raise TypeError(f"RandomGaussianBlur requires floating-point images; got {dtype}.")
+        batch, channels = ops.shape(image)[0], ops.shape(image)[-1]
+        if self.channel_prob != 1:
+            apply_mask = apply_mask & (
+                self.random_uniform(shape=(batch, channels)) < self.channel_prob
+            )
+        work = ops.cast(image, "float32") if dtype in {"float16", "bfloat16"} else image
+        spatial_rank = self.layout_info.spatial_rank
+        shape = (batch, channels if self.channel_wise else 1, spatial_rank if self.axis_wise else 1)
+        low, high = self.sigma_range
+        if low == high:
+            sigmas = ops.full(shape, low, dtype=ops.dtype(work))
+        else:
+            sigmas = self.random_uniform(
+                shape=shape, minval=low, maxval=high, dtype=ops.dtype(work)
+            )
+
         def blur() -> Any:
-            result = image
+            result = work
             for axis in range(1, spatial_rank + 1):
                 result = _blur_axis(
-                    result, sigma[..., axis - 1 if self.axis_wise else 0], axis, self._radius
+                    result, sigmas[..., axis - 1 if self.axis_wise else 0], axis, self._radius
                 )
             return result
 
         if self.prob == 1 and self.channel_prob == 1:
-            return blur()
-        return ops.cond(ops.any(active), blur, lambda: image)
+            output = ops.cast(blur(), dtype)
+        else:
+            changed = ops.cond(ops.any(apply_mask), blur, lambda: work)
+            mask = _reshape_batch_channel_values(apply_mask, len(image.shape))
+            output = ops.where(mask, ops.cast(changed, dtype), image)
+        return restore_from_batch_axis(output, added_batch), apply_mask
 
 
 def _blur_axis(image: Any, sigma: Any, axis: int, radius: int) -> Any:
@@ -112,8 +161,8 @@ def _blur_axis(image: Any, sigma: Any, axis: int, radius: int) -> Any:
         reflected = (grid + index - radius) % period
         coords = ops.minimum(reflected, period - reflected)
         weight = ops.take(weights, index, axis=-1)
-        return output + ops.take(image, coords, axis=axis) * (
-            _RandomImageAugmentation._broadcast_channels(weight, image)
+        return output + ops.take(image, coords, axis=axis) * _reshape_batch_channel_values(
+            weight, len(image.shape)
         )
 
     return ops.fori_loop(0, 2 * radius + 1, add_tap, ops.zeros_like(image))

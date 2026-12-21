@@ -4,11 +4,20 @@ import pytest
 from keras import ops
 from scipy.ndimage import gaussian_filter
 
-from medicai.transforms import Compose, GaussianNoise, RandomGamma, RandomGaussianBlur, TensorBundle
+from medicai.transforms import (
+    Compose,
+    KeyedTransform,
+    RandomGamma,
+    RandomGaussianBlur,
+    RandomTransform,
+    TensorBundle,
+)
+from medicai.transforms.intensity import GaussianNoise
 
 pytestmark = pytest.mark.unit
 
 _TRANSFORMS = [(GaussianNoise, 0.25), (RandomGamma, 2.0), (RandomGaussianBlur, 0.8)]
+_RANDOM_TRANSFORMS = _TRANSFORMS[1:]
 
 
 @pytest.mark.parametrize("transform, strength", _TRANSFORMS, ids=["noise", "gamma", "blur"])
@@ -24,7 +33,8 @@ _TRANSFORMS = [(GaussianNoise, 0.25), (RandomGamma, 2.0), (RandomGaussianBlur, 0
 def test_image_only_layout_and_dtype(transform, strength, layout, shape):
     image = np.random.default_rng(0).normal(size=shape).astype("float16")
     label = np.ones((*shape[:-1], 1), dtype="int32")
-    aug = transform(["image"], strength, prob=1, input_layout=layout, seed=5)
+    options = {} if transform is GaussianNoise else {"prob": 1}
+    aug = transform(["image"], strength, input_layout=layout, seed=5, **options)
     result = aug(TensorBundle({"image": image, "label": label}, meta={"case": "example"}))
     assert ops.dtype(result["image"]) == "float16"
     actual = ops.convert_to_numpy(result["image"])
@@ -34,7 +44,7 @@ def test_image_only_layout_and_dtype(transform, strength, layout, shape):
     assert result.meta["case"] == "example"
 
 
-@pytest.mark.parametrize("transform, strength", _TRANSFORMS, ids=["noise", "gamma", "blur"])
+@pytest.mark.parametrize("transform, strength", _RANDOM_TRANSFORMS, ids=["gamma", "blur"])
 @pytest.mark.parametrize("gates", [{"prob": 0}, {"prob": 1, "channel_prob": 0}])
 def test_probability_endpoints(transform, strength, gates):
     image = np.arange(24, dtype="float32").reshape(3, 4, 2)
@@ -48,8 +58,9 @@ def test_probability_endpoints(transform, strength, gates):
 def test_invalid_ranges_and_missing_keys(transform, strength):
     with pytest.raises(ValueError):
         transform(["image"], (-0.2, 0.5), input_layout="HWC")
-    with pytest.raises(ValueError, match="channel_prob"):
-        transform(["image"], strength, input_layout="HWC", channel_prob=1.2)
+    if transform is not GaussianNoise:
+        with pytest.raises(ValueError, match="channel_prob"):
+            transform(["image"], strength, input_layout="HWC", channel_prob=1.2)
     aug = transform(["image"], strength, input_layout="HWC")
     with pytest.raises(KeyError, match="image"):
         aug({"label": np.zeros((2, 2, 1))})
@@ -69,12 +80,22 @@ def test_blur_matches_scipy_mirror_filter(shape):
 
 def test_noise_strength_is_not_variance_or_shared_voxel_noise():
     image = np.zeros((2, 80, 80, 2), dtype="float32")
-    aug = GaussianNoise(["image"], 0.2, prob=1, input_layout="BHWC", seed=17)
+    aug = GaussianNoise(["image"], stddev=0.2, input_layout="BHWC", seed=17)
     actual = ops.convert_to_numpy(aug({"image": image})["image"])
     np.testing.assert_allclose(actual.std(axis=(1, 2)), 0.2, atol=0.008)
     np.testing.assert_allclose(actual.mean(axis=(1, 2)), 0, atol=0.009)
     assert not np.array_equal(actual[..., 0], actual[..., 1])
     assert not np.array_equal(actual[0], actual[1])
+
+
+def test_transform_class_conventions_and_fixed_zero_noise():
+    assert RandomGamma.__bases__ == (RandomTransform,)
+    assert RandomGaussianBlur.__bases__ == (RandomTransform,)
+    assert GaussianNoise.__bases__ == (KeyedTransform,)
+    image = np.ones((3, 4, 1), dtype="float32")
+    result = GaussianNoise("image", stddev=0, input_layout="HWC")({"image": image})
+    np.testing.assert_array_equal(ops.convert_to_numpy(result["image"]), image)
+    assert result.get_applied_transforms()[-1]["applied"] is False
 
 
 def test_sample_gate_is_shared_across_keys_but_independent_across_batch():
@@ -125,7 +146,7 @@ def test_seeded_compose_replays_and_advances(jit):
         options = {"input_layout": "BDHWC", "prob": 1, "channel_wise": True, "channel_prob": 0.75}
         return Compose(
             [
-                GaussianNoise(["image"], (0.1, 0.2), seed=17, **options),
+                GaussianNoise(["image"], stddev=0.1, input_layout="BDHWC", seed=17),
                 RandomGaussianBlur(["image"], (0.5, 0.9), axis_wise=True, seed=19, **options),
                 RandomGamma(["image"], (0.7, 1.5), sampling="balanced", seed=21, **options),
             ],

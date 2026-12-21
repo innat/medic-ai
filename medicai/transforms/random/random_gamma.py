@@ -3,10 +3,19 @@ from typing import Any, Sequence
 import keras
 from keras import ops
 
-from ._image_augmentation import _RandomImageAugmentation, _validate_range
+from ..base import RandomTransform, _normalize_keys
+from ..tensor_bundle import TensorBundle
+from ..utils import (
+    _reshape_batch_channel_values,
+    _validate_nonnegative_range,
+    ensure_batch_axis_for_layout,
+    get_input_layout_info,
+    resolve_input_layout,
+    restore_from_batch_axis,
+)
 
 
-class RandomGamma(_RandomImageAugmentation):
+class RandomGamma(RandomTransform):
     """Randomly adjust image contrast with a power-law gamma curve.
 
     Each channel is mapped to its own observed intensity range, so negative
@@ -63,32 +72,78 @@ class RandomGamma(_RandomImageAugmentation):
         seed: int | keras.random.SeedGenerator | None = None,
         allow_missing_keys: bool = False,
     ) -> None:
-        super().__init__(
-            keys,
-            prob=prob,
-            channel_wise=channel_wise,
-            channel_prob=channel_prob,
-            input_layout=input_layout,
-            seed=seed,
-            allow_missing_keys=allow_missing_keys,
+        super().__init__(prob=prob, seed=seed)
+        self.keys = _normalize_keys(keys)
+        self.allow_missing_keys = allow_missing_keys
+        self.input_layout = resolve_input_layout(
+            input_layout=input_layout, transform_name=type(self).__name__
         )
-        self.gamma_range = _validate_range(gamma_range, "gamma_range", positive=True)
+        self.layout_info = get_input_layout_info(self.input_layout)
+        if not 0 <= channel_prob <= 1:
+            raise ValueError("`channel_prob` must be in the range [0, 1].")
+        self.channel_prob = channel_prob
+        self.channel_wise = channel_wise
+        self.gamma_range = _validate_nonnegative_range(gamma_range, "gamma_range", positive=True)
         if sampling not in ("uniform", "balanced"):
             raise ValueError("`sampling` must be 'uniform' or 'balanced'.")
         self.invert_image = invert_image
         self.retain_stats = retain_stats
         self.sampling = sampling
 
-    def _augment(self, image: Any, active: Any) -> Any:
-        if self.gamma_range == (1.0, 1.0):
-            return image
-        exponent = self._sample_range(
-            self.gamma_range,
-            self._strength_shape(image),
-            ops.dtype(image),
-            balanced=self.sampling == "balanced",
+    def apply(self, bundle: TensorBundle) -> TensorBundle:
+        """Apply independently sampled gamma corrections to selected images."""
+        present = [key for key in self.keys if key in bundle.data]
+        if not self.allow_missing_keys and len(present) != len(self.keys):
+            missing = next(key for key in self.keys if key not in bundle.data)
+            raise KeyError(f"Key {missing!r} not found in input data.")
+        applied = False
+        if present and self.prob > 0 and self.channel_prob > 0 and self.gamma_range != (1.0, 1.0):
+            reference = bundle[present[0]]
+            batch_size = ops.shape(reference)[0] if self.layout_info.batched else 1
+            shape = (batch_size, 1)
+            apply_mask = (
+                ops.ones(shape, dtype="bool")
+                if self.prob == 1
+                else self.random_uniform(shape=shape) < self.prob
+            )
+            for key in present:
+                bundle[key], active = self._transform_tensor(bundle[key], apply_mask)
+                applied = ops.logical_or(applied, ops.any(active))
+        return self.record_random_transform(
+            bundle, params={"keys": present, "input_layout": self.input_layout}, applied=applied
         )
-        exponent = self._broadcast_channels(exponent, image)
+
+    def _sample_exponents(self, shape: tuple, dtype: str) -> Any:
+        low, high = self.gamma_range
+        if low == high:
+            return ops.full(shape, low, dtype=dtype)
+        draws = self.random_uniform(shape=shape, dtype=dtype)
+        if self.sampling == "balanced" and low < 1 < high:
+            return ops.where(
+                draws < 0.5, low + 2 * draws * (1 - low), 1 + (2 * draws - 1) * (high - 1)
+            )
+        return low + draws * (high - low)
+
+    def _transform_tensor(self, tensor: Any, apply_mask: Any) -> tuple[Any, Any]:
+        image, added_batch = ensure_batch_axis_for_layout(tensor, input_layout=self.input_layout)
+        dtype = ops.dtype(image)
+        if dtype not in {"float16", "bfloat16", "float32", "float64"}:
+            raise TypeError(f"RandomGamma requires floating-point images; got {dtype}.")
+        batch, channels = ops.shape(image)[0], ops.shape(image)[-1]
+        if self.channel_prob != 1:
+            apply_mask = apply_mask & (
+                self.random_uniform(shape=(batch, channels)) < self.channel_prob
+            )
+        work = ops.cast(image, "float32") if dtype in {"float16", "bfloat16"} else image
+        exponents = self._sample_exponents(
+            (batch, channels if self.channel_wise else 1), ops.dtype(work)
+        )
+        exponents = _reshape_batch_channel_values(exponents, len(image.shape))
+        mask = _reshape_batch_channel_values(apply_mask, len(image.shape))
+        output = ops.where(mask, ops.cast(self._adjust_gamma(work, exponents), dtype), image)
+        return restore_from_batch_axis(output, added_batch), apply_mask
+
+    def _adjust_gamma(self, image: Any, exponent: Any) -> Any:
         spatial = tuple(range(1, len(image.shape) - 1))
         low = ops.min(image, axis=spatial, keepdims=True)
         span = ops.max(image, axis=spatial, keepdims=True) - low
