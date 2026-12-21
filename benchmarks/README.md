@@ -534,3 +534,22 @@ held-out case on its original `240 x 240 x 155` NIfTI grid and affine. Fit time
 includes compilation. The roughly 5% increase in this short fit is not a
 steady-state throughput estimate, and the small loss differences are not
 evidence of segmentation quality. Intensity augmentation remains opt-in.
+
+### BraTS Intensity Stage Profile
+
+With JAX and `medicai[nnunet]`, profile the seven intensity operations and the
+composed image-only recipe on one centered four-modality BraTS patch:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_augmentation_stages \
+  --dataset-root /data/brats2020 --output intensity_stages.json
+```
+
+The profiler synchronizes JAX execution and reports the first call separately.
+For each stage, it measures normal recipe gates and a forced-active diagnostic
+that enables every channel. An unchanged output can indicate a skipped gate
+or a sampled identity. Output comparisons happen outside the timing window.
+The composed timing excludes spatial transforms, masking, patch sampling,
+prefetching, and disk reads; isolated medians are not a loader breakdown and
+should not be added together. `--synthetic --patch-size 12 16 16` is available
+for a small profiler smoke check.
