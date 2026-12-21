@@ -438,3 +438,20 @@ single-case measurements, not end-to-end pipeline or GPU results.
 | --- | ---: | ---: | ---: |
 | `10 x 192 x 256` (volume) | 39 ms | 121 ms | 352 / 425 MiB |
 | `15 x 192 x 256` (slices) | 43 ms | 81 ms | 358 / 390 MiB |
+
+[Kaggle v40](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/40)
+ran the matched profile at `f07150c` on JAX 0.12.1 and Keras 3.16.0. Each
+recipe ran in a fresh process on the same `155 x 240 x 240 x 1` BraTS case 001
+T1 volume. All four reference tests passed. Each table entry lists linear
+first, then spline; warm times are medians of five calls.
+
+| Path | Grid (D x H x W) | Cold time | Warm time | Peak memory |
+| --- | --- | ---: | ---: | ---: |
+| CPU pipeline volume | `128 x 192 x 256` | 1.32 / 2.92 s | 242 / 792 ms | 1695 / 1882 MiB RSS |
+| CPU pipeline slices | `155 x 192 x 256` | 1.44 / 2.00 s | 333 / 634 ms | 1745 / 1923 MiB RSS |
+| T4 volume kernels | `128 x 192 x 256` | 1.68 / 4.84 s | 51 / 76 ms | 332 / 589 MiB allocator |
+| T4 slice kernels | `155 x 192 x 256` | 1.61 / 3.15 s | 57 / 66 ms | 382 / 540 MiB allocator |
+
+Keep linear as the default and cubic spline as an opt-in for closer upstream
+interpolation. This benchmark measures only the image-resampling cost on one
+case; it does not establish whether either recipe improves segmentation quality.
