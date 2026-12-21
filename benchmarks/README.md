@@ -387,3 +387,11 @@ scikit-image within `1.91e-6` in-plane and `1.67e-6` over the full volume.
 The two-modal input was resized to `15 x 256 x 288` and `21 x 256 x 288`,
 respectively. These comparisons apply upstream-style clipping after the
 prototype's unclipped interpolation.
+
+[Kaggle v39](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/39)
+passed all 22 CUDA-session tests at revision `f2a681d`, including spline
+device placement and JAX JIT. The BraTS `BraTS20_Training_001_t1.nii` volume
+matched scikit-image 0.26.0 within `3.82e-6` on a T4, both in-plane
+(`155 x 192 x 256`) and as a volume (`128 x 192 x 256`). The warm resize
+calls including host readback took 72 ms and 52 ms, respectively. This is a
+single-volume check, not an end-to-end preprocessing benchmark.
