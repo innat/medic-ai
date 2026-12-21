@@ -596,3 +596,26 @@ stage profiles, median unchanged-call time fell from 231.8 ms (v43) to 13.6 ms
 (v44); only two of 24 normal-gate calls changed the patch in both profiles.
 These stage timings span different notebook runs and are not a throughput
 estimate. The recipe probabilities and the opt-in default are unchanged.
+
+#### Lazy Gamma Correction
+
+[Kaggle v45](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/45)
+compared always-computed gamma (`9811b50`) with gated normal and inverted
+gamma (`d1a819a`). Both versions used lazy Gaussian noise, the same seed, and
+one shared BraTS cache. Images and targets were byte-identical across all 10
+batches of two `128 x 128 x 128` patches. Five regression cases passed on
+the notebook's T4, including normal and inverted gamma for 2D and 3D.
+
+| Loader metric (JAX CPU) | Original | Gated correction |
+| --- | ---: | ---: |
+| Median warm batch | 3.684 s | 3.267 s |
+| First batch, including compilation | 11.75 s | 11.43 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by 11.3% in this matched run. In the separate v44/v45
+stage profiles, the median unchanged call fell from 138.2 to 15.1 ms for
+inverted gamma and from 112.0 to 14.1 ms for normal gamma. Median changed
+calls were higher in the v45 stage profile (164.5 vs. 138.9 ms, and 137.1 vs.
+116.9 ms, respectively); those timings come from different notebook runs.
+The fitted gamma curves, recipe probabilities, and opt-in default did not
+change.
