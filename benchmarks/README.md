@@ -914,3 +914,17 @@ warm batch interval and 5.0 GiB peak JAX GPU allocation.
 passed 82 tests per CPU backend on TensorFlow and PyTorch, including auxiliary
 target values and model output contracts. The two GPU-only cascade tests were
 deselected on each backend.
+
+#### Deep-Supervision Loss Weights
+
+[Kaggle v60](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/60)
+verified `43bd43f`: all 208 tests passed with no skips. The checks covered
+default weights, explicit overrides, and interrupted-run recovery for both
+the default and custom trainer. The BraTS run metadata recorded weights of
+`8/15`, `4/15`, `2/15`, `1/15`, and `0` from the full-resolution head to the
+coarsest auxiliary head.
+
+BraTS sampling replay had zero mismatches. The T4 fit made four optimizer
+updates with finite losses, reloaded the checked patch exactly, and exported
+segmentation and probabilities on the original NIfTI grid. Fit took 268 s,
+with a 1.13 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
