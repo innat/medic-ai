@@ -407,12 +407,27 @@ class nnUNetPipeline:
     def plan(
         self,
         planner: str | None = None,
+        *,
+        image_resampling: str = "linear",
     ) -> nnUNetPlan:
         """Derive and save every suitable configuration for this dataset.
 
-        Most users should leave ``planner`` unset. Advanced users can provide
-        a registered planner name. Configuration choice is deferred to
-        training; preprocessing caches all planned configurations by default.
+        Preprocessing caches all planned configurations by default.
+
+        Args:
+            planner: Registered planner name. Defaults to ``"nnUNetPlanner"``.
+            image_resampling: ``"linear"`` (default) or ``"cubic_spline"`` for
+                resampling normalized images during preprocessing and prediction.
+                The spline option clips to the input intensity range and uses
+                nearest-neighbor sampling along a separate coarse axis. It does
+                not change label or prediction-probability interpolation.
+
+        Returns:
+            The saved plan, including the image interpolation recipe. Run
+            preprocessing again after changing that recipe.
+
+        Raises:
+            ValueError: If the planner name or interpolation recipe is unknown.
         """
         if not self.fingerprint_path.exists():
             report = self.analyze()
@@ -436,7 +451,7 @@ class nnUNetPipeline:
             ) from exc
         # TODO: Add backend/device-aware memory estimation when reliable
         # discovery is available across GPU, TPU, and other accelerators.
-        planner_instance = planner_class(fingerprint=fp)
+        planner_instance = planner_class(fingerprint=fp, image_resampling=image_resampling)
         plan = planner_instance.plan()
         # Region targets use multiple sigmoid channels internally, but remain
         # a distinct public task contract from independent multi-label data.
@@ -640,6 +655,7 @@ class nnUNetPipeline:
             if (
                 getattr(properties, "separate_coarse_axis", False) != separate_coarse_axis
                 or getattr(properties, "label_aware_resampling", False) != plan.label_aware_resampling
+                or properties.image_resampling != plan.image_resampling
             ):
                 raise ValueError(
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "
@@ -1206,6 +1222,9 @@ class nnUNetPipeline:
             mismatches["label_aware_resampling"] = (
                 saved_label_resampling, plan.label_aware_resampling
             )
+        saved_image_resampling = provenance.get("image_resampling", "linear")
+        if saved_image_resampling != plan.image_resampling:
+            mismatches["image_resampling"] = (saved_image_resampling, plan.image_resampling)
         if mismatches:
             raise ValueError(
                 "Checkpoint provenance is incompatible with the current pipeline: "

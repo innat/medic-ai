@@ -255,6 +255,7 @@ result before preprocessing:
 ```python
 plan = pipeline.plan(
     planner=None,  # Optional advanced override; default planner is automatic.
+    image_resampling="linear",  # Optional; use "cubic_spline" to opt in.
 )
 print(plan.configurations.keys())
 print(plan.selected_configuration)
@@ -265,6 +266,7 @@ print(plan.selected_configuration)
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `planner` | `None` | Optional advanced planner override by registered planner name. When omitted, MedicAI uses its default planner. |
+| `image_resampling` | `"linear"` | Interpolation for normalized input images. Use `"cubic_spline"` to opt into prefiltered order-3 interpolation with edge extension and intensity clipping. |
 
 Official nnU-Net defaults to its standard planner; dataset fingerprint
 heuristics derive the configurations and their settings. The planner
@@ -286,6 +288,13 @@ not a VRAM guarantee: actual peak memory depends on the backend, precision,
 and runtime workspace allocations.
 
 The plan is saved to `<input_path>/nnunet_plans.json`.
+The spline recipe applies in-plane for slice-wise 2D. For anisotropic 3D with a
+separate coarse axis, it interpolates in-plane and uses nearest-neighbor
+sampling across slices. Otherwise, it interpolates over the full 2D image or
+3D volume. It does not change how labels or predicted probabilities are
+resampled. If you switch recipes, run `preprocess()` again before training and
+use the matching plan for prediction or resume. Older saved plans without this
+setting still use linear interpolation.
 
 ## 5. Preprocess And Cache Full Cases
 

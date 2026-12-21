@@ -366,13 +366,13 @@ passed all 27 tests on a T4 at revision `d98084f`. The original eager and
 JIT CUDA assertions, both VTK fixtures, and the new midpoint and
 large-denominator tests passed without skips.
 
-### Prefiltered Cubic Spline Prototype
+### Prefiltered Cubic Spline Resampling
 
-The private Keras prototype uses a separable prefilter and cubic B-spline
-sampling. It is distinct from the shared Keys convolution, and nnU-Net
-plans still use linear image interpolation. To compare each plane and the
-whole volume with upstream-style scikit-image resize, install `scikit-image`
-in the benchmark environment and run:
+The Keras spline uses a separable prefilter and cubic B-spline sampling. It is
+distinct from the shared Keys convolution. nnU-Net plans use linear image
+interpolation by default; opt in with `pipeline.plan(image_resampling="cubic_spline")`.
+To compare each plane and the whole volume with upstream-style scikit-image
+resize, install `scikit-image` in the benchmark environment and run:
 
 ```bash
 python -m benchmarks.nnunet_spline_reference path/to/image.nii.gz --target-shape 21 256 288 --device cpu
@@ -386,7 +386,11 @@ On JAX CPU, `prostate_00` with `0.6 x 0.6 x 4.0 mm` source spacing matched
 scikit-image within `1.91e-6` in-plane and `1.67e-6` over the full volume.
 The two-modal input was resized to `15 x 256 x 288` and `21 x 256 x 288`,
 respectively. These comparisons apply upstream-style clipping after the
-prototype's unclipped interpolation.
+kernel's unclipped interpolation. To exercise the saved recipe through
+preprocessing, fit, checkpoint reload, and export, run the thick-slice
+benchmark above with `--image-resampling cubic_spline` and `scikit-image`
+installed. This run also changes in-plane spacing to exercise the spline
+rather than just nearest-neighbor sampling on the coarse axis.
 
 [Kaggle v39](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/39)
 passed all 22 CUDA-session tests at revision `f2a681d`, including spline

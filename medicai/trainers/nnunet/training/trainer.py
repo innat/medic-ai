@@ -496,6 +496,11 @@ class nnUNetTrainer:
                     else {}
                 ),
                 **({"label_aware_resampling": True} if self.plan.label_aware_resampling else {}),
+                **(
+                    {"image_resampling": self.plan.image_resampling}
+                    if self.plan.image_resampling != "linear"
+                    else {}
+                ),
                 "trainer": f"{type(self).__module__}.{type(self).__qualname__}",
                 "configuration": self.configuration,
                 "fold": self.fold,

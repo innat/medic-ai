@@ -6,7 +6,12 @@ from pathlib import Path
 import numpy as np
 
 from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
-from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
+from medicai.trainers.nnunet.utils.config import (
+    DatasetFingerprint,
+    NetworkConfig,
+    _validate_image_resampling,
+    nnUNetPlan,
+)
 
 # Constants (tunable)
 
@@ -359,6 +364,8 @@ class nnUNetPlanner:
         fingerprint: DatasetFingerprint,
         gpu_memory_gb: float = DEFAULT_GPU_GB,
         mixed_precision: bool = True,
+        *,
+        image_resampling: str = "linear",
     ) -> None:
         try:
             gpu_memory_gb = float(gpu_memory_gb)
@@ -391,6 +398,7 @@ class nnUNetPlanner:
         self.fp = fingerprint
         self.gpu_gb = gpu_memory_gb
         self.mixed_precision = mixed_precision
+        self.image_resampling = _validate_image_resampling(image_resampling)
 
     def plan(self, output_path: str | Path | None = None) -> nnUNetPlan:
         """Run the full planning pipeline."""
@@ -487,6 +495,7 @@ class nnUNetPlanner:
             transpose_forward=order,
             separate_coarse_axis=len(order) == 3,
             label_aware_resampling=True,
+            image_resampling=self.image_resampling,
             plan_3d_fullres=plan_3d_fullres,
             plan_3d_lowres=plan_3d_lowres,
             plan_2d=plan_2d,

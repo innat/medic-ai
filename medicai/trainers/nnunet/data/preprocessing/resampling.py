@@ -7,6 +7,7 @@ import numpy as np
 from keras import ops
 
 from medicai.transforms import Resize
+from medicai.utils.image import _resize_cubic_spline
 
 _INT32_MAX = 2**31 - 1
 
@@ -51,11 +52,7 @@ def _resize_label_memberships(
     plane_shape = (shape[order[1]], shape[order[2]])
     if tuple(planes.shape[1:]) != plane_shape:
         planes = _resize_memberships_linear(planes, plane_shape, class_ids, batched=True)
-    count = shape[coarse_axis]
-    if planes.shape[0] != count:
-        idx = ops.arange(count, dtype="int32")
-        indices = (2 * idx + 1) * planes.shape[0] // (2 * count)
-        planes = ops.take(planes, indices, axis=0)
+    planes = _take_nearest_planes(planes, shape[coarse_axis])
     return ops.transpose(planes, tuple(order.index(axis) for axis in range(3)))
 
 
@@ -119,6 +116,39 @@ def _blend_membership_axis(
     values: Any, axis: int, lower: Any, upper: Any, left: Any, right: Any
 ) -> Any:
     return ops.take(values, lower, axis=axis) * left + ops.take(values, upper, axis=axis) * right
+
+
+def _take_nearest_planes(planes: Any, count: int) -> Any:
+    if planes.shape[0] == count:
+        return planes
+    indices = (2 * ops.arange(count, dtype="int32") + 1) * planes.shape[0] // (2 * count)
+    return ops.take(planes, indices, axis=0)
+
+
+def _resize_spline_image(
+    image: Any, shape: tuple[int, ...], *, coarse_axis: int | None = None
+) -> Any:
+    """Resize an HWC or DHWC image on the caller's device, clipping per modality."""
+    if tuple(image.shape[:-1]) == shape:
+        return image
+    if coarse_axis is None:
+        return _resize_clipped_spline_batch(image[None, ...], shape)[0]
+
+    order = (coarse_axis, *(axis for axis in range(3) if axis != coarse_axis), 3)
+    planes = ops.transpose(image, order)
+    plane_shape = (shape[order[1]], shape[order[2]])
+    if tuple(planes.shape[1:3]) != plane_shape:
+        planes = _resize_clipped_spline_batch(planes, plane_shape)
+    planes = _take_nearest_planes(planes, shape[coarse_axis])
+    return ops.transpose(planes, tuple(order.index(axis) for axis in range(4)))
+
+
+def _resize_clipped_spline_batch(images: Any, shape: tuple[int, ...]) -> Any:
+    # In the separate-axis case each plane is a batch item and clips independently.
+    spatial_axes = tuple(range(1, len(shape) + 1))
+    low = ops.min(images, axis=spatial_axes, keepdims=True)
+    high = ops.max(images, axis=spatial_axes, keepdims=True)
+    return ops.clip(_resize_cubic_spline(images, shape), low, high)
 
 
 def _resize_spatial(

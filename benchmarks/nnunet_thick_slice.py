@@ -54,7 +54,35 @@ def _prepare_cases(root: Path, work_dir: Path) -> tuple[DatasetManifest, list[Pa
     return DatasetManifest(task=task, cases=cases, name="MSDTask05ThickSlice"), references
 
 
-def _run(dataset_root: Path, work_dir: Path) -> dict:
+def _check_resampled_cache(
+    cache: Path, images: np.ndarray, labels: np.ndarray, coarse_axis: int, image_resampling: str
+) -> tuple[tuple[int, ...], float | None]:
+    with np.load(cache, allow_pickle=False) as resampled:
+        actual_image, actual_label = resampled["image"], resampled["label"]
+    if image_resampling == "linear":
+        np.testing.assert_array_equal(actual_image, images.repeat(2, axis=coarse_axis))
+        np.testing.assert_array_equal(actual_label, labels.repeat(2, axis=coarse_axis))
+        return actual_image.shape, None
+
+    from skimage.transform import resize
+
+    planes = np.moveaxis(actual_image, coarse_axis, 0)
+    label_planes = np.moveaxis(actual_label, coarse_axis, 0)
+    np.testing.assert_array_equal(planes[::2], planes[1::2])
+    np.testing.assert_array_equal(label_planes[::2], label_planes[1::2])
+    assert np.isin(np.unique(actual_label), np.unique(labels)).all()
+    error = 0.0
+    for source, actual in zip(np.moveaxis(images, coarse_axis, 0), planes[::2], strict=True):
+        for channel in range(source.shape[-1]):
+            expected = resize(
+                source[..., channel], actual.shape[:2], order=3, mode="edge", anti_aliasing=False
+            )
+            np.testing.assert_allclose(actual[..., channel], expected, atol=8e-6, rtol=6e-6)
+            error = max(error, float(np.max(np.abs(actual[..., channel] - expected))))
+    return actual_image.shape, error
+
+
+def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -> dict:
     work_dir.mkdir(parents=True, exist_ok=True)
     if any(work_dir.iterdir()):
         raise ValueError(f"Use an empty work directory: {work_dir}.")
@@ -64,7 +92,7 @@ def _run(dataset_root: Path, work_dir: Path) -> dict:
     pipeline = nnUNetPipeline(work_dir)
     manifest.to_json(pipeline.manifest_file)
     pipeline.analyze().raise_if_errors()
-    plan = pipeline.plan()
+    plan = pipeline.plan(image_resampling=image_resampling)
     pipeline.set_configuration(_CONFIGURATION)
     network = plan.get_configuration(_CONFIGURATION)
     assert plan.uses_separate_coarse_axis(_CONFIGURATION)
@@ -83,8 +111,12 @@ def _run(dataset_root: Path, work_dir: Path) -> dict:
     with np.load(cache, allow_pickle=False) as original:
         images, labels = original["image"], original["label"]
 
-    # Isolate the through-plane interpolation and bound the CPU fit time.
+    # Keep the coarse-axis check exact and exercise in-plane splines when selected.
     network.target_spacing[coarse_axis] /= 2
+    if image_resampling == "cubic_spline":
+        for axis in range(3):
+            if axis != coarse_axis:
+                network.target_spacing[axis] *= 1.25
     network.patch_size = [16 if axis == coarse_axis else 64 for axis in range(3)]
     strides, kernels = _patch_topology(network.patch_size, network.target_spacing)
     network.pool_op_kernel_sizes = strides
@@ -96,10 +128,9 @@ def _run(dataset_root: Path, work_dir: Path) -> dict:
     plan.to_json(pipeline.plan_path)
     preprocessing = pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)
     assert held_out.id in preprocessing["configurations"][_CONFIGURATION]["processed_cases"]
-    with np.load(cache, allow_pickle=False) as resampled:
-        np.testing.assert_array_equal(resampled["image"], images.repeat(2, axis=coarse_axis))
-        np.testing.assert_array_equal(resampled["label"], labels.repeat(2, axis=coarse_axis))
-        resampled_shape = resampled["image"].shape
+    resampled_shape, spline_error = _check_resampled_cache(
+        cache, images, labels, coarse_axis, image_resampling
+    )
 
     splits = [
         {"val": [case.id], "train": [other.id for other in manifest.cases if other.id != case.id]}
@@ -149,6 +180,8 @@ def _run(dataset_root: Path, work_dir: Path) -> dict:
         "smoke_patch_size": network.patch_size,
         "original_cache_shape": images.shape,
         "resampled_cache_shape": resampled_shape,
+        "image_resampling": image_resampling,
+        "spline_max_abs_error_vs_skimage": spline_error,
         "thick_slice_image_and_label_match_exactly": True,
         "train_loss": float(history["loss"][0]),
         "validation_loss": float(history["val_loss"][0]),
@@ -164,9 +197,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--image-resampling", choices=("linear", "cubic_spline"), default="linear")
     args = parser.parse_args()
     keras.utils.set_random_seed(12345)
-    report = _run(args.dataset_root.resolve(), args.work_dir.resolve())
+    report = _run(args.dataset_root.resolve(), args.work_dir.resolve(), args.image_resampling)
     encoded = json.dumps(report, indent=2, allow_nan=False)
     (args.work_dir / "thick_slice_report.json").write_text(encoded, encoding="utf-8")
     print(encoded)

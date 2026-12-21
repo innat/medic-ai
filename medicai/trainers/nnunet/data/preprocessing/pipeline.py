@@ -16,17 +16,22 @@ from medicai.trainers.nnunet.data.preprocessing.resampling import (
     _coarse_axis,
     _resize_label_memberships,
     _resize_spatial,
+    _resize_spline_image,
     compute_zoom_factors,
 )
-from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties, _spatial_permutation
+from medicai.trainers.nnunet.utils.config import (
+    PreprocessedCaseProperties,
+    _spatial_permutation,
+    _validate_image_resampling,
+)
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     ensure_spacing,
     get_spatial_shape,
     infer_spatial_dims,
     load_medical_image,
-    normalize_layout_and_spacing,
     normalize_layout,
+    normalize_layout_and_spacing,
     save_npz,
 )
 
@@ -170,13 +175,31 @@ def _resampled_shape(spatial_shape, original_spacing, target_spacing, configurat
 
 
 def _resample_channels(
-    images, original_spacing, target_spacing, configuration, *, separate_coarse_axis=False
+    images,
+    original_spacing,
+    target_spacing,
+    configuration,
+    *,
+    separate_coarse_axis=False,
+    image_resampling: str = "linear",
 ):
+    _validate_image_resampling(image_resampling)
     target_shape = _resampled_shape(
         images[0].shape, original_spacing, target_spacing, configuration
     )
     axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
-    # TODO(nnUNet-parity): Upstream uses cubic rather than linear for image intensities.
+    if image_resampling == "cubic_spline":
+        if configuration == "2d" and len(target_shape) == 3:
+            axis = 0
+        with keras.device("cpu"):
+            return [
+                ops.convert_to_numpy(
+                    _resize_spline_image(
+                        ops.convert_to_tensor(image[..., None]), target_shape, coarse_axis=axis
+                    )
+                )[..., 0]
+                for image in images
+            ]
     return [
         _resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
         for image in images
@@ -194,6 +217,7 @@ def _normalize_and_resample_images(
     use_mask_for_norm,
     *,
     separate_coarse_axis=False,
+    image_resampling: str = "linear",
 ):
     """Apply the same modality normalization and spacing in training and inference."""
     use_mask_for_norm = use_mask_for_norm or {}
@@ -213,6 +237,7 @@ def _normalize_and_resample_images(
         target_spacing,
         configuration,
         separate_coarse_axis=separate_coarse_axis,
+        image_resampling=image_resampling,
     )
     return np.stack(resampled, axis=-1).astype(np.float32)
 
@@ -550,6 +575,7 @@ def preprocess_case(
     transpose_forward=None,
     separate_coarse_axis: bool = False,
     label_class_ids: tuple[int, ...] | None = None,
+    image_resampling: str = "linear",
 ):
     output_path = Path(output_path)
     properties_output_path = (
@@ -626,6 +652,7 @@ def preprocess_case(
         intensity_stats=intensity_stats,
         use_mask_for_norm=use_mask_for_norm,
         separate_coarse_axis=separate_coarse_axis,
+        image_resampling=image_resampling,
     )
 
     if label is not None:
@@ -717,6 +744,7 @@ def preprocess_case(
         transpose_forward=order,
         separate_coarse_axis=separate_coarse_axis,
         label_aware_resampling=label_class_ids is not None,
+        image_resampling=image_resampling,
     )
     properties.to_json(properties_output_path)
 
@@ -778,6 +806,8 @@ def _process_item_helper(
     separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
     if separate_coarse_axis:
         signature_data["separate_coarse_axis"] = True
+    if plan.image_resampling != "linear":
+        signature_data["image_resampling"] = plan.image_resampling
     label_class_ids = None
     if plan.label_aware_resampling:
         label_class_ids = tuple(
@@ -797,7 +827,11 @@ def _process_item_helper(
             cached = PreprocessedCaseProperties.from_json(properties_output_path)
             with np.load(output_path, allow_pickle=False) as cache:
                 valid_cache = "image" in cache and "spacing" in cache
-            if cached.cache_signature == cache_signature and valid_cache:
+            if (
+                cached.cache_signature == cache_signature
+                and cached.image_resampling == plan.image_resampling
+                and valid_cache
+            ):
                 return {"case_id": item.case_id, "status": "skipped"}
         except Exception:
             pass
@@ -826,6 +860,7 @@ def _process_item_helper(
         transpose_forward=plan.transpose_forward,
         separate_coarse_axis=separate_coarse_axis,
         label_class_ids=label_class_ids,
+        image_resampling=plan.image_resampling,
     )
     return {"case_id": item.case_id, "status": "processed"}
 

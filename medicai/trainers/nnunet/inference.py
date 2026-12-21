@@ -98,6 +98,8 @@ def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
         contract["separate_coarse_axis"] = True
     if plan.label_aware_resampling:
         contract["label_aware_resampling"] = True
+    if plan.image_resampling != "linear":
+        contract["image_resampling"] = plan.image_resampling
     return contract
 
 
@@ -185,6 +187,7 @@ def _prepare_volume(
         fingerprint.intensity_stats,
         fingerprint.use_mask_for_norm,
         separate_coarse_axis=separate_coarse_axis,
+        image_resampling=plan.image_resampling,
     )
     axes = "HW" if rank == 2 else "DHW"
     array_order = (
