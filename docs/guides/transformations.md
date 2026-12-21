@@ -56,6 +56,7 @@ for backend-specific compilation limitations and measurements.
 | `RandomRotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomRotate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomContrast` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGamma` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGaussianBlur` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomSpatialCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -140,6 +141,14 @@ All public random transforms inherit the shared `RandomTransform` seed contract.
 - an integer seed for reproducible replay
 - `keras.random.SeedGenerator` for stateful seeded sampling
 
+Use `RandomContrast` for the mean-centered linear adjustment used by
+[nnU-Net's contrast augmentation](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/intensity/contrast.py).
+Use `RandomGamma` when you want a power-law curve instead. The contrast
+augmentations named [`RandAdjustContrast` in MONAI](https://monai-dev.readthedocs.io/en/latest/transforms.html#randadjustcontrast)
+and [`RandomGamma` in TorchIO](https://docs.torchio.org/latest/transforms/augmentation/RandomGamma/)
+are gamma-based, not linear. Both MedicAI transforms accept signed floating-point
+inputs. To protect a label map, leave its key out of the intensity transform.
+
 ```{eval-rst}
 .. autoclass:: medicai.transforms.RandomFlip
 
@@ -164,6 +173,8 @@ All public random transforms inherit the shared `RandomTransform` seed contract.
 .. autoclass:: medicai.transforms.RandomCutOut
 
 .. autoclass:: medicai.transforms.RandomShiftIntensity
+
+.. autoclass:: medicai.transforms.RandomContrast
 
 .. autoclass:: medicai.transforms.RandomGamma
 
