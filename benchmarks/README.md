@@ -845,3 +845,18 @@ Two follow-up runs verified the same implementation at `2112305`:
   reference on the first run and on five warm replays. Median warm times
   ranged from 2.3 to 15.2 ms, with a 38 MiB peak JAX GPU allocation. These
   measurements cover the standalone morphology operation, not the loader or fit.
+
+#### Cascade Component Removal
+
+[Kaggle v56](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/56)
+verified `411eb97`: 166 tests passed with no skips. The T4 `128 x 128 x 128`
+fixture removed the small prior component and retained the component above
+the 15% cutoff. The synthetic cascade trained, evaluated, and predicted from
+saved models. [Eager v2](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/2)
+passed 58 tests per backend on TensorFlow and PyTorch CPU; two GPU-only tests
+were deselected on each backend.
+
+The separate non-cascade BraTS regression had zero sampling replay mismatches,
+four optimizer updates with finite losses, exact reload on the checked patch,
+and source-grid segmentation and probability exports. Fit took 253 s, with a
+1.09 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
