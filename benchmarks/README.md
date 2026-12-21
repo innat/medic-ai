@@ -806,3 +806,15 @@ Reloaded predictions matched exactly for the checked patch. The held-out
 segmentation and all three probability channels matched the original NIfTI
 shape and affine. This verifies the workflow, not segmentation quality or
 bitwise reproducibility across separate GPU training runs.
+
+#### Synthetic Padding Cleanup
+
+[Kaggle v54](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/54)
+verified `8322987`: all 133 tests passed with no skips. The new 2D and 3D
+fixtures checked that crop and affine padding becomes background while
+preserving source ignore IDs in binary, multiclass, and region-based targets.
+Three-case BraTS sampling still matched exactly after extra reads or a reader
+thread change. The T4 fit made four optimizer updates with finite losses;
+checkpoint reload matched the checked patch exactly, and the segmentation and
+three probability channels matched the source NIfTI grid. Fit took 253 s,
+with a 1.03 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
