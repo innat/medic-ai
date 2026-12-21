@@ -832,3 +832,16 @@ It had no sampling replay mismatches, made four optimizer updates, matched
 predictions exactly on checkpoint reload for the checked patch, and exported
 segmentation and probabilities on the original NIfTI grid. Fit took 254 s,
 with a 1.10 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+Two follow-up runs verified the same implementation at `2112305`:
+
+- [Eager CPU checks](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/1):
+  TensorFlow 2.21.0 and PyTorch 2.11.0 each passed 49 tests covering morphology,
+  padding, sampling, and a synthetic cascade workflow. The GPU-only test was
+  deselected on both backends.
+- [JAX T4 stress test](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-gpu-stress/versions/1):
+  23 tests passed. All 16 combinations of operation, radius (`1.75` or `8`),
+  and patch shape (`128 x 128 x 128` or `64 x 160 x 160`) matched the SciPy
+  reference on the first run and on five warm replays. Median warm times
+  ranged from 2.3 to 15.2 ms, with a 38 MiB peak JAX GPU allocation. These
+  measurements cover the standalone morphology operation, not the loader or fit.
