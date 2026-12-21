@@ -406,3 +406,25 @@ matched scikit-image 0.26.0 within `3.82e-6` on a T4, both in-plane
 (`155 x 192 x 256`) and as a volume (`128 x 192 x 256`). The warm resize
 calls including host readback took 72 ms and 52 ms, respectively. This is a
 single-volume check, not an end-to-end preprocessing benchmark.
+
+### Matched Image Resampling Profile
+
+With JAX, `psutil`, `scikit-image`, and `medicai[nnunet]` installed, run each
+recipe in a fresh process on the same NIfTI image and grid:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_resampling_profile \
+  /data/BraTS20_Training_001_t1.nii --target-shape 128 192 256 \
+  --device cpu --mode volume --recipe cubic_spline --output spline_cpu_volume.json
+```
+
+Repeat with `--recipe linear` and use `--mode slices` to keep depth fixed.
+For a single-GPU kernel comparison, set `CUDA_VISIBLE_DEVICES=0`,
+`JAX_PLATFORMS=cuda,cpu`, and `XLA_PYTHON_CLIENT_PREALLOCATE=false`, and use
+`--device gpu`. CPU timings use the production image-resampling step;
+GPU timings use the same interpolation kernels without the pipeline's CPU
+placement. Both include input transfer and readback when applicable. The
+profile reports first-call time and warm median separately, samples process RSS
+every 5 ms, and reports the JAX allocator high-water mark on GPU. RSS includes
+runtime and loaded input; allocator peak is not whole-device GPU usage. Neither
+path measures normalization, label resampling, disk writes, or training.
