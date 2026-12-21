@@ -1,10 +1,9 @@
-"""Loss and metric adapters for nnU-Net region targets with a validity channel."""
+"""Metric adapter for nnU-Net region targets with a validity channel."""
 
 from typing import Any
 
 from keras import ops
 
-from medicai.losses import BinaryDiceCELoss
 from medicai.metrics.dice import BinaryDiceMetric
 
 
@@ -18,10 +17,6 @@ class _RegionValidityInputs:
         targets = ops.where(valid, y_true[..., :-1], 0)
         targets, predictions, _ = super()._process_inputs(targets, y_pred)
         return targets, predictions, ops.cast(valid, predictions.dtype)
-
-
-class _MaskedRegionDiceCELoss(_RegionValidityInputs, BinaryDiceCELoss):
-    """Compute Dice and BCE only over valid region voxels."""
 
 
 class _MaskedRegionDiceMetric(_RegionValidityInputs, BinaryDiceMetric):

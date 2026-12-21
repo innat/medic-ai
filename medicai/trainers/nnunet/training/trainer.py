@@ -13,10 +13,8 @@ from medicai.trainers.nnunet.training.categorical_targets import (
     _BinaryTargetDiceMetric,
     _SparseTargetDiceMetric,
 )
-from medicai.trainers.nnunet.training.region_targets import (
-    _MaskedRegionDiceCELoss,
-    _MaskedRegionDiceMetric,
-)
+from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
+from medicai.trainers.nnunet.training.region_targets import _MaskedRegionDiceMetric
 from medicai.trainers.nnunet.training.specs import OutputSpec
 
 
@@ -338,32 +336,42 @@ class nnUNetTrainer:
         to one. A lone final head keeps its full weight.
         """
         cfg = self.cfg
+        task_type = "multi_class" if self.task_type == "multi-class" else self.task_type
 
         # Custom loss
         if self.custom_loss_fn is not None:
             base_loss = self.custom_loss_fn
-        elif self.task_type == "region_based" and self.plan.ignore_class_ids:
-            base_loss = _MaskedRegionDiceCELoss(from_logits=False, num_classes=self.n_classes)
+        elif task_type in {"binary", "region_based"} or (
+            task_type == "multi_class" and not self.plan.target_class_ids
+        ):
+            batch_dice = self.configuration in {"2d", "3d_cascade_fullres"} or (
+                self.configuration == "3d_fullres" and self.plan.plan_3d_lowres is not None
+            )
+            base_loss = _NNUNetDiceCELoss(
+                task_type=task_type,
+                num_classes=self.n_classes,
+                batch_dice=batch_dice,
+                ignore_class_ids=self.plan.ignore_class_ids,
+                name=(
+                    "sparse_dice_crossentropy"
+                    if task_type == "multi_class"
+                    else "binary_dice_crossentropy"
+                ),
+            )
+        elif task_type == "multi-label":
+            base_loss = BinaryDiceCELoss(
+                from_logits=False,
+                num_classes=self.n_classes,
+                target_class_ids=self.plan.target_class_ids or None,
+            )
         else:
-            if self.task_type in {"binary", "multi-label", "region_based"}:
-                loss_ignore_ids = self.plan.ignore_class_ids if self.task_type == "binary" else None
-                base_loss = BinaryDiceCELoss(
-                    from_logits=False,
-                    num_classes=self.n_classes,
-                    target_class_ids=(
-                        None
-                        if self.task_type == "region_based"
-                        else self.plan.target_class_ids or None
-                    ),
-                    ignore_class_ids=loss_ignore_ids,
-                )
-            else:
-                base_loss = SparseDiceCELoss(
-                    from_logits=False,
-                    num_classes=self.n_classes,
-                    target_class_ids=self.plan.target_class_ids or None,
-                    ignore_class_ids=self.plan.ignore_class_ids or None,
-                )
+            # Explicit class subsets keep the MedicAI selection contract.
+            base_loss = SparseDiceCELoss(
+                from_logits=False,
+                num_classes=self.n_classes,
+                target_class_ids=self.plan.target_class_ids or None,
+                ignore_class_ids=self.plan.ignore_class_ids or None,
+            )
 
         # Deep supervision setup
         if cfg.deep_supervision and self.net_cfg and self.net_cfg.deep_supervision:

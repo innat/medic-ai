@@ -762,6 +762,21 @@ For deep-supervision output dictionaries, a flat metrics list is applied to
 the `final` output only. Pass an output-keyed mapping to assign metrics to
 auxiliary outputs too.
 
+The default trainer pools Dice intersections and volumes across a local batch
+for `2d` and for full-resolution configurations in cascade plans. Standalone
+`3d_fullres` and `3d_lowres` compute Dice per patch before averaging. Categorical
+Dice excludes background; cross-entropy averages over valid voxels, including
+valid background. Region Dice includes every named region. Region BCE averages
+over entries when there are no ignore IDs, and sums channel contributions per
+valid voxel when a validity channel is present, as upstream does.
+
+MedicAI retains the one-channel sigmoid for binary training and reports
+`1 - Dice` plus cross-entropy on probabilities. This is not bit-for-bit the
+upstream logits loss. Explicit multiclass `target_class_ids` selections retain
+their existing MedicAI objective, and `compile(loss=...)` still replaces the
+trainer default. Older interrupted runs using different objectives require a
+fresh run directory; the preprocessing cache and inference weights are unchanged.
+
 Built-in Keras optimizers, losses, metrics, and callbacks are recreated for
 each fold when Keras serialization supports them. For an unregistered or
 stateful custom object, pass `PerFoldFactory` so every fold receives a fresh

@@ -928,3 +928,8 @@ BraTS sampling replay had zero mismatches. The T4 fit made four optimizer
 updates with finite losses, reloaded the checked patch exactly, and exported
 segmentation and probabilities on the original NIfTI grid. Fit took 268 s,
 with a 1.13 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v6](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/6)
+passed 90 tests per CPU backend on TensorFlow and PyTorch, including default
+loss weights, explicit overrides, and resume metadata. Two GPU-only cascade
+tests were deselected per backend.
