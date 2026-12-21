@@ -896,3 +896,16 @@ allocation.
 also passed 71 tests on each of TensorFlow and PyTorch CPU, including the
 foreground sampling and metadata-only refresh checks. Two GPU-only cascade
 tests were deselected per backend.
+
+#### Deep-Supervision Target Sampling
+
+[Kaggle v59](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/59)
+verified `0340106`: all 190 tests passed without skips. The regression suite
+covered nearest-exact target values, ignore IDs, aligned region and validity
+channels, and auxiliary target shapes matching the anisotropic model outputs.
+
+The BraTS replay had zero mismatches after extra reads or a reader-thread
+change. The T4 fit made four optimizer updates with finite losses. Checkpoint
+reload matched exactly on the checked patch, and segmentation and probability
+exports matched the source NIfTI grid. Fit took 260 s, with a 1.08 s median
+warm batch interval and 5.0 GiB peak JAX GPU allocation.
