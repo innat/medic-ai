@@ -766,3 +766,9 @@ and scale selection still produces at most one warp per input. MedicAI keeps
 its existing nearest-neighbor label interpolation. The local synthetic
 loader probe still matches all crop-only and augmented image and target
 hashes after extra reads or a change in reader threads.
+
+[Kaggle v51](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/51)
+verified synchronized scaling at `a2fe02e`. All 26 coordinate, affine, and
+sampling regression tests passed. On real BraTS, all four crop-only and
+fully augmented batches matched after extra reads and after switching
+from one reader thread to three.
