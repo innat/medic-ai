@@ -644,3 +644,26 @@ The warm median fell by 2.6% in this matched run. In the separate v45/v46
 stage profiles, the median unchanged contrast call fell from 66.1 to 13.5 ms.
 Those stage timings span different notebook runs, and the loader comparison
 does not measure training throughput.
+
+#### Matched Intensity Training Replay
+
+[Kaggle v47](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/47)
+compared the original intensity implementation (`f2963df`) with all three
+gated optimizations (`c74e883`) on one JAX Tesla T4 using mixed float16.
+The two runs shared the BraTS cache, fold, recipe, and initial weights. Each
+used eight optimizer updates and two validation batches with two `128 x 128 x 128`
+patches per batch. All seven notebook regression checks passed.
+
+| Training metric | Original | Gated |
+| --- | ---: | ---: |
+| Total fit, including compilation | 250.58 s | 245.43 s |
+| Median warm training batch interval | 1.158 s | 1.175 s |
+| Peak JAX allocator | 5.027 GiB | 5.027 GiB |
+
+Both final checkpoints reloaded with zero patch-prediction error and exported
+on the original `240 x 240 x 155` NIfTI grid and affine. The final weight
+hashes differed, and absolute differences between exported probabilities had
+a mean of 0.000246 and a maximum of 0.01150. The short run verifies that
+training and export complete; it does not establish a warm throughput gain
+or bitwise GPU replay. A follow-up should compare the exact batches consumed
+by each fit and run an identical-input GPU repeat to isolate the difference.
