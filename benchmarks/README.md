@@ -715,3 +715,20 @@ after keying case and crop selection by seed and epoch slot. All four fully
 augmented batches still differed in both comparisons. This probe verifies inputs,
 not GPU determinism or throughput, and does not identify the exact cause of the
 historical first-batch mismatch.
+
+[Kaggle v49](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/49)
+compared the original sampler (`a9b5e0b`) with the epoch-slot-seeded sampler
+(`5112940`) on the same preprocessed BraTS cache using JAX CPU. All five
+sampler regression tests passed.
+
+| Stream | Read perturbation | Original mismatches | Fixed mismatches |
+| --- | --- | ---: | ---: |
+| Crop only | Two extra reads before iteration | 4/4 | 0/4 |
+| Crop only | Three reader threads instead of one | 4/4 | 0/4 |
+| Fully augmented | Two extra reads before iteration | 4/4 | 4/4 |
+| Fully augmented | Three reader threads instead of one | 4/4 | 4/4 |
+
+In both augmented comparisons, images and every target head still differed.
+This verifies stable case and crop selection, not read-order-independent
+augmentation. The remaining target is to key spatial augmentation draws to
+the patch rather than the order in which workers read it.
