@@ -241,7 +241,8 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     assert set(np.unique(np.asanyarray(prediction.dataobj))) <= {0, 1}
 
 
-def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp_path):
+@pytest.mark.parametrize("masked", [False, True])
+def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp_path, masked):
     path = tmp_path / "case.npz"
     prior_path = tmp_path / "prior.npz"
     image = np.arange(64, dtype=np.float32).reshape(4, 4, 4, 1)
@@ -249,20 +250,42 @@ def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp
     prior[0, 0, 0] = 1
     prior[2, 1, 3] = 4
     target = (prior > 0)[..., None].astype(np.float32)
-    np.savez(path, image=image, label=target)
+    mask = np.zeros(prior.shape, dtype=bool)
+    mask[..., 0] = True
+    payload = {"normalization_mask": mask} if masked else {}
+    np.savez(path, image=image, label=target, **payload)
     np.savez(prior_path, segmentation=prior)
-    config = AugmentationConfig(p_rotation=0, p_scale=0, p_mirror=1, mirror_axes=(2,))
+    config = AugmentationConfig(
+        p_rotation=0,
+        p_scale=0,
+        p_mirror=1,
+        mirror_axes=(2,),
+        intensity_augmentation=masked,
+        p_noise=0,
+        p_blur=0,
+        p_brightness=0,
+        p_contrast=0,
+        p_low_resolution=0,
+        p_inverted_gamma=0,
+        p_gamma=0,
+    )
     dataset = nnUNetDataset(
         [path],
         1,
         (4, 4, 4),
-        AugmentationPipeline(config, patch_size=(4, 4, 4), cascade=True),
+        AugmentationPipeline(
+            config,
+            patch_size=(4, 4, 4),
+            cascade=True,
+            normalization_mask_channels=(0,) if masked else (),
+        ),
         TrainingConfig(deep_supervision=False),
         NetworkConfig(cascade_labels=[1, 4]),
         task_type="region_based",
         previous_stage={"case": prior_path},
     )
     x, y = dataset[0]
-    np.testing.assert_array_equal(x[0, ..., :1], np.flip(image, axis=2))
+    expected_image = np.where(mask[..., None], image, 0.0) if masked else image
+    np.testing.assert_array_equal(x[0, ..., :1], np.flip(expected_image, axis=2))
     np.testing.assert_array_equal(x[0, ..., 1:], np.flip(prior, axis=2)[..., None] == [1, 4])
     np.testing.assert_array_equal(y[0], np.flip(target, axis=2))
