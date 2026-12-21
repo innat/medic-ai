@@ -792,7 +792,17 @@ measure training throughput or establish overlapping-region parity.
 #### Overlapping Region Targets
 
 Region-based patches now use the same categorical warp before expanding
-memberships. The grouped smoke run covers 2D and 3D boundary fixtures, ignore
-IDs, padding, cache reuse, and cascade alignment. It also reuses one
-three-case BraTS cache for the CPU sampling replay probe and the T4 fit,
-checkpoint reload, and source-grid export checks.
+memberships. [Kaggle v53](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/53)
+verified `97d94a3`: all 111 tests passed with no skips, covering 2D and 3D
+boundaries, ignore IDs, padding, cache reuse, and cascade alignment.
+
+On three real BraTS cases, all four crop-only and all four augmented JAX CPU
+batches matched after two extra reads or a switch from one to three reader
+threads. With the same cache, a mixed-precision JAX T4 fit at batch size 2
+and patch size `128 x 128 x 128` made four optimizer updates and produced
+finite training and validation losses. Fit took 254 s, with a 1.06 s median
+warm batch interval and a 5.0 GiB peak reported by the JAX GPU allocator.
+Reloaded predictions matched exactly for the checked patch. The held-out
+segmentation and all three probability channels matched the original NIfTI
+shape and affine. This verifies the workflow, not segmentation quality or
+bitwise reproducibility across separate GPU training runs.
