@@ -21,6 +21,25 @@ def test_label_resampling_respects_class_ids_and_tie_order():
 
 
 @pytest.mark.unit
+def test_label_resampling_keeps_exact_midpoint_after_uneven_zoom():
+    label = ops.convert_to_tensor([[[0]], [[9]]], dtype="int32")
+    output = resampling._resize_label_memberships(label, (41, 1, 1), (0, 9))
+    expected = np.repeat([0, 9], [20, 21]).reshape(41, 1, 1)
+    np.testing.assert_array_equal(ops.convert_to_numpy(output), expected)
+
+
+@pytest.mark.unit
+def test_label_resampling_split_integer_weights_match_single_part(monkeypatch):
+    label = ops.convert_to_tensor([[[0, 1], [4, 9]], [[9, 4], [0, 1]]], dtype="int32")
+    target, class_ids = (3, 3, 3), (0, 1, 4, 9)
+    expected = resampling._resize_label_memberships(label, target, class_ids)
+    # Exercise carrying between the low and high parts without a huge volume.
+    monkeypatch.setattr(resampling, "_INT32_MAX", 127)
+    split = resampling._resize_label_memberships(label, target, class_ids)
+    np.testing.assert_array_equal(ops.convert_to_numpy(split), ops.convert_to_numpy(expected))
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "coarse_axis", (None, 0, 1, 2), ids=["isotropic", "depth", "height", "width"]
 )

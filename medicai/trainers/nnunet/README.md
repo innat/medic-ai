@@ -322,15 +322,19 @@ the coarse axis.
 New 2D and 3D plans resize binary class-membership masks instead of
 interpolating integer label IDs. A class is eligible at membership 0.5 or
 higher; higher IDs win ties, and locations with no qualifying class become
-background. Slice-based 2D never blends between slices, and anisotropic 3D
-uses nearest-neighbor along the coarse axis. Binary targets, overlapping
-regions, and ignore masks are encoded after resampling the categorical map.
+background. The threshold uses integer half-pixel weights so floating-point
+rounding cannot change a tie between CPU and GPU. Slice-based 2D never blends
+between slices, and anisotropic 3D uses nearest-neighbor along the coarse
+axis. Binary targets, overlapping regions, and ignore masks are encoded
+after resampling the categorical map.
 
 Keep the original plan to reopen existing caches or checkpoints. To adopt
 the new label policy, create a new plan, regenerate the cache, and train new
 folds. Image and probability interpolation are unchanged by the label policy.
 It only affects the full-case preprocessing cache, not augmentation or
 deep-supervision target resizing.
+If you already have a label-aware cache from before the tie fix, rerun
+`preprocess()` to rebuild it with the corrected weights.
 
 ## Workflow Choices
 

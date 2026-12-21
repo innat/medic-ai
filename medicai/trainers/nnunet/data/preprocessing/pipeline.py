@@ -788,6 +788,7 @@ def _process_item_helper(
             raise ValueError("Label-aware resampling requires label IDs representable as int32.")
         signature_data["label_aware_resampling"] = True
         signature_data["label_class_ids"] = label_class_ids
+        signature_data["label_weight_version"] = 2  # Exact half-pixel membership threshold.
     cache_signature = hashlib.sha256(
         json.dumps(signature_data, sort_keys=True, default=str, separators=(",", ":")).encode()
     ).hexdigest()

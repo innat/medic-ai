@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from math import gcd
 from typing import Any
 
 import keras
@@ -6,7 +7,8 @@ import numpy as np
 from keras import ops
 
 from medicai.transforms import Resize
-from medicai.utils.image import resize_volumes
+
+_INT32_MAX = 2**31 - 1
 
 
 def compute_zoom_factors(
@@ -60,18 +62,63 @@ def _resize_label_memberships(
 def _resize_memberships_linear(
     label: Any, shape: tuple[int, ...], class_ids: Sequence[int], *, batched: bool = False
 ) -> Any:
+    axes = []
+    denominator = largest_axis_denominator = 1
+    for axis, target in enumerate(shape, start=int(batched)):
+        source = label.shape[axis]
+        if source == target:
+            continue
+        divisor = gcd(source, target)
+        step, center = source // divisor, target // divisor
+        axis_denominator = 2 * center
+        if (
+            max(axis_denominator, (source - 1) * axis_denominator, (2 * target - 1) * step)
+            > _INT32_MAX
+        ):
+            raise ValueError("Label resampling axis is too large for int32 coordinates.")
+        # Compute half-pixel coordinates with a shared integer denominator.
+        indices = ops.arange(target, dtype="int32")
+        position = (2 * indices + 1) * step - center
+        position = ops.clip(position, 0, (source - 1) * axis_denominator)
+        lower = position // axis_denominator
+        upper = ops.minimum(lower + 1, source - 1)
+        weights_shape = [1] * len(label.shape)
+        weights_shape[axis] = target
+        right = ops.reshape(position % axis_denominator, weights_shape)
+        axes.append((axis, lower, upper, axis_denominator - right, right))
+        denominator *= axis_denominator
+        largest_axis_denominator = max(largest_axis_denominator, axis_denominator)
+
+    # For large 3D grids, split each numerator into high and low int32 parts.
+    # This keeps the threshold exact without requiring int64 on JAX.
+    base = denominator // _INT32_MAX + 1 if denominator > _INT32_MAX else 0
+    if base and (base - 1) * largest_axis_denominator > _INT32_MAX:
+        raise ValueError("Label resampling grid is too large for exact integer weights.")
+    threshold = (denominator + 1) // 2
     output_shape = (ops.shape(label)[0], *shape) if batched else shape
     resized = ops.zeros(output_shape, dtype=label.dtype)
     for class_id in sorted(set(class_ids)):
-        mask = ops.cast(ops.equal(label, class_id), "float32")
-        if len(shape) == 2:
-            membership = ops.image.resize(
-                mask[..., None], shape, interpolation="bilinear", data_format="channels_last"
-            )[..., 0]
+        numerator = ops.cast(ops.equal(label, class_id), "int32")
+        if base:
+            high = ops.zeros_like(numerator)
+            for weights in axes:
+                numerator = _blend_membership_axis(numerator, *weights)
+                high = _blend_membership_axis(high, *weights) + numerator // base
+                numerator = numerator % base
+            target_high, target_low = divmod(threshold, base)
+            qualifies = (high > target_high) | ((high == target_high) & (numerator >= target_low))
         else:
-            membership = resize_volumes(mask[None, ..., None], *shape)[0, ..., 0]
-        resized = ops.where(membership >= 0.5, ops.cast(class_id, label.dtype), resized)
+            for weights in axes:
+                numerator = _blend_membership_axis(numerator, *weights)
+            qualifies = numerator >= threshold
+        resized = ops.where(qualifies, ops.cast(class_id, label.dtype), resized)
     return resized
+
+
+def _blend_membership_axis(
+    values: Any, axis: int, lower: Any, upper: Any, left: Any, right: Any
+) -> Any:
+    return ops.take(values, lower, axis=axis) * left + ops.take(values, upper, axis=axis) * right
 
 
 def _resize_spatial(
