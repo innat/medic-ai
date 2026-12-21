@@ -860,3 +860,16 @@ The separate non-cascade BraTS regression had zero sampling replay mismatches,
 four optimizer updates with finite losses, exact reload on the checked patch,
 and source-grid segmentation and probability exports. Fit took 253 s, with a
 1.09 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+#### Ignore-Aware Patch Sampling
+
+[Kaggle v57](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/57)
+verified `4b31e8f`: 175 tests passed with no skips. The new fixtures covered
+annotated centers in native 2D, native 3D, and 2D slices from 3D volumes, using
+both stored indices and existing caches. Foreground priority, empty-pool
+fallback, and deterministic annotation subsampling were also checked.
+
+The no-ignore BraTS regression had zero sampling replay mismatches, four
+optimizer updates with finite losses, exact checkpoint reload on the checked
+patch, and source-grid segmentation and probability exports. Fit took 253 s,
+with a 1.02 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
