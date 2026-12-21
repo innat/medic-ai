@@ -930,8 +930,8 @@ pipeline = nnUNetPipeline(input_path=work_dir, intensity_augmentation=True)
 ```
 
 Enable this when reopening a preprocessed workspace to preview training patches
-with `dataset()` or to run `train()` with the built-in sampler. No new plan or
-cache is needed. After the spatial warp and final crop, the image-only recipe
+with `dataset()` or to run `train()` with the built-in sampler. After the
+spatial warp and final crop, the image-only recipe
 applies noise, blur, multiplicative brightness, contrast, simulated low
 resolution, and inverted and regular gamma, in that order. Labels and cascade
 priors only receive the joint spatial transforms. Validation and prediction
@@ -939,10 +939,12 @@ are unchanged. Keep the same setting when resuming a run; the effective recipe
 is saved in the training metadata. Use a different `output_path` if you want
 to preserve checkpoints from an earlier spatial-only run.
 
-Leave this off for datasets whose fingerprint requires a normalization-region
-mask. The current cache does not retain that mask, so opted-in training rejects
-these datasets rather than inferring a mask from segmentation labels. The
-previous spatial-only recipe is still the default.
+For datasets that use masked normalization, preprocessing saves the spatial
+mask it used for normalization. Patch sampling warps and mirrors it with the
+images and zeros out the invalid voxels only in the affected modalities after
+augmentation. If the cache predates this change, rerun `preprocess()`; the
+incremental rebuild refreshes masked cases without rebuilding unmasked caches.
+The spatial-only recipe remains the default.
 
 ## Current Limitations
 
@@ -965,8 +967,7 @@ previous spatial-only recipe is still the default.
   defaults; keep existing plans and checkpoints reusable.
 - Rotation and scaling are independently selected per patch and use one
   resampling pass when combined. Remaining augmentation gaps include the
-  exact scaling distribution, normalization-mask restoration during intensity
-  augmentation, and upstream cascade-specific label perturbations.
+  exact scaling distribution and upstream cascade-specific label perturbations.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in

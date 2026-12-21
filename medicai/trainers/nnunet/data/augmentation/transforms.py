@@ -76,6 +76,7 @@ class AugmentationPipeline:
         seed=None,
         jit_compile: bool | None = None,
         cascade: bool = False,
+        normalization_mask_channels: tuple[int, ...] = (),
     ):
         if config is None:
             config = AugmentationConfig()
@@ -89,6 +90,11 @@ class AugmentationPipeline:
         keys = ["image", "label"]
         if cascade:
             keys.append("previous_stage")
+        self.normalization_mask_channels = (
+            normalization_mask_channels if c.intensity_augmentation else ()
+        )
+        if self.normalization_mask_channels:
+            keys.append("normalization_mask")
         backend = keras.config.backend()
         if jit_compile is None:
             jit_compile = backend == "jax"
@@ -127,6 +133,9 @@ class AugmentationPipeline:
         if cascade:
             interpolation["previous_stage"] = "nearest"
             fill_values["previous_stage"] = 0.0
+        if self.normalization_mask_channels:
+            interpolation["normalization_mask"] = "nearest"
+            fill_values["normalization_mask"] = 0.0
         # Keep generator state on the same device as the CPU patch tensors.
         with keras.device("cpu"):
             affines, weights = [], []
@@ -180,8 +189,15 @@ class AugmentationPipeline:
             self.transform = Compose(spatial, jit_compile=jit_compile)
             self.patch_transform = Compose([*intensity, *flips], jit_compile=jit_compile)
             self.intensity_recipe = {
-                "version": 1, "jit_compile": jit_compile, "seed": seed, "stages": stages
+                "version": 1,
+                "jit_compile": jit_compile,
+                "seed": seed,
+                "stages": stages,
             }
+            if self.normalization_mask_channels:
+                self.intensity_recipe["normalization_mask_channels"] = (
+                    self.normalization_mask_channels
+                )
         else:
             self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
 
@@ -258,6 +274,7 @@ class AugmentationPipeline:
         patch_size=None,
         label_is_regions=False,
         previous_stage=None,
+        normalization_mask=None,
     ):
 
         with keras.device("cpu"):
@@ -270,6 +287,14 @@ class AugmentationPipeline:
             data = {"image": image_tensor, "label": label_tensor}
             if previous_stage is not None:
                 data["previous_stage"] = ops.convert_to_tensor(previous_stage[..., None], "float32")
+            if self.normalization_mask_channels:
+                if normalization_mask is None or tuple(normalization_mask.shape) != tuple(
+                    image_tensor.shape[:-1]
+                ):
+                    raise ValueError("A normalization mask matching the image patch is required.")
+                data["normalization_mask"] = ops.convert_to_tensor(
+                    normalization_mask[..., None], "float32"
+                )
             result = self.transform(data)
             output_size = tuple(patch_size or self.patch_size)
             patch = {
@@ -278,6 +303,13 @@ class AugmentationPipeline:
             if self.patch_transform is not None:
                 patch = self.patch_transform(patch).data
             image_result = patch["image"]
+            if self.normalization_mask_channels:
+                indices = ops.arange(ops.shape(image_result)[-1], dtype="int32")
+                masked = ops.convert_to_tensor(self.normalization_mask_channels, dtype="int32")
+                use_mask = ops.any(indices[:, None] == masked, axis=-1)
+                image_result = ops.where(
+                    (patch["normalization_mask"] <= 0.5) & use_mask, 0.0, image_result
+                )
             label_dtype = "float32" if label_is_regions else "int32"
             transformed_label = ops.cast(ops.round(patch["label"]), label_dtype)
             if label_without_channel:

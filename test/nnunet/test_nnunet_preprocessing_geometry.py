@@ -41,6 +41,28 @@ def test_thick_slice_preprocessing_does_not_choose_an_arbitrary_tied_axis():
     np.testing.assert_array_equal(tied, ordinary)
 
 
+def test_normalization_mask_uses_source_modalities_and_the_planned_grid(tmp_path):
+    first = np.zeros((3, 4, 3), dtype=np.float32)
+    second = np.zeros_like(first)
+    first[1, 1, 1] = 1
+    second[1, 2, 0] = 3
+    paths = [tmp_path / f"modality_{i}.npy" for i in range(2)]
+    for path, array in zip(paths, (first, second), strict=True):
+        np.save(path, array)
+    output = tmp_path / "case.npz"
+    preprocessing.preprocess_case(
+        paths, None, (2, 0.5, 1), ["z_score", "none"], {}, ["T1", "T2"], output,
+        do_crop=False, original_spacing_override=(1, 4, 1), image_layout="DHW",
+        transpose_forward=(1, 0, 2), separate_coarse_axis=True,
+        use_mask_for_norm={"T1": True, "T2": False},
+    )
+    expected = ((first != 0) | (second != 0)).transpose(1, 0, 2).repeat(2, axis=0).repeat(2, axis=1)
+    with np.load(output, allow_pickle=False) as archive:
+        assert archive["normalization_mask"].dtype == np.bool_
+        assert archive["normalization_mask"].shape == archive["image"].shape[:-1]
+        np.testing.assert_array_equal(archive["normalization_mask"], expected)
+
+
 def _loaded(data, affine=None, spacing=(1.0, 1.0, 1.0)):
     return data, affine if affine is not None else np.eye(4), None, spacing
 

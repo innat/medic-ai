@@ -27,7 +27,8 @@ class nnUNetDataset:
         case_files: Paths to preprocessed ``.npz`` cases containing ``image`` and
             ``label`` arrays. Images use ``HWC`` or ``DHWC`` layout; labels
             have matching spatial axes plus a channel axis for regions. Region
-            targets with ignore IDs append one valid-voxel channel.
+            targets with ignore IDs append one valid-voxel channel. Intensity
+            augmentation may also read a spatial ``normalization_mask``.
         batch_size: Planned number of patches per batch.
         patch_size: Initial spatial size sampled before augmentation. Two-dimensional
             patches are sampled from 3D cases one depth slice at a time.
@@ -85,7 +86,12 @@ class nnUNetDataset:
         self.case_cache_size = int(case_cache_size)
         self.previous_stage = previous_stage
         self.cascade_labels = getattr(net_cfg, "cascade_labels", ())
-        self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._read_normalization_mask = augment and bool(
+            getattr(augmentor, "normalization_mask_channels", ())
+        )
+        self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray, np.ndarray | None]] = (
+            OrderedDict()
+        )
         self._case_cache_lock = Lock()
 
         if not self.case_files:
@@ -114,7 +120,7 @@ class nnUNetDataset:
         """Return the configured number of batches per epoch."""
         return int(self.train_cfg.iters_per_epoch)
 
-    def _load_case(self, case_file: Path) -> tuple[np.ndarray, np.ndarray]:
+    def _load_case(self, case_file: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
         with self._case_cache_lock:
             cached = self._case_cache.get(case_file)
             if cached is not None:
@@ -130,6 +136,16 @@ class nnUNetDataset:
                 )
             image = np.array(archive["image"], dtype=np.float32, copy=True)
             label = np.array(archive["label"], copy=True)
+            mask = None
+            if self._read_normalization_mask:
+                if "normalization_mask" not in archive:
+                    raise ValueError(
+                        f"Case {case_file} has no normalization mask. "
+                        "Run pipeline.preprocess() to refresh the cache."
+                    )
+                mask = archive["normalization_mask"]
+                if mask.dtype != np.bool_ or mask.shape != image.shape[:-1]:
+                    raise ValueError(f"Case {case_file} has an invalid normalization mask.")
 
         if self.task_type == "region_based" and self.ignore_class_ids and self.net_cfg is not None:
             expected_channels = self.net_cfg.n_classes + 1
@@ -146,7 +162,7 @@ class nnUNetDataset:
                 label = label[..., None]
             label = np.concatenate((label, prior[..., None]), axis=-1)
 
-        case = (image, label)
+        case = (image, label, mask)
         if self.case_cache_size:
             # Keep decompression outside the lock shared by Grain reader threads.
             with self._case_cache_lock:
@@ -154,7 +170,10 @@ class nnUNetDataset:
                 self._case_cache.move_to_end(case_file)
                 while len(self._case_cache) > self.case_cache_size or (
                     len(self._case_cache) > 1
-                    and sum(x.nbytes + y.nbytes for x, y in self._case_cache.values())
+                    and sum(
+                        array.nbytes for case in self._case_cache.values()
+                        for array in case if array is not None
+                    )
                     > _CASE_CACHE_MAX_BYTES
                 ):
                     self._case_cache.popitem(last=False)
@@ -186,7 +205,7 @@ class nnUNetDataset:
     def _sample_patch(
         self, rng: Any, case_file: Path, slot: int
     ) -> tuple[np.ndarray, np.ndarray]:
-        image, label = self._load_case(case_file)
+        image, label, mask = self._load_case(case_file)
         spatial_rank = len(self.patch_size)
         source_rank = image.ndim - 1
         if source_rank not in (2, 3) or source_rank < spatial_rank:
@@ -270,6 +289,11 @@ class nnUNetDataset:
         image_patch = self._crop_and_pad(image, lower, patch_size, value=0).astype(
             np.float32, copy=False
         )
+        mask_kwargs = {}
+        if mask is not None:
+            if is_2d_from_3d:
+                mask = mask[depth]
+            mask_kwargs["normalization_mask"] = self._crop_and_pad(mask, lower, patch_size, value=0)
         label_pad_value = (
             min(self.ignore_class_ids)
             if self.ignore_class_ids and self.task_type != "region_based"
@@ -284,6 +308,7 @@ class nnUNetDataset:
                 image_patch, label_patch, prior_patch = self.augmentor(
                     image_patch, label_patch, patch_size=self.final_patch_size,
                     label_is_regions=self.task_type == "region_based", previous_stage=prior_patch,
+                    **mask_kwargs,
                 )
             return (
                 _append_previous_stage(np.asarray(image_patch), np.asarray(prior_patch), self.cascade_labels),
@@ -296,6 +321,7 @@ class nnUNetDataset:
                 label_patch,
                 patch_size=self.final_patch_size,
                 label_is_regions=self.task_type == "region_based",
+                **mask_kwargs,
             )
             image_patch = np.asarray(image_patch, dtype=np.float32)
             label_patch = np.asarray(label_patch)

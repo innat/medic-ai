@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from random import Random
 from threading import Event
 
 import numpy as np
@@ -73,8 +74,33 @@ def test_cache_hit_remains_valid_during_concurrent_eviction(tmp_path):
         assert paused.wait(timeout=5)
         second_load = pool.submit(dataset._load_case, second)
         for future, expected in ((first_load, 1), (second_load, 2)):
-            image, label = future.result(timeout=5)
+            image, label, mask = future.result(timeout=5)
             assert np.all(image == expected)
             assert np.all(label == expected)
+            assert mask is None
 
     assert list(dataset._case_cache) == [second]
+
+
+@pytest.mark.unit
+def test_normalization_mask_follows_the_sampled_slice_and_false_padding(tmp_path):
+    mask = np.zeros((2, 3, 4), dtype=bool)
+    mask[0, 1, :] = True
+    mask[1, :, 2] = True
+    image = np.where(mask, 3.0, 9.0).astype(np.float32)[..., None]
+    path = tmp_path / "case.npz"
+    np.savez_compressed(path, image=image, label=np.zeros(mask.shape), normalization_mask=mask)
+
+    class CaptureMask:
+        normalization_mask_channels = (0,)
+
+        def __call__(self, image, label, *, normalization_mask, **kwargs):
+            assert normalization_mask.dtype == np.bool_
+            assert normalization_mask.any() and not normalization_mask.all()
+            np.testing.assert_array_equal(normalization_mask, image[..., 0] == 3)
+            assert not label.any()
+            return image, label
+
+    dataset = nnUNetDataset([path], 1, (5, 6), CaptureMask(), TrainingConfig(), None)
+    for seed in (1, 2, 3):
+        dataset._sample_patch(Random(seed), path, 0)

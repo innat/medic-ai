@@ -109,8 +109,8 @@ class nnUNetPipeline:
             manifest_file: Manifest path. Defaults to ``input_path / "manifest.json"``.
             trainer: Trainer subclass or a model-free trainer recipe instance.
             intensity_augmentation: Opt into the experimental nnU-Net image
-                augmentation chain on final training patches. Not available
-                for datasets requiring normalization masks or custom training inputs.
+                augmentation chain on final training patches. Masked modalities
+                require a refreshed preprocessed cache. Applies only to built-in training inputs.
         """
         if not isinstance(intensity_augmentation, bool):
             raise TypeError("intensity_augmentation must be a boolean.")
@@ -656,6 +656,7 @@ class nnUNetPipeline:
         properties_dir = prep_dir / plan.preprocessed_properties_dirname
         identity = list(range(len(plan.transpose_forward)))
         separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
+        cases_with_masks = set()
         for case_id in manifest_ids:
             path = properties_dir / f"{case_id}.json"
             try:
@@ -677,6 +678,8 @@ class nnUNetPipeline:
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "
                     f"Run pipeline.preprocess(configurations={configuration!r}) again."
                 )
+            if getattr(properties, "has_normalization_mask", False):
+                cases_with_masks.add(cached[case_id])
         case_ids = [normalize_case_id(case_id) for case_id in manifest_ids]
         if len(set(case_ids)) != len(case_ids):
             raise ValueError("Manifest case IDs must be unique after split normalization.")
@@ -743,6 +746,13 @@ class nnUNetPipeline:
         if num_threads < 1:
             raise ValueError("num_threads must be positive.")
 
+        mask_channels = ()
+        if self._intensity_augmentation:
+            fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
+            mask_channels = tuple(
+                index for index, modality in enumerate(fingerprint.modalities)
+                if fingerprint.use_mask_for_norm.get(modality, False)
+            )
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 intensity_augmentation=self._intensity_augmentation,
@@ -756,18 +766,19 @@ class nnUNetPipeline:
             spacing=net_cfg.target_spacing,
             seed=seed if self._intensity_augmentation else None,
             cascade=previous_stage is not None,
+            normalization_mask_channels=mask_channels,
         )
 
         validation_cfg = copy(train_cfg)
         validation_cfg.iters_per_epoch = validation_batches
 
         def _create_dataset(file_list, augment=True, *, num_epochs=1):
-            if augment and self._intensity_augmentation:
-                fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
-                if any(fingerprint.use_mask_for_norm.values()):
+            if augment and mask_channels:
+                missing_masks = [path.stem for path in file_list if path not in cases_with_masks]
+                if missing_masks:
                     raise ValueError(
-                        "Intensity augmentation requires valid-image masks for this dataset. "
-                        "The current cache does not retain them; use intensity_augmentation=False."
+                        f"Intensity augmentation requires normalization masks for {missing_masks}. "
+                        f"Run pipeline.preprocess(configurations={cache_configuration!r}) to refresh the cache."
                     )
             patch_dataset = nnUNetDataset(
                 case_files=list(file_list),

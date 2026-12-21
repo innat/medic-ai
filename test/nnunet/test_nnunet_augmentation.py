@@ -207,3 +207,36 @@ def test_full_intensity_recipe_replays_on_selected_backend(patch):
         assert a.shape == image.shape and np.isfinite(a).all()
         results.append(a)
     assert not np.array_equal(*results)
+
+
+def test_mask_is_mirrored_and_applied_only_to_selected_modalities_and_not_targets():
+    config = AugmentationConfig(
+        intensity_augmentation=True,
+        p_rotation=0,
+        p_scale=0,
+        p_mirror=1,
+        mirror_axes=(1,),
+        p_noise=0,
+        p_blur=0,
+        p_brightness=0,
+        p_contrast=0,
+        p_low_resolution=0,
+        p_inverted_gamma=0,
+        p_gamma=0,
+    )
+    augment = AugmentationPipeline(
+        config,
+        patch_size=(2, 4),
+        normalization_mask_channels=(0,),
+        seed=7,
+        jit_compile=False,
+    )
+    image = np.ones((2, 4, 2), dtype=np.float32) * 5
+    mask = np.array([[False, True, True, False], [True, False, False, False]])
+    labels = np.array([[1, 0, 0, 0], [0, 0, 1, 0]], dtype=np.int32)
+    image_out, label_out = map(
+        ops.convert_to_numpy, augment(image, labels, normalization_mask=mask)
+    )
+    np.testing.assert_array_equal(image_out[..., 0], 5 * mask[:, ::-1])
+    np.testing.assert_array_equal(image_out[..., 1], image[..., 1])
+    np.testing.assert_array_equal(label_out, labels[:, ::-1])

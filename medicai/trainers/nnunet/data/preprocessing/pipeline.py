@@ -218,10 +218,12 @@ def _normalize_and_resample_images(
     *,
     separate_coarse_axis=False,
     image_resampling: str = "linear",
+    normalization_mask: np.ndarray | None = None,
 ):
     """Apply the same modality normalization and spacing in training and inference."""
     use_mask_for_norm = use_mask_for_norm or {}
-    global_mask = np.any(image_stack != 0, axis=-1) if any(use_mask_for_norm.values()) else None
+    if normalization_mask is None and any(use_mask_for_norm.values()):
+        normalization_mask = np.any(image_stack != 0, axis=-1)
     normalized_channels = []
     for index, modality in enumerate(modalities):
         scheme = normalization_schemes[index] if index < len(normalization_schemes) else "z_score"
@@ -229,7 +231,7 @@ def _normalize_and_resample_images(
         normalizer = get_normalizer(
             scheme, stats=intensity_stats.get(modality), use_mask_for_norm=use_mask
         )
-        kwargs = {"mask": global_mask} if use_mask else {}
+        kwargs = {"mask": normalization_mask} if use_mask else {}
         normalized_channels.append(normalizer(image_stack[..., index], **kwargs))
     resampled = _resample_channels(
         normalized_channels,
@@ -642,6 +644,9 @@ def preprocess_case(
     planned_source_spacing = [original_spacing[i] for i in order]
     shape_after_cropping = get_spatial_shape(image_stack, spatial_dims)
 
+    normalization_mask = (
+        np.any(image_stack != 0, axis=-1) if any((use_mask_for_norm or {}).values()) else None
+    )
     image_stack = _normalize_and_resample_images(
         image_stack=image_stack,
         original_spacing=planned_source_spacing,
@@ -653,6 +658,7 @@ def preprocess_case(
         use_mask_for_norm=use_mask_for_norm,
         separate_coarse_axis=separate_coarse_axis,
         image_resampling=image_resampling,
+        normalization_mask=normalization_mask,
     )
 
     if label is not None:
@@ -702,6 +708,19 @@ def preprocess_case(
     }
     if label is not None:
         save_dict["label"] = label.astype(np.int64)
+    if normalization_mask is not None:
+        if configuration == "2d" and spatial_dims == 3:
+            coarse_axis = 0
+        else:
+            coarse_axis = (
+                _coarse_axis(planned_source_spacing, target_spacing) if separate_coarse_axis else None
+            )
+        save_dict["normalization_mask"] = _resize_spatial(
+            normalization_mask[..., None].astype(np.float32),
+            tuple(shape_after_resampling),
+            nearest=True,
+            coarse_axis=coarse_axis,
+        )[..., 0].astype(bool)
     save_npz(save_dict, output_path)
 
     properties = PreprocessedCaseProperties(
@@ -745,6 +764,7 @@ def preprocess_case(
         separate_coarse_axis=separate_coarse_axis,
         label_aware_resampling=label_class_ids is not None,
         image_resampling=image_resampling,
+        has_normalization_mask=normalization_mask is not None,
     )
     properties.to_json(properties_output_path)
 
@@ -808,6 +828,9 @@ def _process_item_helper(
         signature_data["separate_coarse_axis"] = True
     if plan.image_resampling != "linear":
         signature_data["image_resampling"] = plan.image_resampling
+    needs_mask = any(fingerprint.use_mask_for_norm.values())
+    if needs_mask:
+        signature_data["normalization_mask_version"] = 1
     label_class_ids = None
     if plan.label_aware_resampling:
         label_class_ids = tuple(
@@ -827,6 +850,8 @@ def _process_item_helper(
             cached = PreprocessedCaseProperties.from_json(properties_output_path)
             with np.load(output_path, allow_pickle=False) as cache:
                 valid_cache = "image" in cache and "spacing" in cache
+                if needs_mask:
+                    valid_cache &= cached.has_normalization_mask and "normalization_mask" in cache
             if (
                 cached.cache_signature == cache_signature
                 and cached.image_resampling == plan.image_resampling

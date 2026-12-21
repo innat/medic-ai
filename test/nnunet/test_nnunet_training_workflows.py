@@ -190,16 +190,27 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(tmp_path, monkeyp
 
 
 @pytest.mark.integration
-def test_intensity_opt_in_rejects_a_cache_without_required_mask(tmp_path, monkeypatch):
+def test_intensity_opt_in_requires_and_uses_cached_normalization_mask(tmp_path, monkeypatch):
     pytest.importorskip("grain")
     open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
     pipeline = open_pipeline(intensity_augmentation=True)
     fingerprint = json.loads(pipeline.fingerprint_path.read_text())
     fingerprint["use_mask_for_norm"] = {"T1": True}
     pipeline.fingerprint_path.write_text(json.dumps(fingerprint))
-    with pytest.raises(ValueError, match="valid-image masks"):
+    with pytest.raises(ValueError, match="normalization masks"):
         pipeline.dataset(cross_validation=cv)
     images, _ = next(iter(pipeline.dataset(split="validation", cross_validation=cv, num_threads=1)))
+    assert np.isfinite(images).all()
+    report = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]["2d"]
+    assert len(report["processed_cases"]) == 3
+    with np.load(pipeline.preprocessed_dir / "2d" / "case_00.npz") as archive:
+        mask = archive["normalization_mask"]
+        assert mask.dtype == np.bool_
+        assert mask.shape == archive["image"].shape[:-1]
+        assert mask.all()
+    second = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]["2d"]
+    assert len(second["skipped_cases"]) == 3
+    images, _ = next(iter(pipeline.dataset(cross_validation=cv, num_threads=1)))
     assert np.isfinite(images).all()
 
 

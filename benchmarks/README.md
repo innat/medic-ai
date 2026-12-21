@@ -455,3 +455,27 @@ first, then spline; warm times are medians of five calls.
 Keep linear as the default and cubic spline as an opt-in for closer upstream
 interpolation. This benchmark measures only the image-resampling cost on one
 case; it does not establish whether either recipe improves segmentation quality.
+
+### Matched BraTS Augmentation Profile
+
+With JAX, `psutil`, `scikit-image`, and `medicai[nnunet]`, prepare a shared cache
+and run each loader in a fresh process:
+
+```bash
+export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --dataset-root /data/brats2020 --force-masks
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --recipe spatial --output spatial.json
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --recipe intensity --output intensity.json
+```
+
+The benchmark uses three real BraTS cases, one reader thread, the planner's
+3D full-resolution patch and batch sizes, and identical sampling and spatial
+seeds. The spatial baseline uses the same post-crop mirroring boundary to
+avoid differences on odd crop offsets. Confirm that the target digests match
+before comparing warm batch times and sampled process RSS. `--force-masks`
+exercises all four modalities' mask handling rather than relying on the
+fingerprint heuristic. This is a CPU loader profile, not a model fit or a
+segmentation-quality test.
