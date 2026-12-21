@@ -553,3 +553,25 @@ The composed timing excludes spatial transforms, masking, patch sampling,
 prefetching, and disk reads; isolated medians are not a loader breakdown and
 should not be added together. `--synthetic --patch-size 12 16 16` is available
 for a small profiler smoke check.
+
+[Kaggle v43](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/43)
+profiled `BraTS20_Training_001` at `a473692` on JAX 0.12.1 (CPU, JIT enabled).
+Each normal-gate run timed 24 warm calls; each forced-active run timed six.
+The intensity recipe order and thick-axis regression test passed.
+
+| Stage | Normal median (ms) | Unchanged calls | Unchanged median (ms) | Forced-active median (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian noise | 232.0 | 22/24 | 231.8 | 239.7 |
+| Gaussian blur | 29.0 | 20/24 | 28.5 | 201.4 |
+| Multiplicative brightness | 15.9 | 18/24 | 16.0 | 14.9 |
+| Contrast | 63.4 | 20/24 | 63.2 | 68.5 |
+| Simulated low resolution | 14.1 | 18/24 | 13.5 | 80.3 |
+| Inverted gamma | 141.4 | 20/24 | 141.4 | 143.5 |
+| Gamma | 116.0 | 15/24 | 115.1 | 116.2 |
+
+The composed image-only recipe took a median of 485.5 ms per warm patch and
+3.30 s on its first call. Gaussian noise is the first optimization candidate:
+the current implementation generates full-patch noise even when the stage is
+skipped, and those calls took nearly as long as forced-active ones. The next
+comparison should preserve seeded behavior and rerun the matched loader
+benchmark before attributing any end-to-end speedup to this change.
