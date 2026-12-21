@@ -1,3 +1,4 @@
+from math import sqrt
 from typing import Any
 
 from keras import backend, ops
@@ -254,6 +255,64 @@ def _resize_cubic(tensor: Any, target_shape: Any, *, align_corners: bool = False
             interpolated = interpolated + samples * ops.reshape(weight, broadcast)
         result = interpolated
     return ops.cast(result, original_dtype)
+
+
+def _resize_cubic_spline(tensor: Any, target_shape: tuple[int, ...]) -> Any:
+    """Prototype an edge-extended order-3 spline resize on the caller's device.
+
+    Accepts floating BHWC or BDHWC tensors. Each spatial axis is prefiltered
+    and sampled at half-pixel coordinates; batch and channels are untouched.
+    Uses a truncated inverse spline filter, without antialiasing or clipping.
+    """
+    if len(target_shape) not in (2, 3) or len(tensor.shape) != len(target_shape) + 2:
+        raise ValueError("Cubic spline resize expects BHWC or BDHWC with a matching target shape.")
+    if any(size <= 0 for size in target_shape):
+        raise ValueError("Cubic spline resize requires positive output sizes.")
+    original_dtype = backend.standardize_dtype(tensor.dtype)
+    if original_dtype not in {"float16", "bfloat16", "float32", "float64"}:
+        raise ValueError("Cubic spline interpolation requires floating-point input.")
+    dtype = "float64" if original_dtype == "float64" else "float32"
+    radius = 28 if dtype == "float64" else 16
+    pole = sqrt(3.0) - 2.0
+    # The inverse of the cubic spline's [1, 4, 1] / 6 sample stencil decays
+    # geometrically. Truncate its impulse response for a device-portable FIR.
+    weights = [sqrt(3.0) * pole ** abs(i) for i in range(-radius, radius + 1)]
+    kernel = ops.reshape(ops.convert_to_tensor(weights, dtype=dtype), (-1, 1, 1))
+    result = ops.cast(tensor, dtype)
+    for axis, size in enumerate(target_shape, start=1):
+        if result.shape[axis] == size:
+            continue
+        if result.shape[axis] == 1:
+            result = ops.repeat(result, size, axis=axis)
+        else:
+            result = _resize_cubic_spline_axis(result, axis, size, kernel, radius)
+    return ops.cast(result, original_dtype)
+
+
+def _resize_cubic_spline_axis(
+    tensor: Any, axis: int, target_size: int, kernel: Any, radius: int
+) -> Any:
+    order = (*(i for i in range(len(tensor.shape)) if i != axis), axis)
+    permuted = ops.transpose(tensor, order)
+    shape = ops.shape(permuted)
+    source = shape[-1]
+    lines = ops.reshape(permuted, (-1, source, 1))
+    # Keep two extra coefficients per side. Interior coefficients alone
+    # cannot evaluate the spline at half-pixel coordinates near the edges.
+    samples = ops.arange(-radius - 2, source + radius + 2, dtype="int32")
+    extended = ops.take(lines, ops.clip(samples, 0, source - 1), axis=1)
+    coefficients = ops.conv(extended, kernel, padding="valid", data_format="channels_last")
+
+    grid = (2 * ops.arange(target_size, dtype="int32") + 1) * source - target_size
+    divisor = 2 * target_size
+    base = grid // divisor
+    fraction = ops.cast(grid % divisor, tensor.dtype) / divisor
+    resized = 0.0
+    for offset, weight in zip((-1, 0, 1, 2), _cubic_bspline_weights(fraction), strict=True):
+        values = ops.take(coefficients, base + offset + 2, axis=1)
+        resized = resized + values * ops.reshape(weight, (1, target_size, 1))
+    permuted = ops.reshape(resized, (*shape[:-1], target_size))
+    return ops.transpose(permuted, tuple(order.index(i) for i in range(len(order))))
 
 
 def resize_volumes(

@@ -3,12 +3,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from keras import device
+from keras import config, device
 from keras import ops
 from scipy.interpolate import BSpline
+from scipy.ndimage import zoom
 
+from medicai.utils import image as image_utils
 from medicai.utils.image import resample_displacement_field, resize_volumes
-
 
 _VTK_CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "tricubic_vtk.json").read_text(encoding="utf-8")
@@ -92,6 +93,77 @@ def numpy_tricubic_reference(volumes, target_shape, align_corners=False):
             for x, wx in axes[2]
         )
     return output
+
+
+def scipy_image_spline_reference(images, shape):
+    scale = tuple(new / old for old, new in zip(images.shape[1:-1], shape, strict=True))
+    return np.stack(
+        [
+            np.stack(
+                [
+                    zoom(image[..., channel], scale, order=3, mode="nearest", grid_mode=True)
+                    for channel in range(image.shape[-1])
+                ],
+                axis=-1,
+            )
+            for image in images
+        ]
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("spatial_shape", "target"),
+    [((5, 7), (11, 4)), ((4, 3, 7), (5, 6, 3)), ((1, 4, 5), (3, 1, 8))],
+    ids=["2d", "3d", "singleton-axes"],
+)
+def test_cubic_image_spline_matches_prefiltered_scipy(spatial_shape, target):
+    images = np.random.default_rng(7).normal(size=(2, *spatial_shape, 2)).astype(np.float32)
+    actual = image_utils._resize_cubic_spline(as_tensor(images), target)
+    expected = scipy_image_spline_reference(images, target)
+    np.testing.assert_allclose(ops.convert_to_numpy(actual), expected, atol=4e-6, rtol=4e-6)
+    assert actual.dtype == as_tensor(images).dtype
+
+
+@pytest.mark.unit
+def test_cubic_image_spline_preserves_edge_impulse_and_constant():
+    images = np.full((1, 5, 6, 2), -2, dtype=np.float32)
+    images[0, 0, 0, 0] = 3
+    target = (11, 13)
+    actual = ops.convert_to_numpy(image_utils._resize_cubic_spline(as_tensor(images), target))
+    expected = scipy_image_spline_reference(images, target)
+    np.testing.assert_allclose(actual, expected, atol=4e-6, rtol=4e-6)
+    np.testing.assert_allclose(actual[..., 1], -2, atol=1e-6)
+
+
+@pytest.mark.unit
+def test_cubic_image_spline_jax_jit_matches_scipy():
+    if config.backend() != "jax":
+        pytest.skip("This test verifies JAX compilation.")
+    import jax
+
+    data = np.arange(24, dtype=np.float32).reshape(1, 2, 3, 4, 1)
+    target = (4, 5, 3)
+    resize_spline = jax.jit(lambda x: image_utils._resize_cubic_spline(x, target))
+    actual = ops.convert_to_numpy(resize_spline(as_tensor(data)))
+    np.testing.assert_allclose(
+        actual, scipy_image_spline_reference(data, target), atol=4e-6, rtol=4e-6
+    )
+
+
+@pytest.mark.gpu
+def test_cubic_image_spline_matches_scipy_on_gpu():
+    data = np.random.default_rng(7).normal(size=(1, 5, 8, 7, 2)).astype(np.float32)
+    target = (7, 11, 4)
+    with device("gpu:0"):
+        output = image_utils._resize_cubic_spline(as_tensor(data), target)
+    assert any(name in str(output.device).lower() for name in ("cuda", "gpu"))
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(output),
+        scipy_image_spline_reference(data, target),
+        atol=5e-6,
+        rtol=5e-6,
+    )
 
 
 @pytest.mark.unit

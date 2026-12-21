@@ -365,3 +365,25 @@ integer half-pixel weights, [v38](https://www.kaggle.com/code/ipythonx/medicai-n
 passed all 27 tests on a T4 at revision `d98084f`. The original eager and
 JIT CUDA assertions, both VTK fixtures, and the new midpoint and
 large-denominator tests passed without skips.
+
+### Prefiltered Cubic Spline Prototype
+
+The private Keras prototype uses a separable prefilter and cubic B-spline
+sampling. It is distinct from the shared Keys convolution, and nnU-Net
+plans still use linear image interpolation. To compare each plane and the
+whole volume with upstream-style scikit-image resize, install `scikit-image`
+in the benchmark environment and run:
+
+```bash
+python -m benchmarks.nnunet_spline_reference path/to/image.nii.gz --target-shape 21 256 288 --device cpu
+```
+
+The report includes maximum error and RMSE in normalized units, plus warm
+Keras wall time including readback. `--device gpu` requires an actual GPU
+result and does not change preprocessing defaults.
+
+On JAX CPU, `prostate_00` with `0.6 x 0.6 x 4.0 mm` source spacing matched
+scikit-image within `1.91e-6` in-plane and `1.67e-6` over the full volume.
+The two-modal input was resized to `15 x 256 x 288` and `21 x 256 x 288`,
+respectively. These comparisons apply upstream-style clipping after the
+prototype's unclipped interpolation.
