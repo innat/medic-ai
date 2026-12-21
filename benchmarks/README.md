@@ -516,3 +516,21 @@ budget is eight training and two validation batches per recipe. Each run
 reopens the final checkpoint, checks patch predictions against the in-memory
 model, and exports the held-out case on its original NIfTI grid. This checks
 workflow compatibility; the measured losses do not establish higher quality.
+
+[Kaggle v42](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/42)
+passed at `c233d73` on JAX 0.12.1 with mixed float16 on one Tesla T4. Both
+recipes used `128 x 128 x 128` patches, batch size two, and matching initial
+weights, folds, network, and compile settings. The shared cache retained
+normalization masks for all four modalities.
+
+| Recipe | Fit time | Peak JAX GPU allocator | Train loss | Validation loss |
+| --- | ---: | ---: | ---: | ---: |
+| Spatial only | 237.25 s | 5.027 GiB | 1.7234 | 1.7145 |
+| Intensity and mask restoration | 248.94 s | 5.027 GiB | 1.7198 | 1.7172 |
+
+Each run completed eight optimizer updates and two validation batches. Both
+reloaded the final weights with zero patch-prediction error and exported the
+held-out case on its original `240 x 240 x 155` NIfTI grid and affine. Fit time
+includes compilation. The roughly 5% increase in this short fit is not a
+steady-state throughput estimate, and the small loss differences are not
+evidence of segmentation quality. Intensity augmentation remains opt-in.
