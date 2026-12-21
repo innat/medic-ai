@@ -781,3 +781,11 @@ cover a closest voxel that loses the weighted vote, constant ignore padding,
 and a nearest-neighbor tie in both 2D and 3D. These compare label values, not
 segmentation quality. Pre-encoded region targets and normalization masks
 still use nearest-neighbor warping.
+
+[Kaggle v52](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/52)
+verified categorical warping at `742cc28`. All 18 affine, label-warp, and
+sampling tests passed. Using three real BraTS cases with temporary binary
+tumor masks, the JAX CPU probe found zero mismatches in all four crop-only
+and all four augmented batches after two extra reads or a switch from one
+reader thread to three. This verifies the binary loader path; it does not
+measure training throughput or establish overlapping-region parity.
