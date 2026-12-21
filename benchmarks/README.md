@@ -676,3 +676,24 @@ and batches prefetched but never consumed. Use
 on those same batches in order. Reports include per-batch tensor digests.
 Capture/replay timings are diagnostic only: hashing and writing the batches
 add overhead and should not be included in a throughput comparison.
+
+#### Fit Batch Diagnosis
+
+[Kaggle v48](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/48)
+repeated the live comparison and ran two fresh fits on the exact same
+captured baseline batches. All four fits started with identical weights,
+completed eight updates and two validation batches, and reloaded with zero
+patch-prediction error. Both batch trace tests passed.
+
+| Comparison | Consumed inputs | Mean absolute export difference | Max absolute export difference |
+| --- | --- | ---: | ---: |
+| Original vs. gated live fit | First of eight train batches differed in images and every target head; all other batches matched | 0.0002463 | 0.01148 |
+| Fixed replay A vs. B | All eight train and two validation batches matched byte-for-byte | 0.00004144 | 0.001430 |
+
+The fixed-input fits still produced different final weight hashes, so the
+JAX mixed-float16 training path on this T4 was not bitwise reproducible even
+with identical inputs. The first live mismatch also affected the final and
+auxiliary labels, which the intensity stages do not modify. This shows an
+input difference as well, but does not identify its source. Trace the first
+batch's sampled case IDs, crop coordinates, and spatial transforms, including
+any earlier adapter reads, before changing augmentation or sampler behavior.
