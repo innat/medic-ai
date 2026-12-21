@@ -641,6 +641,10 @@ images, labels = next(iter(train_data))
 `"validation"`), `fold` selects its fold (default `0`), `cross_validation`
 supplies the reusable `CrossValidationConfig`, `configuration` selects a
 planned configuration, and `num_threads`/`seed` control the PyGrain stream.
+Case and crop selection use the seed and batch's epoch slot, so adapter probes
+and reader scheduling do not change those choices. Augmentation still uses
+separate random state; this does not guarantee byte-identical augmented batches
+or GPU training across runs.
 Pass the same `cross_validation` object and `fold` to `train()` to inspect its
 exact training fold. Batch size and epoch iteration count come from the
 plan/sampler, not user arguments.

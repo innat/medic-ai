@@ -880,7 +880,7 @@ class nnUNetPipeline:
                 configuration passed to :meth:`train` to inspect its fold.
             configuration: Planned configuration such as ``"3d_fullres"``.
             num_threads: PyGrain reader threads.
-            seed: Seed used to shuffle training batches.
+            seed: Seed for patch selection and training shuffle order.
 
         Returns:
             PyGrain iterator yielding ``(image_batch, label_batch)`` pairs.

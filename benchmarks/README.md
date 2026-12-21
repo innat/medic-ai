@@ -697,3 +697,21 @@ auxiliary labels, which the intensity stages do not modify. This shows an
 input difference as well, but does not identify its source. Trace the first
 batch's sampled case IDs, crop coordinates, and spatial transforms, including
 any earlier adapter reads, before changing augmentation or sampler behavior.
+
+#### Grain Read-Order Probe
+
+On a preprocessed BraTS workspace, compare seeded batches with and without
+an extra two-batch probe and with a different Grain reader thread count:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_sampling_probe \
+  --work-dir /tmp/brats-profile --report sampling_probe.json
+```
+
+The crop-only run disables spatial and intensity transforms; the augmented run
+uses the opt-in intensity recipe with its normal spatial transforms. In the local
+synthetic-cache smoke, all four crop-only batches matched in both comparisons
+after keying case and crop selection by seed and epoch slot. All four fully
+augmented batches still differed in both comparisons. This probe verifies inputs,
+not GPU determinism or throughput, and does not identify the exact cause of the
+historical first-batch mismatch.

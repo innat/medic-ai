@@ -203,7 +203,7 @@ class nnUNetDataset:
         return cropped
 
     def _sample_patch(
-        self, rng: Any, case_file: Path, slot: int
+        self, rng: random.Random, case_file: Path, slot: int
     ) -> tuple[np.ndarray, np.ndarray]:
         image, label, mask = self._load_case(case_file)
         spatial_rank = len(self.patch_size)
@@ -247,8 +247,8 @@ class nnUNetDataset:
         }
 
         if force_foreground and locations_by_class:
-            class_key = random.choice(list(locations_by_class))
-            location = random.choice(locations_by_class[class_key])
+            class_key = rng.choice(list(locations_by_class))
+            location = rng.choice(locations_by_class[class_key])
             if len(location) != source_rank:
                 raise ValueError(
                     f"Expected {source_rank}D foreground coordinates, got {location} in {case_file}."
@@ -328,14 +328,17 @@ class nnUNetDataset:
 
         return image_patch, label_patch
 
-    def __getitem__(
-        self, index: int
+    def __getitem__(self, index: int) -> tuple[np.ndarray, np.ndarray | dict[str, np.ndarray]]:
+        """Sample one batch using the batch index and the default seed."""
+        return self._sample_batch(index, seed=0)
+
+    def _sample_batch(
+        self, index: int, *, seed: int
     ) -> tuple[np.ndarray, np.ndarray | dict[str, np.ndarray]]:
-        """Sample one batch of patches; ``index`` identifies a batch slot in the epoch."""
+        rng = random.Random(f"{seed}:{index}")
         batch_images = []
         batch_labels = []
         for slot in range(self.batch_size):
-            rng = random
             case_file = rng.choice(self.case_files)
             image, label = self._sample_patch(rng, case_file, slot)
             batch_images.append(image)
@@ -375,17 +378,24 @@ class nnUNetDataset:
             ).astype(labels.dtype, copy=False)
         return targets
 
+
 class PatchBatchSource:
     """Expose an nnU-Net patch dataset as a Grain random-access source."""
 
-    def __init__(self, patch_dataset: nnUNetDataset) -> None:
+    def __init__(self, patch_dataset: nnUNetDataset, *, seed: int = 0) -> None:
         self.patch_dataset = patch_dataset
+        self.seed = seed
 
     def __len__(self) -> int:
         return len(self.patch_dataset)
 
     def __getitem__(self, index: int) -> Any:
-        return self.patch_dataset[index]
+        return self.patch_dataset._sample_batch(index, seed=self.seed)
+
+    def _sample_epoch_slot(self, index: int, slot: int) -> Any:
+        # Keep the shuffled slot but include the epoch in its sampling key.
+        epoch, _ = divmod(index, len(self))
+        return self[epoch * len(self) + slot]
 
 
 def build_pygrain_dataset(
@@ -401,7 +411,7 @@ def build_pygrain_dataset(
     Args:
         patch_dataset: Random-access dataset yielding complete batches.
         shuffle: Whether to shuffle batch order.
-        seed: Grain shuffle seed.
+        seed: Seed for case/crop selection and Grain shuffle order.
         num_threads: Number of Grain reader threads.
         num_epochs: Number of epochs to sample from the source. When shuffling,
             Grain reseeds the shuffle on each repeat.
@@ -425,12 +435,13 @@ def build_pygrain_dataset(
             "`pip install 'medicai[nnunet]'` or `pip install grain`."
         ) from exc
 
-    dataset = pygrain.MapDataset.source(PatchBatchSource(patch_dataset))
+    source = PatchBatchSource(patch_dataset, seed=seed)
+    dataset = pygrain.MapDataset.range(len(source))
     if shuffle:
         dataset = dataset.shuffle(seed=seed)
     if num_epochs > 1:
         dataset = dataset.repeat(num_epochs)
-    return dataset.to_iter_dataset(
+    return dataset.map_with_index(source._sample_epoch_slot).to_iter_dataset(
         read_options=pygrain.ReadOptions(num_threads=num_threads)
     )
 
