@@ -947,3 +947,8 @@ updates with finite losses, checkpoint reload matched exactly on the checked
 patch, and segmentation and probability exports matched the source NIfTI grid.
 Fit took 264 s, with a 1.15 s median warm batch interval and 5.0 GiB peak JAX
 GPU allocation.
+
+[Eager v7](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/7)
+passed 110 tests per CPU backend on TensorFlow and PyTorch, including Dice
+aggregation, masked cross-entropy, and mixed-precision accumulation. Two
+GPU-only cascade tests were deselected per backend.

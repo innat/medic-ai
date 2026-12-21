@@ -421,7 +421,7 @@ class TrainingConfig:
         gradient_accumulation_steps=1,
         deep_supervision=True,
         ds_loss_weights=None,
-        use_ema=True,
+        use_ema=False,
         ema_momentum=0.9999,
         use_fg_oversampling=True,
         checkpoint_dir="outputs",

@@ -730,6 +730,9 @@ weights cannot resume under the new defaults; use a new output directory.
 Existing checkpoints can still be loaded for inference. Recovery restores
 Keras model/optimizer progress, but PyGrain/Python sampling RNG and arbitrary
 callback state are not guaranteed to resume exactly.
+Runs created with the previous Keras SGD default must be resumed with their
+original implementation: the upstream-aligned optimizer stores a different
+momentum buffer. Use a new output directory to train with the new defaults.
 
 ## Compile And Fit Controls
 
@@ -754,6 +757,15 @@ arguments are passed to Keras compilation, including `optimizer`, `loss`, `metri
 `optimizer` replaces that nnU-Net default. Omitted values use the defaults for
 the task's label contract. A custom optimizer also disables the default
 polynomial learning-rate schedule.
+
+The default optimizer uses SGD with initial learning rate `0.01`, Nesterov
+momentum `0.99`, coupled weight decay `3e-5`, and global gradient clipping at
+`12`. It clips the data gradients before adding decay and stores momentum
+independently of the learning rate. The epoch-wise polynomial schedule uses
+exponent `0.9` and the requested epoch count as its horizon. EMA is off by
+default. To choose another update rule or use EMA, pass a Keras optimizer to
+`compile(optimizer=...)`; pass a learning-rate callback to `train()` to control
+the schedule separately.
 With deep supervision, default loss weights halve at each lower resolution,
 the coarsest auxiliary head has zero weight, and the remaining weights sum to
 one. A lone `final` head keeps its full weight. The auxiliary outputs and targets

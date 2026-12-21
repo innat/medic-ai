@@ -842,7 +842,6 @@ class nnUNetPipeline:
             n_epochs=1000,
             iters_per_epoch=_DEFAULT_STEPS_PER_EPOCH,
             checkpoint_dir=str(self.output_path),
-            use_ema="optimizer" not in kwargs or kwargs["optimizer"] is None,
         )
         compile_kwargs = dict(kwargs)
         if compile_kwargs.get("optimizer") is None:

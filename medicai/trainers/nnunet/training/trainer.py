@@ -14,6 +14,7 @@ from medicai.trainers.nnunet.training.categorical_targets import (
     _SparseTargetDiceMetric,
 )
 from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
+from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
 from medicai.trainers.nnunet.training.region_targets import _MaskedRegionDiceMetric
 from medicai.trainers.nnunet.training.specs import OutputSpec
 
@@ -306,8 +307,8 @@ class nnUNetTrainer:
             return f"val_final_{metric_name}"
         return f"val_{metric_name}"
 
-    def _default_optimizer(self):
-        """Create the internal nnU-Net default Keras optimizer."""
+    def _default_optimizer(self) -> _NNUNetSGD:
+        """Create standard nnU-Net SGD using Keras optimizer state management."""
         cfg = self.cfg
         optimizer_kwargs = {
             # Run signatures should not depend on Keras' process-local name counter.
@@ -315,7 +316,7 @@ class nnUNetTrainer:
             "learning_rate": cfg.lr,
             "momentum": cfg.momentum,
             "nesterov": cfg.nesterov,
-            "weight_decay": cfg.weight_decay,
+            "coupled_weight_decay": cfg.weight_decay,
             "global_clipnorm": 12.0,
             "use_ema": cfg.use_ema,
             "ema_momentum": cfg.ema_momentum,
@@ -326,7 +327,7 @@ class nnUNetTrainer:
             optimizer_kwargs["gradient_accumulation_steps"] = cfg.gradient_accumulation_steps
         elif cfg.gradient_accumulation_steps != 1:
             raise ValueError("gradient_accumulation_steps must be 1 (disabled) or an integer >= 2.")
-        return keras.optimizers.SGD(**optimizer_kwargs)
+        return _NNUNetSGD(**optimizer_kwargs)
 
     def create_loss(self) -> tuple[Any, dict[str, float] | None]:
         """Create default losses and weights; override to compose them.
