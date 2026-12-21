@@ -575,3 +575,24 @@ the current implementation generates full-patch noise even when the stage is
 skipped, and those calls took nearly as long as forced-active ones. The next
 comparison should preserve seeded behavior and rerun the matched loader
 benchmark before attributing any end-to-end speedup to this change.
+
+#### Lazy Gaussian Noise
+
+[Kaggle v44](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/44)
+compared the original noise stage (`f2963df`) with the gated draw (`98101a8`)
+on one JAX CPU host, using fresh processes, one shared BraTS cache, and the
+same seed and recipe. Across 10 batches of two `128 x 128 x 128` patches,
+both image and target hashes matched. Five regression cases passed on the
+notebook's T4, including eager and compiled seeded replay.
+
+| Loader metric | Original | Gated draw |
+| --- | ---: | ---: |
+| Median warm batch | 3.844 s | 3.467 s |
+| First batch, including compilation | 11.04 s | 10.90 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by about 9.8% in this short loader run. In the separate
+stage profiles, median unchanged-call time fell from 231.8 ms (v43) to 13.6 ms
+(v44); only two of 24 normal-gate calls changed the patch in both profiles.
+These stage timings span different notebook runs and are not a throughput
+estimate. The recipe probabilities and the opt-in default are unchanged.
