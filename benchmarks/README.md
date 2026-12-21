@@ -877,3 +877,17 @@ with a 1.02 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
 [Eager v3](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/3)
 also passed 67 tests per CPU backend on TensorFlow and PyTorch. The two
 GPU-only cascade checks were deselected on each backend.
+
+#### Foreground Location Pools
+
+[Kaggle v58](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/58)
+verified `1ebd32d`: 179 tests passed with no skips. The four new checks
+covered deterministic subsampling with 1% minimum coverage, overlapping
+regions, and metadata-only upgrades for both categorical and region caches.
+
+The BraTS regression had zero sampling replay mismatches after extra reads
+or a reader-thread change. The T4 fit made four optimizer updates with finite
+losses. Checkpoint reload matched exactly on the checked patch, and the
+segmentation and probability maps matched the source NIfTI grid. Fit took
+257 s, with a 1.06 s median warm batch interval and 5.0 GiB peak JAX GPU
+allocation.
