@@ -87,6 +87,99 @@ def test_independent_affine_outcomes_warp_each_input_at_most_once(
         np.testing.assert_array_equal(prior_out, np.where(label_out == 7, 0, label_out))
 
 
+@pytest.mark.parametrize(
+    ("patch", "spacing", "ignored_axis"),
+    [
+        pytest.param((7, 9), None, None, id="2d"),
+        pytest.param((5, 7, 9), (1, 1, 1), None, id="3d"),
+        pytest.param((3, 7, 11), (5, 1, 1), 0, id="thick-depth"),
+        pytest.param((7, 3, 11), (1, 5, 1), 1, id="thick-height"),
+    ],
+)
+def test_nnunet_scale_is_one_output_to_input_draw_per_patch(patch, spacing, ignored_axis):
+    augment = AugmentationPipeline(
+        AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0),
+        patch_size=patch,
+        spacing=spacing,
+        seed=5,
+        jit_compile=False,
+    )
+    (affine,) = augment.transform.transforms
+    _, output_to_input, _ = affine._matrices(augment.initial_patch_size, batch_size=12)
+    diagonals = np.diagonal(ops.convert_to_numpy(output_to_input), axis1=-2, axis2=-1)[:, :-1]
+    active = diagonals[:, [axis for axis in range(len(patch)) if axis != ignored_axis]]
+    np.testing.assert_array_equal(active, np.broadcast_to(active[:, :1], active.shape))
+    assert np.all((active >= 0.7) & (active <= 1.4))
+    assert np.unique(active[:, 0]).size > 1
+    if ignored_axis is not None:
+        np.testing.assert_array_equal(diagonals[:, ignored_axis], 1.0)
+        assert augment.initial_patch_size[ignored_axis] == patch[ignored_axis]
+
+
+@pytest.mark.parametrize("coarse_axis", [0, 1], ids=["depth", "height"])
+def test_dummy_2d_combined_warp_never_changes_the_coarse_coordinate(coarse_axis):
+    patch = [11, 11, 11]
+    spacing = [1, 1, 1]
+    patch[coarse_axis] = 3
+    spacing[coarse_axis] = 5
+    augment = AugmentationPipeline(
+        AugmentationConfig(p_rotation=1, p_scale=1, p_mirror=0, scale_range=(1.4, 1.4)),
+        patch_size=patch,
+        spacing=spacing,
+        seed=5,
+        jit_compile=False,
+    )
+    (affine,) = augment.transform.transforms
+    _, output_to_input, _ = affine._matrices(augment.initial_patch_size, batch_size=1)
+    matrix = ops.convert_to_numpy(output_to_input)[0]
+    basis = np.eye(4)[coarse_axis]
+    np.testing.assert_array_equal(matrix[coarse_axis], basis)
+    np.testing.assert_array_equal(matrix[:, coarse_axis], basis)
+    np.testing.assert_allclose(
+        np.linalg.norm(matrix[:3, :3], axis=0),
+        np.where(np.arange(3) == coarse_axis, 1.0, 1.4),
+        atol=1e-6,
+    )
+
+
+@pytest.mark.parametrize(
+    ("patch", "spacing", "ignored_axis"),
+    [
+        pytest.param((7, 9), None, None, id="2d"),
+        pytest.param((5, 7, 9), None, None, id="3d"),
+        pytest.param((3, 7, 10), (5, 1, 1), 0, id="thick-depth"),
+        pytest.param((7, 3, 10), (1, 5, 1), 1, id="thick-height"),
+    ],
+)
+@pytest.mark.parametrize("scale", [0.7, 1.4], ids=["zoom-in", "zoom-out"])
+def test_fixed_scale_samples_the_expected_centered_coordinate_grid(
+    patch, spacing, ignored_axis, scale
+):
+    augment = AugmentationPipeline(
+        AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0, scale_range=(scale, scale)),
+        patch_size=patch,
+        spacing=spacing,
+        seed=5,
+    )
+    source_shape = augment.initial_patch_size
+    image = np.moveaxis(np.indices(source_shape, dtype=np.float32), 0, -1)
+    label = np.arange(np.prod(source_shape), dtype=np.int32).reshape(source_shape)
+    actual_image, actual_label = map(
+        ops.convert_to_numpy, augment(image, label, patch_key=(5, 0, 0))
+    )
+    source_center = (np.array(source_shape) - 1) / 2
+    patch_center = (np.array(patch) - 1) / 2
+    target_grid = np.moveaxis(np.indices(patch), 0, -1)
+    factors = np.full(len(patch), scale)
+    if ignored_axis is not None:
+        factors[ignored_axis] = 1
+    expected_grid = source_center + factors * (target_grid - patch_center)
+    np.testing.assert_allclose(actual_image, expected_grid, atol=2e-5, rtol=0)
+    nearest_grid = np.floor(expected_grid + 0.5).astype(int)
+    nearest_indices = tuple(np.moveaxis(nearest_grid, -1, 0))
+    np.testing.assert_array_equal(actual_label, label[nearest_indices])
+
+
 @pytest.mark.parametrize("patch", [(8, 10), (4, 8, 10)], ids=["2d", "3d"])
 def test_default_jax_augmentation_compiles_with_implicit_seed(patch):
     if keras.config.backend() != "jax":

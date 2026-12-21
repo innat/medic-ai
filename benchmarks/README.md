@@ -755,3 +755,14 @@ tests passed.
 All images and deep-supervision targets matched byte-for-byte in the tested
 patch-keyed comparisons. This verifies read-order-independent inputs under
 these conditions, not bitwise GPU training or the cause of v48's mismatch.
+
+#### Synchronized Spatial Scale
+
+The nnU-Net trainer now uses one uniform output-to-input scale across the
+participating axes, matching the [upstream spatial sampler](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/spatial.py#L150-L178).
+Coordinate-grid regressions check zoom-in and zoom-out for 2D, 3D, and
+dummy-2D patches, including a non-leading coarse axis. Independent rotation
+and scale selection still produces at most one warp per input. MedicAI keeps
+its existing nearest-neighbor label interpolation. The local synthetic
+loader probe still matches all crop-only and augmented image and target
+hashes after extra reads or a change in reader threads.

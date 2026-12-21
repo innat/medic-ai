@@ -9,8 +9,10 @@ from keras import ops
 
 from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomFlip
 from medicai.transforms.base import _collect_seed_variables
+from medicai.transforms.utils import _validate_nonnegative_range
 
 from .intensity import _image_transforms
+from .spatial import _SynchronizedScaleAffine
 
 
 def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
@@ -44,10 +46,7 @@ class AugmentationConfig:
     p_low_resolution: float = 0.25
     p_mirror: float = 0.5
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
-    scale_range: tuple[float, float] = (
-        0.7,
-        1.4,
-    )  # Actual scales; RandomAffine takes offsets from 1.0.
+    scale_range: tuple[float, float] = (0.7, 1.4)  # Output-to-input sampling grid factors.
     elastic_alpha: float = 300.0
     elastic_sigma: float = 14.0
     gamma_range: tuple[float, float] = (0.7, 1.5)
@@ -66,6 +65,8 @@ class AugmentationPipeline:
 
     Rotation and scaling have independent probabilities per patch. When both
     are selected, one affine resampling pass applies the combined operation.
+    Scaling uses one sampling-grid factor across participating axes; dummy-2D
+    patches are warped in-plane only.
     The opt-in intensity recipe operates on the cropped patch, before joint
     mirroring. It only receives image keys for intensity augmentation.
     """
@@ -112,19 +113,22 @@ class AugmentationPipeline:
         axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
         self.mirror_axes = _validate_mirror_axes(axes, spatial_rank) if c.p_mirror > 0 else ()
 
+        self.scale_range = _validate_nonnegative_range(c.scale_range, "scale_range", positive=True)
+        axis_names = ("y", "x") if spatial_rank == 2 else ("z", "y", "x")
+        self._unscaled_axes = self._low_resolution_ignored_axes()
+        scale_axes = tuple(
+            axis for index, axis in enumerate(axis_names) if index not in self._unscaled_axes
+        )
         self.rotation_factor = self._rotation_ranges(c)
         self.initial_patch_size = self._compute_initial_patch_size(c)
 
-        # MedicAI scale factors are relative offsets from 1.0: nnU-Net's
-        # actual [0.7, 1.4] range therefore maps to [-0.3, 0.4].
-        scale_factor = (c.scale_range[0] - 1.0, c.scale_range[1] - 1.0)
         rotate, scale = c.p_rotation, c.p_scale
         # Select at most one affine using the joint distribution of two independent gates.
         affine_prob = rotate + (1.0 - rotate) * scale
         affine_choices = (
-            (rotate * (1.0 - scale), self.rotation_factor, None),
-            ((1.0 - rotate) * scale, None, scale_factor),
-            (rotate * scale, self.rotation_factor, scale_factor),
+            (rotate * (1.0 - scale), self.rotation_factor, False),
+            ((1.0 - rotate) * scale, None, True),
+            (rotate * scale, self.rotation_factor, True),
         )
         interpolation = {
             "image": "bilinear" if spatial_rank == 2 else "trilinear",
@@ -143,19 +147,23 @@ class AugmentationPipeline:
             for index, (weight, rotation, scaling) in enumerate(affine_choices):
                 if weight == 0.0:
                     continue
-                affines.append(
-                    RandomAffine(
-                        keys=keys,
-                        rotation_factor=rotation,
-                        scale_factor=scaling,
-                        prob=1.0,
-                        interpolation=interpolation,
-                        fill_mode="constant",
-                        fill_value=fill_values,
-                        input_layout=self.input_layout,
-                        seed=None if seed is None else seed + spatial_rank + 2 + index,
-                    )
+                affine_kwargs = dict(
+                    keys=keys,
+                    rotation_factor=rotation,
+                    interpolation=interpolation,
+                    fill_mode="constant",
+                    fill_value=fill_values,
+                    input_layout=self.input_layout,
+                    seed=seed + spatial_rank + 2 + index,
                 )
+                affine = (
+                    _SynchronizedScaleAffine(
+                        scale_range=self.scale_range, scale_axes=scale_axes, **affine_kwargs
+                    )
+                    if scaling
+                    else RandomAffine(prob=1.0, **affine_kwargs)
+                )
+                affines.append(affine)
                 weights.append(weight)
             spatial = affines
             if affines and (len(affines) > 1 or affine_prob < 1.0):
@@ -232,10 +240,8 @@ class AugmentationPipeline:
                 angle = math.pi
             return {"z": (-angle, angle)}
 
-        if self.spacing is not None and max(self.spacing) / min(self.spacing) > 3.0:
-            # Approximate nnU-Net dummy-2D by rotating only in the plane normal
-            # to the coarsest (usually through-plane) axis.
-            coarse_axis = max(range(3), key=self.spacing.__getitem__)
+        if self._unscaled_axes:
+            (coarse_axis,) = self._unscaled_axes
             rotation_axis = ("z", "y", "x")[coarse_axis]
             return {rotation_axis: (-math.pi, math.pi)}
 
@@ -245,10 +251,7 @@ class AugmentationPipeline:
     def _compute_initial_patch_size(self, config):
         """Conservatively enlarge the sampled patch for spatial resampling."""
         patch = self.patch_size
-        if config.p_scale <= 0:
-            min_scale = 1.0
-        else:
-            min_scale = min(config.scale_range)
+        grid_scale = max(1.0, self.scale_range[1]) if config.p_scale > 0 else 1.0
 
         angles = {
             "z": max(abs(value) for value in self.rotation_factor.get("z", (0.0, 0.0))),
@@ -276,10 +279,15 @@ class AugmentationPipeline:
                 rotated[second] = s * half[first] + c * half[second]
                 extent = [max(a, b) for a, b in zip(extent, rotated)]
 
-        # Scale up the source patch so zoom-in still covers the final crop.
-        return tuple(
-            max(size, int(math.ceil(2 * value / min_scale))) for size, value in zip(patch, extent)
-        )
+        initial_size = []
+        for axis, (size, half_extent) in enumerate(zip(patch, extent, strict=True)):
+            if axis in self._unscaled_axes:
+                initial_size.append(size)
+                continue
+            required = max(size, math.ceil(2 * half_extent * grid_scale))
+            # A centered crop must share the grid center of the enlarged patch.
+            initial_size.append(required + (required - size) % 2)
+        return tuple(initial_size)
 
     def __call__(
         self,
