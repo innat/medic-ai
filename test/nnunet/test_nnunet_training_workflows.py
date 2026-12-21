@@ -106,9 +106,14 @@ def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch, trainer_f
     manifest_path = tmp_path / "manifest.json"
     DatasetManifest(name="TrainingWorkflow", task=task, cases=cases).to_json(manifest_path)
 
-    def open_pipeline():
+    def open_pipeline(*, intensity_augmentation=False):
         kwargs = {} if trainer_factory is None else {"trainer": trainer_factory()}
-        return nnUNetPipeline(input_path=tmp_path, output_path=tmp_path / "models", **kwargs)
+        return nnUNetPipeline(
+            input_path=tmp_path,
+            output_path=tmp_path / "models",
+            intensity_augmentation=intensity_augmentation,
+            **kwargs,
+        )
 
     pipeline = open_pipeline()
     pipeline.analyze().raise_if_errors()
@@ -153,8 +158,49 @@ def test_categorical_training_from_saved_cache(
     metadata = json.loads(provenance_path.read_text())["run_metadata"]
     assert metadata["inference_mirror_axes"] == list(range(config.spatial_dims))
     assert metadata["ensemble_contract"]["task"]["task_type"] == task_type
+    assert "intensity_augmentation" not in metadata
     if channels > 1:
         np.testing.assert_allclose(prediction.sum(axis=-1), 1.0, atol=1e-5)
+
+
+@pytest.mark.integration
+def test_opt_in_intensity_recipe_trains_and_records_provenance(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, config, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = open_pipeline(intensity_augmentation=True)
+    pipeline.compile(jit_compile=False)
+    preview, targets = next(iter(pipeline.dataset(cross_validation=cv, num_threads=1)))
+    assert preview.shape == (config.batch_size, *config.patch_size, 1)
+    assert np.isfinite(preview).all()
+    assert set(np.unique(targets["final"])) <= {0, 1}
+    history = pipeline.train(cross_validation=cv, epochs=1, verbose=0)
+    assert np.isfinite(history["loss"]).all() and np.isfinite(history["val_loss"]).all()
+    (path,) = pipeline.output_path.rglob("training_run.json")
+    recipe = json.loads(path.read_text())["run_metadata"]["intensity_augmentation"]
+    assert recipe["version"] == 1
+    assert recipe["jit_compile"] == (keras.config.backend() == "jax")
+    assert recipe["seed"] == pipeline_module._DEFAULT_SEED
+    assert recipe["stages"][0]["stddev_range"] == [0.0, 0.1]
+    assert recipe["stages"][4]["transform"] == "low_resolution"
+    assert recipe["stages"][4]["ignore_axes"] == []
+    spatial_only = open_pipeline()
+    spatial_only.compile(jit_compile=False)
+    with pytest.raises(ValueError, match="training settings differ"):
+        spatial_only.train(cross_validation=cv, epochs=1, verbose=0, resume=True)
+
+
+@pytest.mark.integration
+def test_intensity_opt_in_rejects_a_cache_without_required_mask(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = open_pipeline(intensity_augmentation=True)
+    fingerprint = json.loads(pipeline.fingerprint_path.read_text())
+    fingerprint["use_mask_for_norm"] = {"T1": True}
+    pipeline.fingerprint_path.write_text(json.dumps(fingerprint))
+    with pytest.raises(ValueError, match="valid-image masks"):
+        pipeline.dataset(cross_validation=cv)
+    images, _ = next(iter(pipeline.dataset(split="validation", cross_validation=cv, num_threads=1)))
+    assert np.isfinite(images).all()
 
 
 @pytest.mark.integration

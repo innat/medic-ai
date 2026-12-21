@@ -94,11 +94,27 @@ class nnUNetPipeline:
 
     def __init__(
         self,
-        input_path,
-        output_path=None,
-        manifest_file=None,
-        trainer=nnUNetTrainer,
-    ):
+        input_path: str | Path,
+        output_path: str | Path | None = None,
+        manifest_file: str | Path | None = None,
+        trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
+        *,
+        intensity_augmentation: bool = False,
+    ) -> None:
+        """Set up dataset paths and the built-in training recipe.
+
+        Args:
+            input_path: Workspace containing the manifest, plan, and cache.
+            output_path: Output directory. Defaults to ``input_path / "outputs"``.
+            manifest_file: Manifest path. Defaults to ``input_path / "manifest.json"``.
+            trainer: Trainer subclass or a model-free trainer recipe instance.
+            intensity_augmentation: Opt into the experimental nnU-Net image
+                augmentation chain on final training patches. Not available
+                for datasets requiring normalization masks or custom training inputs.
+        """
+        if not isinstance(intensity_augmentation, bool):
+            raise TypeError("intensity_augmentation must be a boolean.")
+        self._intensity_augmentation = intensity_augmentation
         self.input_path = Path(input_path)
         self.output_path = Path(output_path) if output_path else self.input_path / "outputs"
 
@@ -655,7 +671,7 @@ class nnUNetPipeline:
             if (
                 getattr(properties, "separate_coarse_axis", False) != separate_coarse_axis
                 or getattr(properties, "label_aware_resampling", False) != plan.label_aware_resampling
-                or properties.image_resampling != plan.image_resampling
+                or getattr(properties, "image_resampling", "linear") != plan.image_resampling
             ):
                 raise ValueError(
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "
@@ -729,6 +745,7 @@ class nnUNetPipeline:
 
         augmentor = AugmentationPipeline(
             AugmentationConfig(
+                intensity_augmentation=self._intensity_augmentation,
                 label_fill_value=(
                     min(plan.ignore_class_ids)
                     if plan.ignore_class_ids and plan.task_type != "region_based"
@@ -737,6 +754,7 @@ class nnUNetPipeline:
             ),
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
+            seed=seed if self._intensity_augmentation else None,
             cascade=previous_stage is not None,
         )
 
@@ -744,6 +762,13 @@ class nnUNetPipeline:
         validation_cfg.iters_per_epoch = validation_batches
 
         def _create_dataset(file_list, augment=True, *, num_epochs=1):
+            if augment and self._intensity_augmentation:
+                fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
+                if any(fingerprint.use_mask_for_norm.values()):
+                    raise ValueError(
+                        "Intensity augmentation requires valid-image masks for this dataset. "
+                        "The current cache does not retain them; use intensity_augmentation=False."
+                    )
             patch_dataset = nnUNetDataset(
                 case_files=list(file_list),
                 batch_size=batch_size,
@@ -765,7 +790,7 @@ class nnUNetPipeline:
                 num_epochs=num_epochs,
             )
 
-        return case_files, splits, _create_dataset, augmentor.mirror_axes
+        return case_files, splits, _create_dataset, augmentor
 
     def compile(self, **kwargs: Any) -> None:
         """Build and compile the planned segmentation model.
@@ -953,6 +978,8 @@ class nnUNetPipeline:
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         if not isinstance(resume, bool):
             raise ValueError("resume must be a boolean.")
+        if x is not None and self._intensity_augmentation:
+            raise ValueError("intensity_augmentation requires the built-in training patch stream.")
 
         # Every fold gets a fresh model and compile-time state. The plan and
         # preprocessed cache are reusable, but optimizer/loss/metric objects
@@ -981,7 +1008,7 @@ class nnUNetPipeline:
             )
         fold_split = None
         if x is None:
-            case_files, splits, create_dataset, mirror_axes = self._build_datasets(
+            case_files, splits, create_dataset, augmentor = self._build_datasets(
                 plan=plan,
                 train_cfg=train_config,
                 cross_validation=cross_validation,
@@ -1060,9 +1087,11 @@ class nnUNetPipeline:
                 {
                     "fold_train_cases": fold_split["train"],
                     "fold_validation_cases": fold_split["val"],
-                    "inference_mirror_axes": list(mirror_axes),
+                    "inference_mirror_axes": list(augmentor.mirror_axes),
                 }
             )
+            if augmentor.intensity_recipe is not None:
+                trainer.run_metadata["intensity_augmentation"] = augmentor.intensity_recipe
             if self.fingerprint_path.is_file():
                 trainer.run_metadata["ensemble_contract"] = _ensemble_contract(
                     DatasetManifest.from_json(self.manifest_file),

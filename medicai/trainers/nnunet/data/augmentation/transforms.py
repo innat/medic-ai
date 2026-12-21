@@ -8,6 +8,8 @@ from keras import ops
 
 from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomFlip
 
+from .intensity import _image_transforms
+
 
 def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
     if (
@@ -30,14 +32,14 @@ class AugmentationConfig:
     p_scale: float = 0.2
     # RandomElasticTransform exists, but official nnU-Net v2 disables it by default.
     p_elastic: float = 0.0
-    # TODO(nnUNet-parity): add regular gamma (p=0.3), inverted gamma (p=0.1),
-    # channel-wise retain-stats handling, and masking outside normalization regions.
+    intensity_augmentation: bool = False
     p_gamma: float = 0.3
-    # TODO(nnUNet-parity): add Gaussian noise (p=0.1) and Gaussian blur (p=0.2,
-    # including per-channel blur probability).
+    p_inverted_gamma: float = 0.1
     p_noise: float = 0.1
-    # TODO(nnUNet-parity): add multiplicative brightness (p=0.15), contrast
-    # (p=0.15, preserve range), and simulated low resolution (p=0.25).
+    p_blur: float = 0.2
+    p_brightness: float = 0.15
+    p_contrast: float = 0.15
+    p_low_resolution: float = 0.25
     p_mirror: float = 0.5
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
     scale_range: tuple[float, float] = (
@@ -46,8 +48,8 @@ class AugmentationConfig:
     )  # Actual scales; RandomAffine takes offsets from 1.0.
     elastic_alpha: float = 300.0
     elastic_sigma: float = 14.0
-    gamma_range = (0.7, 1.5)
-    noise_variance = (0.0, 0.1)
+    gamma_range: tuple[float, float] = (0.7, 1.5)
+    noise_stddev_range: tuple[float, float] = (0.0, 0.1)
     label_fill_value: int = 0
     # None enables every patch spatial axis. An empty tuple disables flipping.
     mirror_axes: tuple[int, ...] | None = None
@@ -62,6 +64,8 @@ class AugmentationPipeline:
 
     Rotation and scaling have independent probabilities per patch. When both
     are selected, one affine resampling pass applies the combined operation.
+    The opt-in intensity recipe operates on the cropped patch, before joint
+    mirroring. It only receives image keys for intensity augmentation.
     """
 
     def __init__(
@@ -163,7 +167,30 @@ class AugmentationPipeline:
                 )
                 for axis in self.mirror_axes
             ]
-        self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
+            if c.intensity_augmentation:
+                intensity, stages = _image_transforms(
+                    c,
+                    self.input_layout,
+                    self._low_resolution_ignored_axes(),
+                    None if seed is None else seed + 2 * spatial_rank + 8,
+                )
+        self.intensity_recipe = None
+        self.patch_transform = None
+        if c.intensity_augmentation:
+            self.transform = Compose(spatial, jit_compile=jit_compile)
+            self.patch_transform = Compose([*intensity, *flips], jit_compile=jit_compile)
+            self.intensity_recipe = {
+                "version": 1, "jit_compile": jit_compile, "seed": seed, "stages": stages
+            }
+        else:
+            self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
+
+    def _low_resolution_ignored_axes(self) -> tuple[int, ...]:
+        if len(self.patch_size) != 3:
+            return ()
+        # The planner puts the coarse axis first. Use spacing when a custom plan reorders it.
+        coarse = 0 if self.spacing is None else max(range(3), key=self.spacing.__getitem__)
+        return (coarse,) if max(self.patch_size) / self.patch_size[coarse] > 3.0 else ()
 
     def _rotation_ranges(self, config):
         """Select nnU-Net-style rotation axes from rank and target spacing."""
@@ -245,14 +272,18 @@ class AugmentationPipeline:
                 data["previous_stage"] = ops.convert_to_tensor(previous_stage[..., None], "float32")
             result = self.transform(data)
             output_size = tuple(patch_size or self.patch_size)
-            image_result = self._center_crop(result["image"], output_size)
-            label_result = self._center_crop(result["label"], output_size)
+            patch = {
+                key: self._center_crop(tensor, output_size) for key, tensor in result.data.items()
+            }
+            if self.patch_transform is not None:
+                patch = self.patch_transform(patch).data
+            image_result = patch["image"]
             label_dtype = "float32" if label_is_regions else "int32"
-            transformed_label = ops.cast(ops.round(label_result), label_dtype)
+            transformed_label = ops.cast(ops.round(patch["label"]), label_dtype)
             if label_without_channel:
                 transformed_label = ops.squeeze(transformed_label, axis=-1)
             if previous_stage is not None:
-                prior = self._center_crop(result["previous_stage"], output_size)
+                prior = patch["previous_stage"]
                 return image_result, transformed_label, ops.squeeze(ops.round(prior), axis=-1)
         return image_result, transformed_label
 

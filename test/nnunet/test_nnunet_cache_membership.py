@@ -69,6 +69,15 @@ def test_split_rejects_cache_with_stale_axis_order(cached_pipeline):
         pipeline._build_datasets(plan, TrainingConfig(), configuration="2d")
 
 
+def test_spline_plan_requires_cache_resampling_provenance(cached_pipeline):
+    pipeline, plan, cache = cached_pipeline
+    for name in ("case_a", "case_b"):
+        (cache / f"{name}.npz").touch()
+    plan.image_resampling = "cubic_spline"
+    with pytest.raises(ValueError, match="different resampling policy"):
+        pipeline._build_datasets(plan, TrainingConfig(), configuration="2d")
+
+
 def test_default_patch_stream_has_separate_training_and_validation_counts(
     cached_pipeline, monkeypatch
 ):

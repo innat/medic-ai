@@ -245,6 +245,7 @@ reviewed for your dataset.
 | `output_path` | Optional | Model/checkpoint root; defaults to `<input_path>/outputs`. |
 | `manifest_file` | Optional | Manifest path; defaults to `<input_path>/manifest.json`. |
 | `trainer` | Optional | `nnUNetTrainer` subclass or configured recipe instance; defaults to `nnUNetTrainer()`. |
+| `intensity_augmentation` | Optional | Defaults to `False`. Opt into image-only augmentation on final training patches. |
 
 ## 4. Plan Configurations
 
@@ -922,6 +923,27 @@ fold count still match; changing `n_folds` regenerates them. Custom splits are
 used as supplied, and the selected fold assignment is recorded in training
 provenance for resume checks.
 
+## Experimental Intensity Augmentation
+
+```python
+pipeline = nnUNetPipeline(input_path=work_dir, intensity_augmentation=True)
+```
+
+Enable this when reopening a preprocessed workspace to preview training patches
+with `dataset()` or to run `train()` with the built-in sampler. No new plan or
+cache is needed. After the spatial warp and final crop, the image-only recipe
+applies noise, blur, multiplicative brightness, contrast, simulated low
+resolution, and inverted and regular gamma, in that order. Labels and cascade
+priors only receive the joint spatial transforms. Validation and prediction
+are unchanged. Keep the same setting when resuming a run; the effective recipe
+is saved in the training metadata. Use a different `output_path` if you want
+to preserve checkpoints from an earlier spatial-only run.
+
+Leave this off for datasets whose fingerprint requires a normalization-region
+mask. The current cache does not retain that mask, so opted-in training rejects
+these datasets rather than inferring a mask from segmentation labels. The
+previous spatial-only recipe is still the default.
+
 ## Current Limitations
 
 - Planner heuristics and online augmentation are not yet fully at official
@@ -943,8 +965,9 @@ provenance for resume checks.
   defaults; keep existing plans and checkpoints reusable.
 - Rotation and scaling are independently selected per patch and use one
   resampling pass when combined. Remaining augmentation gaps include the
-  exact scaling distribution, intensity transforms, and simulated low resolution.
+  exact scaling distribution, normalization-mask restoration during intensity
+  augmentation, and upstream cascade-specific label perturbations.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
-  Cubic image interpolation remains a parity gap: the shared MedicAI cubic
-  convolution is not equivalent to upstream's prefiltered spline.
+  Prefiltered cubic spline image resampling is available as a saved opt-in
+  recipe; linear remains the default.

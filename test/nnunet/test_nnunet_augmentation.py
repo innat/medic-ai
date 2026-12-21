@@ -113,3 +113,97 @@ def test_jax_augmentation_keeps_rng_on_the_patch_device():
     gate, *flips = augment.transform.transforms
     for transform in (gate, *gate.transforms, *flips):
         assert transform.seed_generator.state.value.device == cpu
+
+
+def test_intensity_recipe_has_upstream_order_and_preserves_thick_axis():
+    augment = AugmentationPipeline(
+        AugmentationConfig(intensity_augmentation=True),
+        patch_size=(3, 12, 14),
+        spacing=(5, 1, 1),
+        seed=12,
+        jit_compile=False,
+    )
+    assert all(
+        type(transform).__name__ != "RandomFlip" for transform in augment.transform.transforms
+    )
+    stages = augment.intensity_recipe["stages"]
+    assert [stage["transform"] for stage in stages] == [
+        "gaussian_noise",
+        "gaussian_blur",
+        "brightness",
+        "contrast",
+        "low_resolution",
+        "inverted_gamma",
+        "gamma",
+    ]
+    assert [stage["prob"] for stage in stages] == [0.1, 0.2, 0.15, 0.15, 0.25, 0.1, 0.3]
+    assert stages[4]["ignore_axes"] == (0,)
+    assert stages[5]["invert_image"] and not stages[6]["invert_image"]
+    assert stages[5]["retain_stats"] and stages[6]["retain_stats"]
+
+
+@pytest.mark.parametrize("cascade", [False, True])
+def test_final_patch_intensity_only_then_joint_mirror(cascade):
+    config = AugmentationConfig(
+        intensity_augmentation=True,
+        p_rotation=0,
+        p_scale=0,
+        p_mirror=1,
+        mirror_axes=(2,),
+        p_noise=0,
+        p_blur=0,
+        p_brightness=0,
+        p_contrast=1,
+        p_low_resolution=0,
+        p_inverted_gamma=0,
+        p_gamma=0,
+    )
+    augment = AugmentationPipeline(
+        config, patch_size=(2, 4, 5), seed=7, jit_compile=False, cascade=cascade
+    )
+    contrast, mirror = augment.patch_transform.transforms
+    contrast.factor_range = (0.5, 0.5)
+    label = (np.arange(4 * 6 * 8) % 3).reshape(4, 6, 8).astype(np.int32)
+    image = label[..., None].astype(np.float32)
+    image[..., 0] += 1000
+    image[1:3, 1:5, 1:6, 0] -= 1000
+    prior = (label == 2).astype(np.int32) if cascade else None
+    image_out, label_out, *prior_out = map(
+        ops.convert_to_numpy, augment(image, label, previous_stage=prior)
+    )
+    cropped = image[1:3, 1:5, 1:6]
+    expected = (cropped + cropped.mean()) * 0.5
+    np.testing.assert_allclose(image_out, np.flip(expected, axis=2), atol=1e-6)
+    np.testing.assert_array_equal(label_out, np.flip(label[1:3, 1:5, 1:6], axis=2))
+    if cascade:
+        np.testing.assert_array_equal(prior_out[0], np.flip(prior[1:3, 1:5, 1:6], axis=2))
+
+
+@pytest.mark.parametrize("patch", [(8, 10), (4, 8, 10)], ids=["2d", "3d"])
+def test_full_intensity_recipe_replays_on_selected_backend(patch):
+    config = AugmentationConfig(
+        intensity_augmentation=True,
+        p_rotation=0,
+        p_scale=0,
+        p_mirror=0,
+        p_noise=1,
+        p_blur=1,
+        p_brightness=1,
+        p_contrast=1,
+        p_low_resolution=1,
+        p_inverted_gamma=1,
+        p_gamma=1,
+    )
+    first, second = [AugmentationPipeline(config, patch_size=patch, seed=5) for _ in range(2)]
+    assert first.patch_transform.jit_compile == (keras.config.backend() == "jax")
+    image = np.random.default_rng(14).normal(size=(*patch, 3)).astype(np.float32)
+    label = (image > 0).astype(np.float32)
+    results = []
+    for _ in range(2):
+        a, target = map(ops.convert_to_numpy, first(image, label, label_is_regions=True))
+        b = ops.convert_to_numpy(second(image, label, label_is_regions=True)[0])
+        np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(target, label)
+        assert a.shape == image.shape and np.isfinite(a).all()
+        results.append(a)
+    assert not np.array_equal(*results)
