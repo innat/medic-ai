@@ -84,7 +84,7 @@ def test_independent_affine_outcomes_warp_each_input_at_most_once(
         np.testing.assert_array_equal(image_out[..., 0], label[crop])
     if cascade:
         (prior_out,) = prior
-        np.testing.assert_array_equal(prior_out, np.where(label_out == 7, 0, label_out))
+        np.testing.assert_array_equal(prior_out, label_out)
 
 
 @pytest.mark.parametrize(
@@ -210,10 +210,11 @@ def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape)
 
 @pytest.mark.parametrize("shape", [(3, 3), (3, 3, 3)], ids=["2d", "3d"])
 @pytest.mark.parametrize("label_ids", [(1,), (1, 4)], ids=["two-ids", "three-ids"])
-def test_label_warp_counts_ignore_padding_as_a_membership(shape, label_ids):
+@pytest.mark.parametrize("padding", [-1, 9], ids=["synthetic", "alternate"])
+def test_label_warp_counts_padding_as_a_membership(shape, label_ids, padding):
     rank = len(shape)
     augment = AugmentationPipeline(
-        AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=9),
+        AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=padding),
         patch_size=shape,
         seed=12,
         jit_compile=False,
@@ -221,13 +222,38 @@ def test_label_warp_counts_ignore_padding_as_a_membership(shape, label_ids):
     )
     (affine,) = augment.transform.transforms
     labels = ops.ones((*shape, 1), dtype="float32")
-    for offset, expected in ((-0.4, 1), (-0.5, 1), (-0.6, 9)):
+    for offset, expected in ((-0.4, 1), (-0.5, 1), (-0.6, padding)):
         matrix = np.eye(rank + 1, dtype=np.float32)[None]
         matrix[0, 0, -1] = offset
         actual = ops.convert_to_numpy(
             affine._apply_tensor(labels, "label", ops.convert_to_tensor(matrix))
         )
         assert actual[(0,) + (1,) * (rank - 1) + (0,)] == expected
+
+
+@pytest.mark.parametrize("shape", [(3, 3), (3, 3, 3)], ids=["2d", "3d"])
+def test_label_warp_does_not_combine_padding_with_annotated_background(shape):
+    rank = len(shape)
+    labels = np.ones((*shape, 1), dtype=np.float32)
+    labels[(0, 1, *((0,) * (rank - 2)), 0)] = 0
+    matrix = np.eye(rank + 1, dtype=np.float32)[None]
+    matrix[0, :2, -1] = (-0.3, 0.4)
+
+    for fill, expected in ((-1, 1), (0, 0)):
+        augment = AugmentationPipeline(
+            AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=fill),
+            patch_size=shape,
+            cascade=True,
+            label_ids=(0, 1),
+            previous_stage_ids=(0, 1),
+        )
+        (affine,) = augment.transform.transforms
+        for key in ("label", "previous_stage"):
+            warped = affine._apply_tensor(
+                ops.convert_to_tensor(labels), key, ops.convert_to_tensor(matrix)
+            )
+            # At the first coordinate: foreground 0.42, background 0.28, padding 0.30.
+            assert ops.convert_to_numpy(warped)[(0,) * (rank + 1)] == expected
 
 
 @pytest.mark.parametrize("patch", [(8, 10), (4, 8, 10)], ids=["2d", "3d"])

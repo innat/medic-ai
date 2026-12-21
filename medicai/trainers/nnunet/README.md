@@ -983,8 +983,10 @@ The spatial-only recipe remains the default.
 - Binary, multiclass, and region-based tasks and categorical cascade priors use
   [label membership voting](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/spatial.py#L319-L346)
   when warped: interpolate label indicators and select the highest-scoring ID.
-  A tied nearest label wins, and the configured padding ID participates in the
-  vote. Region memberships and validity are derived from the winning ID;
+  A tied nearest label wins. Synthetic crop and warp padding has its own ID
+  during voting and becomes background (`0`) before targets or cascade input
+  channels are built. User-defined ignore IDs are preserved. Region memberships
+  and validity are derived from the resulting categorical map;
   normalization masks still use nearest-neighbor interpolation. Cascade-specific
   label perturbations remain open.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)

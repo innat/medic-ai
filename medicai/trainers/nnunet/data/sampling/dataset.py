@@ -12,7 +12,7 @@ from scipy.ndimage import zoom as ndimage_zoom
 
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
-from medicai.trainers.nnunet.data.metadata.labels import _encode_regions
+from medicai.trainers.nnunet.data.metadata.labels import _encode_regions, _padding_label_id
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
 
@@ -88,6 +88,7 @@ class nnUNetDataset:
         self.augment = augment
         self.oversample_foreground_percent = float(oversample_foreground_percent)
         self.ignore_class_ids = {int(value) for value in (ignore_class_ids or [])}
+        self._label_pad_value = _padding_label_id(self.ignore_class_ids)
         self.case_cache_size = int(case_cache_size)
         self.previous_stage = previous_stage
         self.regions = tuple(tuple(region) for region in regions)
@@ -308,13 +309,14 @@ class nnUNetDataset:
             augmentation_kwargs["normalization_mask"] = self._crop_and_pad(
                 mask, lower, patch_size, value=0
             )
-        label_pad_value = min(self.ignore_class_ids, default=0)
         prior_patch = None
         if self.previous_stage is not None:
-            prior_patch = self._crop_and_pad(label[..., -1], lower, patch_size, value=0)
+            prior_patch = self._crop_and_pad(
+                label[..., -1], lower, patch_size, value=self._label_pad_value
+            )
             label = label[..., 0]
             augmentation_kwargs["previous_stage"] = prior_patch
-        label_patch = self._crop_and_pad(label, lower, patch_size, value=label_pad_value)
+        label_patch = self._crop_and_pad(label, lower, patch_size, value=self._label_pad_value)
         if self.augment and self.augmentor is not None:
             image_patch, label_patch, *prior = self.augmentor(
                 image_patch,
@@ -329,9 +331,12 @@ class nnUNetDataset:
                 prior_patch = prior[0]
 
         if prior_patch is not None:
+            # Only foreground IDs produce cascade channels, so padding is all-zero here.
             image_patch = _append_previous_stage(
                 image_patch, np.asarray(prior_patch), self.cascade_labels
             )
+        # Resolve synthetic padding after the warp but before region/validity encoding.
+        label_patch = np.where(label_patch == self._label_pad_value, 0, label_patch)
         if self.task_type == "region_based":
             label_patch = _encode_regions(label_patch, self.regions, self.ignore_class_ids)
 

@@ -144,7 +144,7 @@ class AugmentationPipeline:
         fill_values = {"image": 0.0, "label": c.label_fill_value}
         if cascade:
             interpolation["previous_stage"] = "nearest"
-            fill_values["previous_stage"] = 0.0
+            fill_values["previous_stage"] = c.label_fill_value
         if self.normalization_mask_channels:
             interpolation["normalization_mask"] = "nearest"
             fill_values["normalization_mask"] = 0.0

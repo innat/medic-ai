@@ -98,9 +98,10 @@ def test_normalization_mask_follows_the_sampled_slice_and_false_padding(tmp_path
             assert normalization_mask.dtype == np.bool_
             assert normalization_mask.any() and not normalization_mask.all()
             np.testing.assert_array_equal(normalization_mask, image[..., 0] == 3)
-            assert not label.any()
+            np.testing.assert_array_equal(label == -1, image[..., 0] == 0)
             return image, label
 
     dataset = nnUNetDataset([path], 1, (5, 6), CaptureMask(), TrainingConfig(), None)
     for seed in (1, 2, 3):
-        dataset._sample_patch(Random(seed), path, 0)
+        _, label = dataset._sample_patch(Random(seed), path, 0)
+        assert not label.any()

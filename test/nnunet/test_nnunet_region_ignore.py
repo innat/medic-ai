@@ -85,8 +85,9 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
     final = targets["final"]
     assert final.shape == (1, 8, 8, 8, 3)
     assert targets["aux_0"].shape == (1, 4, 4, 4, 3)
-    assert int(final[..., -1].sum()) == image.size - 2
+    assert (final[..., -1] == 0).sum() == 2
     assert (final[..., :-1][final[..., -1] == 0] == 0).all()
+    np.testing.assert_array_equal(final[0, 0, 0, 0], [0, 0, 1])
     np.testing.assert_array_equal(final[0, 3, 3, 3], [1, 1, 1])
     np.testing.assert_array_equal(final[0, 2, 2, 2], [0, 0, 1])
 
@@ -155,7 +156,7 @@ def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, shape):
     )
     augmentor = AugmentationPipeline(
         AugmentationConfig(
-            p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6), label_fill_value=9
+            p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6), label_fill_value=-1
         ),
         patch_size=shape,
         label_ids=(0, 1, 4, 9),

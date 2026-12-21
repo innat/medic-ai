@@ -26,6 +26,7 @@ from medicai.trainers.nnunet.data.sampling.dataset import (
     nnUNetDataset,
 )
 from medicai.trainers.nnunet.data.metadata.fingerprint import fingerprint_dataset
+from medicai.trainers.nnunet.data.metadata.labels import _padding_label_id
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     _load_image_channels,
@@ -760,7 +761,7 @@ class nnUNetPipeline:
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 intensity_augmentation=self._intensity_augmentation,
-                label_fill_value=min(plan.ignore_class_ids, default=0),
+                label_fill_value=_padding_label_id(plan.ignore_class_ids),
             ),
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
