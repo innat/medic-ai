@@ -3,12 +3,15 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.data.augmentation.intensity import _RandomPatchGaussianNoise
+from medicai.trainers.nnunet.data.augmentation.intensity import (
+    _image_transforms,
+    _RandomPatchGaussianNoise,
+)
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.transforms import Compose, RandomAffine, RandomChoice
+from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomGamma
 
 pytestmark = pytest.mark.unit
 
@@ -196,6 +199,62 @@ def test_patch_noise_draws_only_when_active_without_changing_seeded_output(
         jax.effects_barrier()
     assert any(changed) and not all(changed)
     assert len(draws) == sum(changed)
+    np.testing.assert_array_equal(
+        ops.convert_to_numpy(stage.seed_generator.state),
+        ops.convert_to_numpy(reference_stage.seed_generator.state),
+    )
+
+
+@pytest.mark.parametrize(("layout", "patch"), [("HWC", (8, 10)), ("DHWC", (4, 8, 10))])
+@pytest.mark.parametrize("invert", [False, True], ids=["gamma", "inverted"])
+def test_patch_gamma_only_corrects_active_patches(monkeypatch, layout, patch, invert):
+    jit = keras.config.backend() == "jax"
+    if jit:
+        import jax
+
+    config = AugmentationConfig(intensity_augmentation=True, p_gamma=0.4, p_inverted_gamma=0.4)
+    stages, metadata = _image_transforms(config, layout, (), seed=5)
+    name = "inverted_gamma" if invert else "gamma"
+    stage, options = next(
+        (stage, info)
+        for stage, info in zip(stages, metadata, strict=True)
+        if info["transform"] == name
+    )
+    reference_stage = RandomGamma(
+        "image",
+        input_layout=layout,
+        seed=stage.seed,
+        **{key: value for key, value in options.items() if key != "transform"},
+    )
+    reference = Compose([reference_stage], jit_compile=jit)
+    result = Compose([stage], jit_compile=jit)
+    image = np.random.default_rng(7).normal(size=(*patch, 3)).astype(np.float32)
+    image[..., -1] = -1.0
+    label = (image[..., :1] > 0).astype(np.int32)
+    executed = []
+    original = stage._adjust_gamma
+
+    def track(tensor, exponent):
+        adjusted = original(tensor, exponent)
+        if jit:
+            jax.debug.callback(lambda _: executed.append(1), exponent.reshape(-1)[0])
+        else:
+            executed.append(1)
+        return adjusted
+
+    monkeypatch.setattr(stage, "_adjust_gamma", track)
+    changed = 0
+    for _ in range(16):
+        data = {"image": image, "label": label}
+        expected = ops.convert_to_numpy(reference(data)["image"])
+        actual = result(data)
+        changed += not np.array_equal(expected, image)
+        np.testing.assert_array_equal(ops.convert_to_numpy(actual["image"]), expected)
+        np.testing.assert_array_equal(ops.convert_to_numpy(actual["label"]), label)
+    if jit:
+        jax.effects_barrier()
+    assert 0 < changed < 16
+    assert len(executed) == changed
     np.testing.assert_array_equal(
         ops.convert_to_numpy(stage.seed_generator.state),
         ops.convert_to_numpy(reference_stage.seed_generator.state),

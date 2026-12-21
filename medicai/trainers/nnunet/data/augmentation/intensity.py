@@ -13,7 +13,12 @@ from medicai.transforms import (
     RandomTransform,
     TensorBundle,
 )
-from medicai.transforms.utils import _validate_nonnegative_range
+from medicai.transforms.utils import (
+    _reshape_batch_channel_values,
+    _validate_nonnegative_range,
+    ensure_batch_axis_for_layout,
+    restore_from_batch_axis,
+)
 
 if TYPE_CHECKING:
     from .transforms import AugmentationConfig
@@ -52,6 +57,38 @@ class _RandomPatchGaussianNoise(RandomTransform):
 
             bundle["image"] = ops.cond(active, apply_with_seed, lambda: image)
         return self.record_random_transform(bundle, params={"keys": ["image"]}, applied=active)
+
+
+class _RandomPatchGamma(RandomGamma):
+    """Skip the gamma correction when no channel is selected."""
+
+    def _transform_tensor(self, tensor: Any, apply_mask: Any) -> tuple[Any, Any]:
+        if self.prob == 1 and self.channel_prob == 1:
+            return super()._transform_tensor(tensor, apply_mask)
+
+        image, added_batch = ensure_batch_axis_for_layout(tensor, input_layout=self.input_layout)
+        dtype = ops.dtype(image)
+        if dtype not in {"float16", "bfloat16", "float32", "float64"}:
+            raise TypeError(f"RandomGamma requires floating-point images; got {dtype}.")
+        batch, channels = ops.shape(image)[0], ops.shape(image)[-1]
+        if self.channel_prob != 1:
+            apply_mask = apply_mask & (
+                self.random_uniform(shape=(batch, channels)) < self.channel_prob
+            )
+        # Sample even on skipped patches so the seed advances as in RandomGamma.
+        work_dtype = "float32" if dtype in {"float16", "bfloat16"} else dtype
+        exponents = self._sample_exponents(
+            (batch, channels if self.channel_wise else 1), work_dtype
+        )
+        exponents = _reshape_batch_channel_values(exponents, len(image.shape))
+        mask = _reshape_batch_channel_values(apply_mask, len(image.shape))
+
+        def correct() -> Any:
+            corrected = self._adjust_gamma(ops.cast(image, work_dtype), exponents)
+            return ops.where(mask, ops.cast(corrected, dtype), image)
+
+        output = ops.cond(ops.any(apply_mask), correct, lambda: image)
+        return restore_from_batch_axis(output, added_batch), apply_mask
 
 
 def _image_transforms(
@@ -97,8 +134,13 @@ def _image_transforms(
                 "channel_prob": 0.5,
             },
         ),
-        ("inverted_gamma", RandomGamma, config.p_inverted_gamma, {**gamma, "invert_image": True}),
-        ("gamma", RandomGamma, config.p_gamma, {**gamma, "invert_image": False}),
+        (
+            "inverted_gamma",
+            _RandomPatchGamma,
+            config.p_inverted_gamma,
+            {**gamma, "invert_image": True},
+        ),
+        ("gamma", _RandomPatchGamma, config.p_gamma, {**gamma, "invert_image": False}),
     )
     transforms, stages = [], []
     for index, (name, transform, prob, options) in enumerate(specs):
