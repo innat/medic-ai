@@ -694,6 +694,10 @@ channel: `(B, H, W, 1)` or `(B, D, H, W, 1)`. Multiclass predictions still
 have one channel per class. Region targets have one channel per region, plus
 a validity channel when ignore IDs are configured. With deep supervision,
 label batches are dictionaries keyed by `final` and the auxiliary outputs.
+Auxiliary targets use the planned cumulative pooling strides and the
+[upstream `nearest-exact` voxel-center rule](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/utils/deep_supervision_downsampling.py).
+Each scale reads directly from the full-resolution target, preserving label
+IDs, overlapping memberships, and validity together.
 
 ## Workflow C: Resume Interrupted Training
 

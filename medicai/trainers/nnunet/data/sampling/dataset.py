@@ -8,7 +8,6 @@ from threading import Lock
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-from scipy.ndimage import zoom as ndimage_zoom
 
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
@@ -369,25 +368,32 @@ class nnUNetDataset:
         return image_batch, label_batch
 
     def _make_deep_supervision_targets(self, labels: np.ndarray) -> dict[str, np.ndarray]:
-        """Downsample labels with nearest-neighbor scales derived from pool kernels."""
+        """Gather upstream nearest-exact samples directly from the full-resolution targets."""
         targets = {"final": labels}
         pool_kernels = getattr(self.net_cfg, "pool_op_kernel_sizes", None) or []
-        cumulative = np.ones(len(self.patch_size), dtype=np.float64)
+        spatial_shape = labels.shape[1 : 1 + len(self.patch_size)]
+        cumulative = np.ones(len(spatial_shape), dtype=np.int64)
         for index in range(self.net_cfg.n_pooling - 1):
-            if pool_kernels and index < len(pool_kernels):
-                cumulative *= np.asarray(pool_kernels[index], dtype=np.float64)
-                scales = [1.0, *[1.0 / value for value in cumulative]]
-            else:
-                scales = [1.0, *([0.5 ** (index + 1)] * len(self.patch_size))]
-            if labels.ndim == len(self.patch_size) + 2:
-                scales.append(1.0)
-            targets[f"aux_{index}"] = ndimage_zoom(
-                labels,
-                scales,
-                order=0,
-                mode="nearest",
-                prefilter=False,
-            ).astype(labels.dtype, copy=False)
+            cumulative *= pool_kernels[index] if index < len(pool_kernels) else 2
+            output_shape = tuple(
+                round(size / int(stride))
+                for size, stride in zip(spatial_shape, cumulative, strict=True)
+            )
+            if any(size < 1 for size in output_shape):
+                raise ValueError(
+                    f"Deep-supervision target aux_{index} has empty shape {output_shape}."
+                )
+            if output_shape == spatial_shape:
+                targets[f"aux_{index}"] = labels
+                continue
+            # Look up the input voxel containing each output voxel center, without casting IDs.
+            grid = np.ix_(
+                *[
+                    (2 * np.arange(out, dtype=np.int64) + 1) * size // (2 * out)
+                    for size, out in zip(spatial_shape, output_shape, strict=True)
+                ]
+            )
+            targets[f"aux_{index}"] = labels[(slice(None), *grid)]
         return targets
 
 
