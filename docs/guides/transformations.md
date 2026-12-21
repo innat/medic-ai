@@ -55,6 +55,9 @@ for backend-specific compilation limitations and measurements.
 | `RandomRotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomRotate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `GaussianNoise` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomGamma` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomGaussianBlur` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomSpatialCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomTranslate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomScale` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -159,6 +162,12 @@ All public random transforms inherit the shared `RandomTransform` seed contract.
 .. autoclass:: medicai.transforms.RandomCutOut
 
 .. autoclass:: medicai.transforms.RandomShiftIntensity
+
+.. autoclass:: medicai.transforms.GaussianNoise
+
+.. autoclass:: medicai.transforms.RandomGamma
+
+.. autoclass:: medicai.transforms.RandomGaussianBlur
 
 .. autoclass:: medicai.transforms.RandomChoice
 ```
