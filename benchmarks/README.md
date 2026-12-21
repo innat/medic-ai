@@ -356,3 +356,12 @@ passed all 12 cubic-resize tests on JAX 0.12.1 and one T4, including the
 device-placement and compiled-versus-eager checks. Independent VTK 9.7.2
 goldens now cover half-pixel and aligned-corner sampling in the
 [resize tests](../test/utils/test_image.py), without a VTK dependency.
+
+### CUDA Label Resampling
+
+[Kaggle v37](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/37)
+exposed three failures at exact 0.5 class memberships on JAX CUDA. With
+integer half-pixel weights, [v38](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/38)
+passed all 27 tests on a T4 at revision `d98084f`. The original eager and
+JIT CUDA assertions, both VTK fixtures, and the new midpoint and
+large-denominator tests passed without skips.
