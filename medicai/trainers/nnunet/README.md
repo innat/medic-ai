@@ -966,8 +966,10 @@ The spatial-only recipe remains the default.
   Validate isotropic and thick-slice plans on each backend before changing
   defaults; keep existing plans and checkpoints reusable.
 - Rotation and scaling are independently selected per patch and use one
-  resampling pass when combined. Remaining augmentation gaps include the
-  exact scaling distribution and upstream cascade-specific label perturbations.
+  resampling pass when combined. The current affine samples scale per axis;
+  the [official default spatial recipe](https://github.com/MIC-DKFZ/nnUNet/blob/master/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py)
+  shares one scale across the axes it transforms. Synchronized scaling and
+  upstream cascade-specific label perturbations remain open.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in
