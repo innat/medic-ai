@@ -180,6 +180,56 @@ def test_fixed_scale_samples_the_expected_centered_coordinate_grid(
     np.testing.assert_array_equal(actual_label, label[nearest_indices])
 
 
+@pytest.mark.parametrize("shape", [(5, 5), (5, 5, 5)], ids=["2d", "3d"])
+def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape):
+    rank = len(shape)
+    label = np.full(shape, 1, dtype=np.int32)
+    label[(1,) * rank] = 4
+    config = AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6))
+    augment = AugmentationPipeline(
+        config,
+        patch_size=shape,
+        seed=12,
+        cascade=True,
+        label_ids=(1, 4),
+        previous_stage_ids=(1, 4),
+    )
+    image, target, prior = map(
+        ops.convert_to_numpy,
+        augment(label[..., None], label, previous_stage=label, patch_key=(12, 0, 0)),
+    )
+    # The closest input voxel is label 4, but label 1 occupies the other corners.
+    coordinate = (1,) * rank
+    assert image[(*coordinate, 0)] > 1
+    assert target[coordinate] == prior[coordinate] == 1
+    nearest = AugmentationPipeline(config, patch_size=shape, seed=12)
+    assert ops.convert_to_numpy(nearest(label[..., None], label)[1])[coordinate] == 4
+    np.testing.assert_array_equal(prior, target)
+    assert set(np.unique(target)) <= {0, 1, 4}
+
+
+@pytest.mark.parametrize("shape", [(3, 3), (3, 3, 3)], ids=["2d", "3d"])
+@pytest.mark.parametrize("label_ids", [(1,), (1, 4)], ids=["two-ids", "three-ids"])
+def test_label_warp_counts_ignore_padding_as_a_membership(shape, label_ids):
+    rank = len(shape)
+    augment = AugmentationPipeline(
+        AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=9),
+        patch_size=shape,
+        seed=12,
+        jit_compile=False,
+        label_ids=label_ids,
+    )
+    (affine,) = augment.transform.transforms
+    labels = ops.ones((*shape, 1), dtype="float32")
+    for offset, expected in ((-0.4, 1), (-0.5, 1), (-0.6, 9)):
+        matrix = np.eye(rank + 1, dtype=np.float32)[None]
+        matrix[0, 0, -1] = offset
+        actual = ops.convert_to_numpy(
+            affine._apply_tensor(labels, "label", ops.convert_to_tensor(matrix))
+        )
+        assert actual[(0,) + (1,) * (rank - 1) + (0,)] == expected
+
+
 @pytest.mark.parametrize("patch", [(8, 10), (4, 8, 10)], ids=["2d", "3d"])
 def test_default_jax_augmentation_compiles_with_implicit_seed(patch):
     if keras.config.backend() != "jax":

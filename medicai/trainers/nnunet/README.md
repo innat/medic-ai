@@ -974,8 +974,14 @@ The spatial-only recipe remains the default.
   resampling pass when combined. The
   [default spatial recipe](https://github.com/MIC-DKFZ/nnUNet/blob/master/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py)
   uses one output-to-input scale across the transformed axes. In dummy-2D
-  mode the coarse axis is neither rotated nor scaled. Exact upstream
-  segmentation interpolation and cascade-specific label perturbations remain open.
+  mode the coarse axis is neither rotated nor scaled.
+- Binary and multiclass targets and categorical cascade priors use
+  [label membership voting](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/spatial.py#L319-L346)
+  when warped: interpolate label indicators and select the highest-scoring ID.
+  A tied nearest label wins, and the configured padding ID participates in the
+  vote. Pre-encoded overlapping regions and validity/normalization masks still
+  use nearest-neighbor interpolation. Cascade-specific label perturbations
+  remain open.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in

@@ -772,3 +772,12 @@ verified synchronized scaling at `a2fe02e`. All 26 coordinate, affine, and
 sampling regression tests passed. On real BraTS, all four crop-only and
 fully augmented batches matched after extra reads and after switching
 from one reader thread to three.
+
+#### Categorical Label Warping
+
+nnU-Net's training affine now votes over interpolated memberships for
+binary/multiclass labels and categorical cascade priors. Coordinate fixtures
+cover a closest voxel that loses the weighted vote, constant ignore padding,
+and a nearest-neighbor tie in both 2D and 3D. These compare label values, not
+segmentation quality. Pre-encoded region targets and normalization masks
+still use nearest-neighbor warping.

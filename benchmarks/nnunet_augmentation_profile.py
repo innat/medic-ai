@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import jax
 import keras
+import nibabel as nib
 import numpy as np
 import psutil
 
@@ -31,20 +32,28 @@ _CONFIGURATION = "3d_fullres"
 _SEED = 12345
 
 
-def _prepare(dataset_root: Path, work_dir: Path, force_masks: bool) -> None:
+def _prepare(
+    dataset_root: Path, work_dir: Path, force_masks: bool, *, task_type: str = "region_based"
+) -> None:
     root = _case_root(dataset_root)
     pipeline = nnUNetPipeline(work_dir)
     task = TaskSpec(
-        "region_based",
+        task_type,
         [m.upper() for m in _MODALITIES],
-        _LABELS,
-        regions=_REGIONS,
-        regions_class_order=[2, 1, 4],
+        _LABELS if task_type == "region_based" else {"background": 0, "tumor": 1},
+        regions=_REGIONS if task_type == "region_based" else {},
+        regions_class_order=[2, 1, 4] if task_type == "region_based" else None,
     )
-    cases = [
-        CaseRecord(case, [_volume(root, case, m) for m in _MODALITIES], _volume(root, case, "seg"))
-        for case in _CASE_IDS[:3]
-    ]
+    cases = []
+    for case in _CASE_IDS[:3]:
+        label = _volume(root, case, "seg")
+        if task_type == "binary":
+            source = nib.load(label)
+            mask = (np.asanyarray(source.dataobj) != 0).astype(np.uint8)
+            label = work_dir / "binary_labels" / f"{case}.nii.gz"
+            label.parent.mkdir(parents=True, exist_ok=True)
+            nib.save(nib.Nifti1Image(mask, source.affine), label)
+        cases.append(CaseRecord(case, [_volume(root, case, m) for m in _MODALITIES], label))
     DatasetManifest(task, cases, name="BraTSAugmentationProfile").to_json(pipeline.manifest_file)
     pipeline.plan()
     if force_masks:
@@ -144,12 +153,13 @@ def main() -> None:
     parser.add_argument(
         "--force-masks", action="store_true", help="Exercise mask restoration for all modalities."
     )
+    parser.add_argument("--task", choices=("region_based", "binary"), default="region_based")
     parser.add_argument("--recipe", choices=("spatial", "intensity"), default="spatial")
     parser.add_argument("--batches", type=int, default=10)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.dataset_root is not None:
-        _prepare(args.dataset_root, args.work_dir, args.force_masks)
+        _prepare(args.dataset_root, args.work_dir, args.force_masks, task_type=args.task)
         return
     if args.output is None or not 2 <= args.batches <= 250:
         parser.error("Profiling requires --output and 2 to 250 batches.")

@@ -753,6 +753,11 @@ class nnUNetPipeline:
                 index for index, modality in enumerate(fingerprint.modalities)
                 if fingerprint.use_mask_for_norm.get(modality, False)
             )
+        label_ids = None
+        if plan.task_type == "binary":
+            label_ids = (0, 1, *plan.ignore_class_ids)
+        elif plan.task_type != "region_based":
+            label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 intensity_augmentation=self._intensity_augmentation,
@@ -767,6 +772,8 @@ class nnUNetPipeline:
             seed=seed,
             cascade=previous_stage is not None,
             normalization_mask_channels=mask_channels,
+            label_ids=label_ids,
+            previous_stage_ids=(0, *net_cfg.cascade_labels) if previous_stage is not None else None,
         )
 
         validation_cfg = copy(train_cfg)

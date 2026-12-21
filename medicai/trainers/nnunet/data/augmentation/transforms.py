@@ -7,12 +7,12 @@ from numbers import Integral
 import keras
 from keras import ops
 
-from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomFlip
+from medicai.transforms import Compose, RandomChoice, RandomFlip
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
 from .intensity import _image_transforms
-from .spatial import _SynchronizedScaleAffine
+from .spatial import _LabelAwareAffine, _SynchronizedScaleAffine
 
 
 def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
@@ -80,6 +80,8 @@ class AugmentationPipeline:
         jit_compile: bool | None = None,
         cascade: bool = False,
         normalization_mask_channels: tuple[int, ...] = (),
+        label_ids: tuple[int, ...] | None = None,
+        previous_stage_ids: tuple[int, ...] | None = None,
     ):
         if config is None:
             config = AugmentationConfig()
@@ -98,6 +100,11 @@ class AugmentationPipeline:
         )
         if self.normalization_mask_channels:
             keys.append("normalization_mask")
+        categorical_ids = {}
+        if label_ids is not None:
+            categorical_ids["label"] = label_ids
+        if cascade and previous_stage_ids is not None:
+            categorical_ids["previous_stage"] = previous_stage_ids
         backend = keras.config.backend()
         if jit_compile is None:
             jit_compile = backend == "jax"
@@ -149,6 +156,7 @@ class AugmentationPipeline:
                     continue
                 affine_kwargs = dict(
                     keys=keys,
+                    categorical_ids=categorical_ids,
                     rotation_factor=rotation,
                     interpolation=interpolation,
                     fill_mode="constant",
@@ -161,7 +169,7 @@ class AugmentationPipeline:
                         scale_range=self.scale_range, scale_axes=scale_axes, **affine_kwargs
                     )
                     if scaling
-                    else RandomAffine(prob=1.0, **affine_kwargs)
+                    else _LabelAwareAffine(prob=1.0, **affine_kwargs)
                 )
                 affines.append(affine)
                 weights.append(weight)
