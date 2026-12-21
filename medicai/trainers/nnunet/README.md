@@ -662,6 +662,12 @@ augmentation also keys its random draws to each patch in that slot, so adapter
 probes and reader scheduling do not advance another patch's stream. This keeps
 inputs reproducible on the same backend; it does not guarantee bitwise GPU
 training or replay of patch sequences from older versions.
+When ignore IDs are configured, ordinary patch slots center on annotated
+voxels, including valid background. Foreground-forced slots still prefer
+foreground and fall back to annotated voxels if none is available. Cases with
+no annotated voxels keep random crop selection. New caches store compact
+sampling indices; existing caches derive them when a case is loaded and do
+not need to be rebuilt.
 Pass the same `cross_validation` object and `fold` to `train()` to inspect its
 exact training fold. Batch size and epoch iteration count come from the
 plan/sampler, not user arguments.

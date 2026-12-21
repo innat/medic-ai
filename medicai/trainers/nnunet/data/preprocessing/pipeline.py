@@ -10,7 +10,7 @@ import numpy as np
 from keras import ops
 from tqdm import tqdm
 
-from medicai.trainers.nnunet.data.metadata.labels import _encode_regions
+from medicai.trainers.nnunet.data.metadata.labels import _collect_annotated_locations, _encode_regions
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
@@ -704,6 +704,8 @@ def preprocess_case(
     }
     if label is not None:
         save_dict["label"] = label.astype(np.int64)
+        if ignore_class_ids and label.ndim == spatial_dims:
+            save_dict["annotated_locations"] = _collect_annotated_locations(label, ignore_class_ids)
     if normalization_mask is not None:
         if configuration == "2d" and spatial_dims == 3:
             coarse_axis = 0

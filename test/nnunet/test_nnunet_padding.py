@@ -12,6 +12,7 @@ from medicai.trainers.nnunet import (
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
+from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocess_module
 
 
 @pytest.mark.integration
@@ -60,6 +61,10 @@ def test_padding_becomes_background_without_removing_annotated_ignore_ids(
     network = plan.get_configuration(configuration)
     network.patch_size, network.batch_size, network.deep_supervision = [13] * rank, 1, False
     plan.to_json(pipeline.plan_path)
+    # Anchor the crop at its lower bound so this fixture isolates padding semantics.
+    monkeypatch.setattr(
+        preprocess_module, "_collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
+    )
     pipeline.preprocess(configurations=configuration, num_workers=1)
 
     def fixed_augmentor(config, **kwargs):

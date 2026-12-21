@@ -8,6 +8,7 @@ from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
+from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocess_module
 from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_case
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
@@ -77,7 +78,9 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
 
     with np.load(cache) as archive:
         cached = archive["label"]
+        annotated_locations = archive["annotated_locations"]
     np.testing.assert_array_equal(cached, label)
+    np.testing.assert_array_equal(annotated_locations, np.flatnonzero(~np.isin(label, [4, 9])))
     locations = json.loads(properties_path.read_text())["class_locations"]
     assert locations == {"1": [[1, 1, 1]], "2": [[1, 1, 1]]}
 
@@ -87,9 +90,8 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
     assert targets["aux_0"].shape == (1, 4, 4, 4, 3)
     assert (final[..., -1] == 0).sum() == 2
     assert (final[..., :-1][final[..., -1] == 0] == 0).all()
-    np.testing.assert_array_equal(final[0, 0, 0, 0], [0, 0, 1])
-    np.testing.assert_array_equal(final[0, 3, 3, 3], [1, 1, 1])
-    np.testing.assert_array_equal(final[0, 2, 2, 2], [0, 0, 1])
+    np.testing.assert_array_equal(final[final[..., 0] > 0], [[1, 1, 1]])
+    assert final[0, 0, 0, 0, -1] == 1
 
     config = _config()
     plan = nnUNetPlan(task_type="region_based", plan_3d_fullres=config, ignore_class_ids=[4, 9])
@@ -122,7 +124,7 @@ def test_region_sampler_rejects_a_pre_encoded_cache(tmp_path, channels):
 
 
 @pytest.mark.parametrize("shape", [(5, 5), (5, 5, 5)], ids=["2d", "3d"])
-def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, shape):
+def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, monkeypatch, shape):
     rank = len(shape)
     layout = "HW" if rank == 2 else "DHW"
     image = np.ones(shape, dtype=np.float32)
@@ -136,6 +138,10 @@ def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, shape):
     np.save(label_path, label)
     cache = tmp_path / "case.npz"
     regions = ((1, 4), (4,))
+    # Keep the full source patch so the expected affine sample coordinates stay fixed.
+    monkeypatch.setattr(
+        preprocess_module, "_collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
+    )
     preprocess_case(
         image_paths=[image_path],
         label_paths=label_path,

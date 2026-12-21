@@ -74,10 +74,11 @@ def test_cache_hit_remains_valid_during_concurrent_eviction(tmp_path):
         assert paused.wait(timeout=5)
         second_load = pool.submit(dataset._load_case, second)
         for future, expected in ((first_load, 1), (second_load, 2)):
-            image, label, mask = future.result(timeout=5)
+            image, label, mask, annotated_locations = future.result(timeout=5)
             assert np.all(image == expected)
             assert np.all(label == expected)
             assert mask is None
+            assert annotated_locations is None
 
     assert list(dataset._case_cache) == [second]
 

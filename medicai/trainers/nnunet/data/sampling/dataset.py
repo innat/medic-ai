@@ -12,9 +12,14 @@ from scipy.ndimage import zoom as ndimage_zoom
 
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
-from medicai.trainers.nnunet.data.metadata.labels import _encode_regions, _padding_label_id
+from medicai.trainers.nnunet.data.metadata.labels import (
+    _collect_annotated_locations,
+    _encode_regions,
+    _padding_label_id,
+)
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
+_LoadedCase = tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]
 
 
 class nnUNetDataset:
@@ -23,7 +28,8 @@ class nnUNetDataset:
     A random case is selected for each batch position. Foreground oversampling
     follows nnU-Net's deterministic last-fraction rule within each batch, and
     foreground coordinates are loaded from each case's properties JSON rather
-    than recomputed from its segmentation.
+    than recomputed from its segmentation. When ignore IDs are configured,
+    non-forced patches are centered on annotated voxels, including background.
 
     Args:
         case_files: Paths to preprocessed ``.npz`` cases containing ``image`` and
@@ -96,9 +102,7 @@ class nnUNetDataset:
         self._read_normalization_mask = augment and bool(
             getattr(augmentor, "normalization_mask_channels", ())
         )
-        self._case_cache: OrderedDict[Path, tuple[np.ndarray, np.ndarray, np.ndarray | None]] = (
-            OrderedDict()
-        )
+        self._case_cache: OrderedDict[Path, _LoadedCase] = OrderedDict()
         self._case_cache_lock = Lock()
 
         if not self.case_files:
@@ -129,7 +133,7 @@ class nnUNetDataset:
         """Return the configured number of batches per epoch."""
         return int(self.train_cfg.iters_per_epoch)
 
-    def _load_case(self, case_file: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    def _load_case(self, case_file: Path) -> _LoadedCase:
         with self._case_cache_lock:
             cached = self._case_cache.get(case_file)
             if cached is not None:
@@ -145,6 +149,11 @@ class nnUNetDataset:
                 )
             image = np.array(archive["image"], dtype=np.float32, copy=True)
             label = np.array(archive["label"], copy=True)
+            annotated_locations = (
+                archive["annotated_locations"]
+                if self.ignore_class_ids and "annotated_locations" in archive
+                else None
+            )
             mask = None
             if self._read_normalization_mask:
                 if "normalization_mask" not in archive:
@@ -162,13 +171,18 @@ class nnUNetDataset:
                 "not pre-encoded region channels. Run pipeline.preprocess() to refresh the cache."
             )
 
+        if self.ignore_class_ids and annotated_locations is None:
+            # An existing cache already has everything needed to build this index.
+            scalar_labels = label[..., 0] if label.shape == (*image.shape[:-1], 1) else label
+            annotated_locations = _collect_annotated_locations(scalar_labels, self.ignore_class_ids)
+
         if self.previous_stage is not None:
             prior = _load_previous_stage(self.previous_stage[case_file.stem], image.shape[:-1])
             if label.ndim == image.ndim - 1:
                 label = label[..., None]
             label = np.concatenate((label, prior[..., None]), axis=-1)
 
-        case = (image, label, mask)
+        case = (image, label, mask, annotated_locations)
         if self.case_cache_size:
             # Keep decompression outside the lock shared by Grain reader threads.
             with self._case_cache_lock:
@@ -216,7 +230,7 @@ class nnUNetDataset:
         *,
         patch_key: tuple[int, int, int] | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        image, label, mask = self._load_case(case_file)
+        image, label, mask, annotated_locations = self._load_case(case_file)
         spatial_rank = len(self.patch_size)
         source_rank = image.ndim - 1
         if source_rank not in (2, 3) or source_rank < spatial_rank:
@@ -251,51 +265,35 @@ class nnUNetDataset:
         force_foreground = oversample and slot >= round(
             self.batch_size * (1.0 - self.oversample_foreground_percent)
         )
-        properties = self.properties_map.get(case_file, {})
-        class_locations = properties.get("class_locations", {})
-        locations_by_class = {
-            key: locations for key, locations in class_locations.items() if locations
-        }
+        location = None
+        if force_foreground:
+            class_locations = self.properties_map.get(case_file, {}).get("class_locations", {})
+            locations_by_class = [locations for locations in class_locations.values() if locations]
+            if locations_by_class:
+                location = rng.choice(rng.choice(locations_by_class))
+        if location is None and annotated_locations is not None and annotated_locations.size:
+            location = np.unravel_index(rng.choice(annotated_locations), source_shape)
 
-        if force_foreground and locations_by_class:
-            class_key = rng.choice(list(locations_by_class))
-            location = rng.choice(locations_by_class[class_key])
+        if location is not None:
             if len(location) != source_rank:
                 raise ValueError(
-                    f"Expected {source_rank}D foreground coordinates, got {location} in {case_file}."
+                    f"Expected {source_rank}D sampling coordinates, got {location} in {case_file}."
                 )
-            if is_2d_from_3d:
-                depth, row, column = (int(value) for value in location)
-                source_shape = image.shape[1:3]
-                patch_size = requested_patch_size
-                lower_bounds = [-need_to_pad[1] // 2, -need_to_pad[2] // 2]
-                upper_bounds = [
-                    source_shape[axis]
-                    + need_to_pad[axis + 1] // 2
-                    + need_to_pad[axis + 1] % 2
-                    - patch_size[axis]
-                    for axis in range(2)
-                ]
-                image = image[depth]
-                label = label[depth]
-                center = (row, column)
-            else:
-                center = tuple(int(value) for value in location)
             lower = [
-                max(low, coordinate - patch // 2)
-                for low, coordinate, patch in zip(lower_bounds, center, patch_size, strict=True)
+                max(low, int(coord) - patch // 2)
+                for low, coord, patch in zip(lower_bounds, location, patch_size, strict=True)
             ]
         else:
             lower = [
                 rng.randint(low, high)
                 for low, high in zip(lower_bounds, upper_bounds, strict=True)
             ]
-            if is_2d_from_3d:
-                depth = rng.randrange(image.shape[0])
-                lower = lower[1:]
-                image = image[depth]
-                label = label[depth]
-                patch_size = requested_patch_size
+        if is_2d_from_3d:
+            depth = int(location[0]) if location is not None else rng.randrange(image.shape[0])
+            lower = lower[1:]
+            image = image[depth]
+            label = label[depth]
+            patch_size = requested_patch_size
 
         image_patch = self._crop_and_pad(image, lower, patch_size, value=0).astype(
             np.float32, copy=False
