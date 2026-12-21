@@ -933,3 +933,17 @@ with a 1.13 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
 passed 90 tests per CPU backend on TensorFlow and PyTorch, including default
 loss weights, explicit overrides, and resume metadata. Two GPU-only cascade
 tests were deselected per backend.
+
+#### Batch Dice And Cross-Entropy
+
+[Kaggle v61](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/61)
+verified `3de02ec`: all 228 tests passed with no skips, including 20 tests for
+the default objectives. These covered configuration-specific Dice aggregation,
+valid-voxel CE/BCE, fully ignored targets, and float32 accumulation from
+float16 tensors. The standalone 3D BraTS fit recorded `batch_dice=False`.
+
+BraTS sampling replay had zero mismatches. The T4 fit made four optimizer
+updates with finite losses, checkpoint reload matched exactly on the checked
+patch, and segmentation and probability exports matched the source NIfTI grid.
+Fit took 264 s, with a 1.15 s median warm batch interval and 5.0 GiB peak JAX
+GPU allocation.
