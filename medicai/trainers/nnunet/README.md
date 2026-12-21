@@ -723,11 +723,13 @@ history = pipeline.train(**fit_args)
 ```
 
 Keep the same fold, plan/configuration, fold assignment, epochs, compile
-settings, callbacks, and train/validation input choice. The run signature rejects some changed settings rather than silently
-changing the learning-rate horizon. Recovery restores Keras model/optimizer
-progress, but PyGrain/Python sampling RNG and arbitrary callback state are not
-guaranteed to resume exactly. For a fresh run instead, use a new output
-directory if an interrupted backup exists.
+settings (including loss weights), callbacks, and train/validation input choice.
+The run signature rejects changed objectives rather than silently continuing
+under different settings. An older multi-head run with unrecorded implicit
+weights cannot resume under the new defaults; use a new output directory.
+Existing checkpoints can still be loaded for inference. Recovery restores
+Keras model/optimizer progress, but PyGrain/Python sampling RNG and arbitrary
+callback state are not guaranteed to resume exactly.
 
 ## Compile And Fit Controls
 
@@ -752,6 +754,10 @@ arguments are passed to Keras compilation, including `optimizer`, `loss`, `metri
 `optimizer` replaces that nnU-Net default. Omitted values use the defaults for
 the task's label contract. A custom optimizer also disables the default
 polynomial learning-rate schedule.
+With deep supervision, default loss weights halve at each lower resolution,
+the coarsest auxiliary head has zero weight, and the remaining weights sum to
+one. A lone `final` head keeps its full weight. The auxiliary outputs and targets
+are still present; pass `loss_weights` to `compile()` to choose different weights.
 For deep-supervision output dictionaries, a flat metrics list is applied to
 the `final` output only. Pass an output-keyed mapping to assign metrics to
 auxiliary outputs too.

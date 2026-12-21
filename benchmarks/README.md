@@ -909,3 +909,8 @@ change. The T4 fit made four optimizer updates with finite losses. Checkpoint
 reload matched exactly on the checked patch, and segmentation and probability
 exports matched the source NIfTI grid. Fit took 260 s, with a 1.08 s median
 warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v5](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/5)
+passed 82 tests per CPU backend on TensorFlow and PyTorch, including auxiliary
+target values and model output contracts. The two GPU-only cascade tests were
+deselected on each backend.

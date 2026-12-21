@@ -2,6 +2,7 @@ import json
 import copy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import keras
 
@@ -329,8 +330,13 @@ class nnUNetTrainer:
             raise ValueError("gradient_accumulation_steps must be 1 (disabled) or an integer >= 2.")
         return keras.optimizers.SGD(**optimizer_kwargs)
 
-    def create_loss(self):
-        """Create default loss(s) and weights; override to compose them."""
+    def create_loss(self) -> tuple[Any, dict[str, float] | None]:
+        """Create default losses and weights; override to compose them.
+
+        With deep supervision, weights halve at each lower resolution. The
+        coarsest auxiliary head has zero weight and the remaining weights sum
+        to one. A lone final head keeps its full weight.
+        """
         cfg = self.cfg
 
         # Custom loss
@@ -361,24 +367,15 @@ class nnUNetTrainer:
 
         # Deep supervision setup
         if cfg.deep_supervision and self.net_cfg and self.net_cfg.deep_supervision:
-            n_scales = self.net_cfg.n_pooling
-            raw_weights = [0.5**i for i in range(n_scales)]
+            names = ["final", *(f"aux_{i}" for i in range(self.net_cfg.n_pooling - 1))]
+            raw_weights = [0.5**i for i in range(len(names))]
+            if len(names) > 1:
+                raw_weights[-1] = 0.0
             total = sum(raw_weights)
-            normalized_weights = [w / total for w in raw_weights]
-
-            # If base_loss is already a mapper dict, we use it directly
-            if isinstance(base_loss, dict):
-                return base_loss, normalized_weights
-
-            # Create the multi-output loss dictionary
-            losses = {"final": base_loss}
-            loss_weights = {"final": normalized_weights[0]}
-
-            for i in range(1, n_scales):
-                key = f"aux_{i-1}"
-                losses[key] = base_loss
-                loss_weights[key] = normalized_weights[i]
-
+            loss_weights = {
+                name: weight / total for name, weight in zip(names, raw_weights, strict=True)
+            }
+            losses = base_loss if isinstance(base_loss, dict) else dict.fromkeys(names, base_loss)
             return losses, loss_weights
 
         return base_loss, None
@@ -485,6 +482,9 @@ class nnUNetTrainer:
     def _run_signature(self):
         cfg = self.cfg.to_dict()
         cfg.pop("checkpoint_dir", None)
+        weights = self.loss_weights
+        if isinstance(weights, dict) and weights == {"final": 1.0}:
+            weights = None  # A unit weight on a lone output changes no objective.
         return self._json_safe(
             {
                 "dataset": self.plan.dataset_name,
@@ -520,6 +520,7 @@ class nnUNetTrainer:
                     {
                         "optimizer": self.optimizer,
                         "loss": self.losses,
+                        **({"loss_weights": weights} if weights is not None else {}),
                         "metrics": self.metrics,
                         "compile_kwargs": self.compile_kwargs,
                     }
@@ -570,11 +571,22 @@ class nnUNetTrainer:
         if resume and run_config_path.exists():
             with run_config_path.open(encoding="utf-8") as stream:
                 previous_signature = json.load(stream)
+            previous_compile = previous_signature.get("compile_config", {})
+            if (
+                "loss_weights" in run_signature["compile_config"]
+                and isinstance(previous_compile, dict)
+                and "loss_weights" not in previous_compile
+            ):
+                # Earlier signatures only recorded weights explicitly supplied to compile().
+                explicit_weights = previous_compile.get("compile_kwargs", {}).get("loss_weights")
+                if explicit_weights is not None:
+                    previous_compile["loss_weights"] = explicit_weights
             if previous_signature != run_signature:
                 raise ValueError(
                     "Cannot resume because training settings differ from the interrupted run. "
                     "Keep epochs, steps_per_epoch, batch size, patch size, optimizer, learning "
-                    "rate schedule, dataset split, and augmentation unchanged."
+                    "rate schedule, loss weights, dataset split, and augmentation unchanged. "
+                    "Use a new output directory if the previous effective weights were not saved."
                 )
         elif resume and backup_dir.exists() and any(backup_dir.iterdir()):
             raise ValueError(
