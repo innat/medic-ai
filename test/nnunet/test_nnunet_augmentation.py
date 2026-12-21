@@ -3,11 +3,12 @@ import numpy as np
 import pytest
 from keras import ops
 
+from medicai.trainers.nnunet.data.augmentation.intensity import _RandomPatchGaussianNoise
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.transforms import RandomAffine, RandomChoice
+from medicai.transforms import Compose, RandomAffine, RandomChoice
 
 pytestmark = pytest.mark.unit
 
@@ -140,6 +141,65 @@ def test_intensity_recipe_has_upstream_order_and_preserves_thick_axis():
     assert stages[4]["ignore_axes"] == (0,)
     assert stages[5]["invert_image"] and not stages[6]["invert_image"]
     assert stages[5]["retain_stats"] and stages[6]["retain_stats"]
+
+
+@pytest.mark.parametrize("noise_range", [(0.05, 0.05), (0.01, 0.1)], ids=["fixed", "sampled"])
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_patch_noise_draws_only_when_active_without_changing_seeded_output(
+    monkeypatch, noise_range, jit
+):
+    is_jax = keras.config.backend() == "jax"
+    if jit and not is_jax:
+        pytest.skip("Only JAX compiles nnU-Net augmentation by default.")
+    if is_jax:
+        import jax
+
+    class UnconditionalNoise(_RandomPatchGaussianNoise):
+        def apply(self, bundle):
+            image = bundle["image"]
+            active = self.sample_should_apply()
+            low, high = self.stddev_range
+            stddev = low if low == high else self.random_uniform(shape=(), minval=low, maxval=high)
+            noise = self.random_normal(shape=ops.shape(image), dtype=ops.dtype(image))
+            bundle["image"] = ops.where(active, image + stddev * noise, image)
+            return bundle
+
+    reference_stage = UnconditionalNoise(noise_range, prob=0.4, seed=5)
+    reference = Compose([reference_stage], jit_compile=jit)
+    stage = _RandomPatchGaussianNoise(noise_range, prob=0.4, seed=5)
+    result = Compose([stage], jit_compile=jit)
+    image = np.linspace(-2, 2, 4 * 8 * 10 * 3, dtype=np.float32).reshape(4, 8, 10, 3)
+    draws = []
+    changed = []
+    original = stage.random_normal
+
+    def track(**kwargs):
+        noise = original(**kwargs)
+        if is_jax:
+            jax.debug.callback(lambda _: draws.append(1), noise.reshape(-1)[0])
+        else:
+            draws.append(1)
+        return noise
+
+    monkeypatch.setattr(stage, "random_normal", track)
+    for _ in range(16):
+        expected = ops.convert_to_numpy(reference({"image": image})["image"])
+        actual = ops.convert_to_numpy(result({"image": image})["image"])
+        applied = not np.array_equal(expected, image)
+        changed.append(applied)
+        if applied and is_jax and not jit:
+            # JAX lowers cond as a graph even in eager mode and can fuse multiply-add.
+            np.testing.assert_allclose(actual, expected, atol=1e-7, rtol=1e-6)
+        else:
+            np.testing.assert_array_equal(actual, expected)
+    if is_jax:
+        jax.effects_barrier()
+    assert any(changed) and not all(changed)
+    assert len(draws) == sum(changed)
+    np.testing.assert_array_equal(
+        ops.convert_to_numpy(stage.seed_generator.state),
+        ops.convert_to_numpy(reference_stage.seed_generator.state),
+    )
 
 
 @pytest.mark.parametrize("cascade", [False, True])

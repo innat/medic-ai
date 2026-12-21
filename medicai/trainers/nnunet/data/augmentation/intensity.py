@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from keras import ops
+from keras import StatelessScope, ops
 
 from medicai.transforms import (
     RandomContrast,
@@ -31,9 +31,26 @@ class _RandomPatchGaussianNoise(RandomTransform):
         active = True if self.prob == 1 else self.sample_should_apply()
         low, high = self.stddev_range
         stddev = low if low == high else self.random_uniform(shape=(), minval=low, maxval=high)
-        # Sample outside conditional branches so compiled Compose can thread RNG state.
-        noise = self.random_normal(shape=ops.shape(image), dtype=ops.dtype(image))
-        bundle["image"] = ops.where(active, image + stddev * noise, image)
+
+        def add_noise() -> Any:
+            noise = self.random_normal(shape=ops.shape(image), dtype=ops.dtype(image))
+            return image + stddev * noise
+
+        if self.prob == 1:
+            bundle["image"] = add_noise()
+        elif self.seed_generator is None:
+            bundle["image"] = ops.where(active, add_noise(), image)
+        else:
+            # Reserve the draw even on skipped patches to preserve the seeded sequence.
+            generator = self.seed_generator
+            noise_seed = generator.next()
+
+            def apply_with_seed() -> Any:
+                # Replay the reserved seed without mutating the outer state in the branch.
+                with StatelessScope(state_mapping=[(generator.state, noise_seed)]):
+                    return add_noise()
+
+            bundle["image"] = ops.cond(active, apply_with_seed, lambda: image)
         return self.record_random_transform(bundle, params={"keys": ["image"]}, applied=active)
 
 
