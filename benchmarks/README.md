@@ -739,3 +739,19 @@ cache, all four fully augmented batches matched in both probe comparisons.
 The regression cases also check 2D and 3D streams with spatial-only and
 masked intensity augmentation. This checks data inputs, not bitwise GPU
 training.
+
+[Kaggle v50](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/50)
+compared unkeyed augmentation (`80c5933`) with patch-keyed augmentation
+(`26fca15`) on the same real BraTS cache using JAX CPU. All nine regression
+tests passed.
+
+| Stream | Read perturbation | Unkeyed mismatches | Patch-keyed mismatches |
+| --- | --- | ---: | ---: |
+| Crop only | Two extra reads before iteration | 0/4 | 0/4 |
+| Crop only | Three reader threads instead of one | 0/4 | 0/4 |
+| Fully augmented | Two extra reads before iteration | 4/4 | 0/4 |
+| Fully augmented | Three reader threads instead of one | 4/4 | 0/4 |
+
+All images and deep-supervision targets matched byte-for-byte in the tested
+patch-keyed comparisons. This verifies read-order-independent inputs under
+these conditions, not bitwise GPU training or the cause of v48's mismatch.
