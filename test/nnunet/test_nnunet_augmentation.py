@@ -11,7 +11,7 @@ from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomGamma
+from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomContrast, RandomGamma
 
 pytestmark = pytest.mark.unit
 
@@ -206,21 +206,29 @@ def test_patch_noise_draws_only_when_active_without_changing_seeded_output(
 
 
 @pytest.mark.parametrize(("layout", "patch"), [("HWC", (8, 10)), ("DHWC", (4, 8, 10))])
-@pytest.mark.parametrize("invert", [False, True], ids=["gamma", "inverted"])
-def test_patch_gamma_only_corrects_active_patches(monkeypatch, layout, patch, invert):
+@pytest.mark.parametrize(
+    ("name", "reference_type", "correction"),
+    [
+        pytest.param("gamma", RandomGamma, "_adjust_gamma", id="gamma"),
+        pytest.param("inverted_gamma", RandomGamma, "_adjust_gamma", id="inverted"),
+        pytest.param("contrast", RandomContrast, "_adjust_contrast", id="contrast"),
+    ],
+)
+def test_patch_intensity_only_corrects_active_patches(
+    monkeypatch, layout, patch, name, reference_type, correction
+):
     jit = keras.config.backend() == "jax"
     if jit:
         import jax
 
-    config = AugmentationConfig(intensity_augmentation=True, p_gamma=0.4, p_inverted_gamma=0.4)
+    config = AugmentationConfig(intensity_augmentation=True, **{f"p_{name}": 0.4})
     stages, metadata = _image_transforms(config, layout, (), seed=5)
-    name = "inverted_gamma" if invert else "gamma"
     stage, options = next(
         (stage, info)
         for stage, info in zip(stages, metadata, strict=True)
         if info["transform"] == name
     )
-    reference_stage = RandomGamma(
+    reference_stage = reference_type(
         "image",
         input_layout=layout,
         seed=stage.seed,
@@ -232,17 +240,17 @@ def test_patch_gamma_only_corrects_active_patches(monkeypatch, layout, patch, in
     image[..., -1] = -1.0
     label = (image[..., :1] > 0).astype(np.int32)
     executed = []
-    original = stage._adjust_gamma
+    original = getattr(stage, correction)
 
-    def track(tensor, exponent):
-        adjusted = original(tensor, exponent)
+    def track(tensor, parameter):
+        adjusted = original(tensor, parameter)
         if jit:
-            jax.debug.callback(lambda _: executed.append(1), exponent.reshape(-1)[0])
+            jax.debug.callback(lambda _: executed.append(1), parameter.reshape(-1)[0])
         else:
             executed.append(1)
         return adjusted
 
-    monkeypatch.setattr(stage, "_adjust_gamma", track)
+    monkeypatch.setattr(stage, correction, track)
     changed = 0
     for _ in range(16):
         data = {"image": image, "label": label}
