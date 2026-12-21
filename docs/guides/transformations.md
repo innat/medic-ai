@@ -61,6 +61,7 @@ for backend-specific compilation limitations and measurements.
 | `RandomContrast` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGamma` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGaussianBlur` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomSimulateLowResolution` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomSpatialCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomTranslate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomScale` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -157,6 +158,12 @@ For multiplicative brightness, `ScaleIntensity` uses a fixed multiplier and
 `RandomScaleIntensity` samples one. They scale about zero rather than the image
 mean. They do not clip or fit an output range, unlike range-based preprocessing.
 
+[`RandomSimulateLowResolution`](#medicai.transforms.RandomSimulateLowResolution)
+follows [nnU-Net's low-resolution augmentation](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/low_resolution.py):
+nearest-exact downsampling followed by linear interpolation back to the original
+grid. Unlike `Resize`, it preserves the shape and spacing of the sample. Set
+`ignore_axes=(0,)` to degrade only the in-plane axes of a depth-first volume.
+
 ```{eval-rst}
 .. autoclass:: medicai.transforms.RandomFlip
 
@@ -189,6 +196,8 @@ mean. They do not clip or fit an output range, unlike range-based preprocessing.
 .. autoclass:: medicai.transforms.RandomGamma
 
 .. autoclass:: medicai.transforms.RandomGaussianBlur
+
+.. autoclass:: medicai.transforms.RandomSimulateLowResolution
 
 .. autoclass:: medicai.transforms.RandomChoice
 ```

@@ -24,6 +24,7 @@ from medicai.transforms.random.random_gaussian_blur import RandomGaussianBlur
 from medicai.transforms.random.random_rot90 import RandomRotate90
 from medicai.transforms.random.random_rotation import RandomRotate
 from medicai.transforms.random.random_shift_intensity import RandomShiftIntensity
+from medicai.transforms.random.random_simulate_low_resolution import RandomSimulateLowResolution
 from medicai.transforms.random.random_spatial_crop import RandomSpatialCrop
 from medicai.transforms.random.random_shear import RandomShear
 from medicai.transforms.random.random_translate import RandomTranslate
