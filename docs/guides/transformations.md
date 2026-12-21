@@ -44,6 +44,7 @@ for backend-specific compilation limitations and measurements.
 | `Spacing` | `DHWC` | ✓ | ✓ |
 | `NormalizeIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `ScaleIntensityRange` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `ScaleIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `ShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `GaussianNoise` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `SignalFillEmpty` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -56,6 +57,7 @@ for backend-specific compilation limitations and measurements.
 | `RandomRotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomRotate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomScaleIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomContrast` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGamma` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomGaussianBlur` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -119,6 +121,8 @@ contexts:
 
 .. autoclass:: medicai.transforms.ScaleIntensityRange
 
+.. autoclass:: medicai.transforms.ScaleIntensity
+
 .. autoclass:: medicai.transforms.ShiftIntensity
 
 .. autoclass:: medicai.transforms.GaussianNoise
@@ -149,6 +153,10 @@ and [`RandomGamma` in TorchIO](https://docs.torchio.org/latest/transforms/augmen
 are gamma-based, not linear. Both MedicAI transforms accept signed floating-point
 inputs. To protect a label map, leave its key out of the intensity transform.
 
+For multiplicative brightness, `ScaleIntensity` uses a fixed multiplier and
+`RandomScaleIntensity` samples one. They scale about zero rather than the image
+mean. They do not clip or fit an output range, unlike range-based preprocessing.
+
 ```{eval-rst}
 .. autoclass:: medicai.transforms.RandomFlip
 
@@ -173,6 +181,8 @@ inputs. To protect a label map, leave its key out of the intensity transform.
 .. autoclass:: medicai.transforms.RandomCutOut
 
 .. autoclass:: medicai.transforms.RandomShiftIntensity
+
+.. autoclass:: medicai.transforms.RandomScaleIntensity
 
 .. autoclass:: medicai.transforms.RandomContrast
 

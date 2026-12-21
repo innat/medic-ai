@@ -9,6 +9,7 @@ from medicai.transforms.base import (
 )
 from medicai.transforms.intensity.gaussian_noise import GaussianNoise
 from medicai.transforms.intensity.normalize_intensity import NormalizeIntensity
+from medicai.transforms.intensity.scale_intensity import ScaleIntensity
 from medicai.transforms.intensity.scaling import ScaleIntensityRange
 from medicai.transforms.intensity.shift_intensity import ShiftIntensity
 from medicai.transforms.intensity.signal_fill_empty import SignalFillEmpty
@@ -27,6 +28,7 @@ from medicai.transforms.random.random_spatial_crop import RandomSpatialCrop
 from medicai.transforms.random.random_shear import RandomShear
 from medicai.transforms.random.random_translate import RandomTranslate
 from medicai.transforms.random.random_scale import RandomScale
+from medicai.transforms.random.random_scale_intensity import RandomScaleIntensity
 from medicai.transforms.spatial.crop_foreground import CropForeground
 from medicai.transforms.spatial.flip import Flip
 from medicai.transforms.spatial.orientation import Orientation
