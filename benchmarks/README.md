@@ -667,3 +667,12 @@ a mean of 0.000246 and a maximum of 0.01150. The short run verifies that
 training and export complete; it does not establish a warm throughput gain
 or bitwise GPU replay. A follow-up should compare the exact batches consumed
 by each fit and run an identical-input GPU repeat to isolate the difference.
+
+Use `--capture-batches /tmp/capture` on the fit benchmark to write the
+ordered train and validation inputs actually consumed by Keras JAX steps,
+including every deep-supervision target. This excludes adapter shape probes
+and batches prefetched but never consumed. Use
+`--replay-batches /tmp/capture` with a new output directory to rerun the fit
+on those same batches in order. Reports include per-batch tensor digests.
+Capture/replay timings are diagnostic only: hashing and writing the batches
+add overhead and should not be included in a throughput comparison.

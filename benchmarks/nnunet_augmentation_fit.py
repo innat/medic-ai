@@ -14,6 +14,7 @@ import numpy as np
 
 from benchmarks.nnunet_augmentation_profile import _CONFIGURATION, _SEED, _matched_augmentor
 from benchmarks.nnunet_cascade import _FoldAudit, _verify_export
+from benchmarks.nnunet_fit_batches import BatchTrace, replay_dataset
 from medicai.trainers.nnunet import (
     CrossValidationConfig,
     DatasetManifest,
@@ -32,10 +33,17 @@ def _weight_digest(model: keras.Model) -> str:
 
 
 class _FitAudit(_FoldAudit):
+    def __init__(self, metrics: dict, trace: BatchTrace | None = None) -> None:
+        super().__init__(metrics)
+        self.trace = trace
+
     def on_train_begin(self, logs=None):
         super().on_train_begin(logs)
         self.metrics["initial_weights_sha256"] = _weight_digest(self.model)
         self.metrics["train_batch_intervals_seconds"] = []
+        if self.trace is not None:
+            self._train_function = self.model.train_function
+            self.model.train_function = self.trace.wrap(self._train_function, "train")
         self._last_train_batch_end = perf_counter()
 
     def on_train_batch_end(self, batch, logs=None):
@@ -45,13 +53,31 @@ class _FitAudit(_FoldAudit):
         self._last_train_batch_end = finished
 
     def on_train_end(self, logs=None):
+        if self.trace is not None:
+            self.model.train_function = self._train_function
         self.metrics["optimizer_updates"] = int(
             keras.ops.convert_to_numpy(self.model.optimizer.iterations)
         )
 
+    def on_test_begin(self, logs=None):
+        if self.trace is not None:
+            self._test_function = self.model.test_function
+            self.model.test_function = self.trace.wrap(self._test_function, "validation")
+
+    def on_test_end(self, logs=None):
+        if self.trace is not None:
+            self.model.test_function = self._test_function
+
 
 def _run(
-    work_dir: Path, output_dir: Path, enabled: bool, train_batches: int, validation_batches: int
+    work_dir: Path,
+    output_dir: Path,
+    enabled: bool,
+    train_batches: int,
+    validation_batches: int,
+    *,
+    capture_batches: Path | None = None,
+    replay_batches: Path | None = None,
 ) -> dict:
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"Use a fresh checkpoint directory: {output_dir}.")
@@ -75,6 +101,22 @@ def _run(
     )
 
     audit = {"training_batches": 0, "validation_batches": 0}
+    trace = (
+        BatchTrace(capture_batches)
+        if capture_batches is not None or replay_batches is not None
+        else None
+    )
+    overrides: dict = {}
+    if replay_batches is not None:
+
+        def load_recorded(patch_dataset, *, num_threads, num_epochs=1, **_kwargs):
+            if num_epochs != 1:
+                raise ValueError("This replay expects one epoch.")
+            split = "train" if patch_dataset.augment else "validation"
+            return replay_dataset(replay_batches, split, len(patch_dataset), num_threads)
+
+        overrides["build_pygrain_dataset"] = load_recorded
+
     pipeline.compile(jit_compile=device.platform == "gpu")
     start = perf_counter()
     with patch.multiple(
@@ -83,12 +125,13 @@ def _run(
         _DEFAULT_VALIDATION_STEPS=validation_batches,
         _DEFAULT_NUM_THREADS=1,
         AugmentationPipeline=_matched_augmentor(enabled),
+        **overrides,
     ):
         history = pipeline.train(
             cross_validation=cv,
             epochs=1,
             verbose=2,
-            callbacks=[PerFoldFactory(lambda: _FitAudit(audit))],
+            callbacks=[PerFoldFactory(lambda: _FitAudit(audit, trace))],
         )
     fit_seconds = perf_counter() - start
     if (
@@ -101,6 +144,13 @@ def _run(
         validation_batches,
     ):
         raise RuntimeError(f"The fit did not consume its planned batches: {audit}.")
+    if trace is not None:
+        if (len(trace.digests["train"]), len(trace.digests["validation"])) != (
+            train_batches,
+            validation_batches,
+        ):
+            raise RuntimeError("The trace does not match the train and validation step counts.")
+        audit["consumed_batch_digests"] = trace.digests
     losses = {key: float(history[key][-1]) for key in ("loss", "val_loss")}
     if not np.isfinite(list(losses.values())).all():
         raise RuntimeError(f"Non-finite training or validation loss: {losses}.")
@@ -175,6 +225,9 @@ def main() -> None:
     parser.add_argument("--recipe", choices=("spatial", "intensity"), required=True)
     parser.add_argument("--train-batches", type=int, default=8)
     parser.add_argument("--validation-batches", type=int, default=2)
+    input_audit = parser.add_mutually_exclusive_group()
+    input_audit.add_argument("--capture-batches", type=Path, help="Write actual JAX step batches.")
+    input_audit.add_argument("--replay-batches", type=Path, help="Fit on a saved capture in order.")
     args = parser.parse_args()
     if keras.config.backend() != "jax" or min(args.train_batches, args.validation_batches) < 1:
         parser.error("This smoke run requires KERAS_BACKEND=jax and positive batch counts.")
@@ -184,6 +237,8 @@ def main() -> None:
         args.recipe == "intensity",
         args.train_batches,
         args.validation_batches,
+        capture_batches=args.capture_batches,
+        replay_batches=args.replay_batches,
     )
     encoded = json.dumps(report, indent=2, allow_nan=False)
     args.report.write_text(encoded + "\n", encoding="utf-8")
