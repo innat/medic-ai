@@ -12,6 +12,7 @@ from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
 from .cascade import _RandomCascadeMorphology
+from .cascade_components import _RandomCascadeComponentRemoval
 from .intensity import _image_transforms
 from .spatial import _LabelAwareAffine, _SynchronizedScaleAffine
 
@@ -47,6 +48,7 @@ class AugmentationConfig:
     p_low_resolution: float = 0.25
     p_mirror: float = 0.5
     p_cascade_morphology: float = 0.4
+    p_cascade_component_removal: float = 0.2
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
     scale_range: tuple[float, float] = (0.7, 1.4)  # Output-to-input sampling grid factors.
     elastic_alpha: float = 300.0
@@ -71,8 +73,8 @@ class AugmentationPipeline:
     patches are warped in-plane only.
     The opt-in intensity recipe operates on the cropped patch, before joint
     mirroring. It only receives image keys for intensity augmentation.
-    For 3D cascades, binary morphology perturbs only the cropped, mirrored
-    previous-stage segmentation before its foreground channels are appended.
+    For 3D cascades, morphology and component removal perturb only the cropped,
+    mirrored previous-stage segmentation before its foreground channels are appended.
     """
 
     def __init__(
@@ -213,6 +215,14 @@ class AugmentationPipeline:
                         foreground_ids,
                         prob=c.p_cascade_morphology,
                         seed=seed + 3 * spatial_rank + 16,
+                    )
+                )
+            if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_component_removal:
+                cascade_ops.append(
+                    _RandomCascadeComponentRemoval(
+                        foreground_ids,
+                        prob=c.p_cascade_component_removal,
+                        seed=seed + 3 * spatial_rank + 17,
                     )
                 )
         self.intensity_recipe = None

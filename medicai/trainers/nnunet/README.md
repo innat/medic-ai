@@ -437,8 +437,13 @@ foreground label after spatial augmentation. During training, a patch has a
 Each foreground channel is then selected independently with 50% probability
 and gets a random dilation, erosion, opening, or closing using a ball sampled
 from radii 1 to 8 voxels. The ball includes exact boundary ties symmetrically;
-the upstream floating-point footprint can differ at those ties. Ground-truth
-targets, validation priors, and inference priors are not perturbed. The
+the upstream floating-point footprint can differ at those ties. After
+morphology, a separate 20% patch gate selects component removal, with a 50%
+chance per foreground channel. One uniformly selected 26-connected component
+strictly smaller than 15% of the patch is cleared to background. The
+PyTorch backend supports patches up to `2**24` voxels for this step because
+its Keras segment reduction uses float32 internally. Ground-truth targets,
+validation priors, and inference priors are not perturbed. The
 cascade uses the same fold assignments as the low-resolution stage. New-case
 prediction runs the recorded low-resolution checkpoints first, then the
 selected cascade folds. It needs neither labels nor a preprocessing cache;
@@ -969,8 +974,8 @@ The spatial-only recipe remains the default.
 - Source-space evaluation runs one fold at a time. NumPy and TIFF inputs
   export `.npy` masks and support fold averaging; cross-configuration ensembling and
   learned largest-component cleanup use NIfTI exports.
-- The cascade supports held-out training inputs and NIfTI prediction. Upstream
-  cascade-specific connected-component removal and exact upstream RNG replay
+- The cascade supports held-out training inputs and NIfTI prediction. Exact
+  upstream augmentation RNG replay and bit-for-bit footprint rounding
   remain incomplete.
 
 ## Next Steps
@@ -994,7 +999,7 @@ The spatial-only recipe remains the default.
   channels are built. User-defined ignore IDs are preserved. Region memberships
   and validity are derived from the resulting categorical map;
   normalization masks still use nearest-neighbor interpolation. Cascade priors
-  also use training-only binary morphology; component removal remains open.
+  also use training-only binary morphology and small-component removal.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline image resampling is available as a saved opt-in
