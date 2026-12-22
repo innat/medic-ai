@@ -1,3 +1,4 @@
+import csv
 import json
 from copy import copy
 from functools import partial
@@ -17,6 +18,7 @@ from medicai.trainers.nnunet import (
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
 
 
 class _InterruptedTraining(RuntimeError):
@@ -115,11 +117,11 @@ def _fixture_pipeline(
     manifest_path = tmp_path / "manifest.json"
     DatasetManifest(name="TrainingWorkflow", task=task, cases=cases).to_json(manifest_path)
 
-    def open_pipeline(*, intensity_augmentation=False):
+    def open_pipeline(*, intensity_augmentation=False, output_path=None):
         kwargs = {} if trainer_factory is None else {"trainer": trainer_factory()}
         return nnUNetPipeline(
             input_path=tmp_path,
-            output_path=tmp_path / "models",
+            output_path=output_path or tmp_path / "models",
             intensity_augmentation=intensity_augmentation,
             **kwargs,
         )
@@ -362,3 +364,47 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
         )
         with pytest.raises(ValueError, match="Checkpoint provenance is incompatible"):
             wrong_recipe.load_model(checkpoint="final")
+
+
+@pytest.mark.integration
+def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    fit = dict(cross_validation=cv, epochs=2, resume=True, validation_steps=1, verbose=0)
+
+    keras.utils.set_random_seed(19)
+    full = open_pipeline(output_path=tmp_path / "uninterrupted")
+    full.compile(jit_compile=False)
+    expected, stopped, resumed = {}, {}, {}
+    full_history = full.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(expected))])
+
+    keras.utils.set_random_seed(19)
+    interrupted = open_pipeline()
+    interrupted.compile(jit_compile=False)
+    with pytest.raises(_InterruptedTraining):
+        interrupted.train(
+            **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(stopped, interrupt=True))]
+        )
+
+    continued = open_pipeline()
+    continued.compile(jit_compile=False)
+    resumed_history = continued.train(
+        **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(resumed))]
+    )
+    assert expected["epochs"] == [0, 1] and resumed["epochs"] == [1]
+    assert int(resumed["optimizer"][0]) == int(expected["optimizer"][0]) == 4
+    for key in ("weights", "optimizer"):
+        for value, reference in zip(resumed[key], expected[key], strict=True):
+            np.testing.assert_allclose(value, reference, atol=1e-6, rtol=1e-5)
+    np.testing.assert_allclose(resumed_history["val_loss"], full_history["val_loss"][1:], atol=1e-6)
+    (log_path,) = continued.output_path.rglob("training_log.csv")
+    with log_path.open(newline="", encoding="utf-8") as stream:
+        assert [int(row["epoch"]) for row in csv.DictReader(stream)] == [0, 1]
+
+
+@pytest.mark.parametrize("state", [{}, {"epoch": 3, "batch": 0}, {"epoch": 1, "batch": 2}])
+def test_resume_rejects_invalid_backup_epoch(tmp_path, state):
+    (tmp_path / "latest.weights.h5").touch()
+    (tmp_path / "training_metadata.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ValueError, match="Cannot recover the saved training epoch"):
+        _read_backup_epoch(tmp_path, n_epochs=2)

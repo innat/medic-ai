@@ -86,6 +86,33 @@ def test_seeded_grain_batches_survive_probes_and_change_across_epochs(tmp_path):
     )
 
 
+@pytest.mark.parametrize("augmentation", ["spatial", "intensity"])
+def test_resumed_grain_stream_skips_earlier_epochs(tmp_path, monkeypatch, augmentation):
+    pytest.importorskip("grain")
+    patch_size = (5, 6)
+    augmentor = AugmentationPipeline(
+        AugmentationConfig(intensity_augmentation=augmentation == "intensity"),
+        patch_size=patch_size,
+        seed=27,
+        normalization_mask_channels=(0,) if augmentation == "intensity" else (),
+    )
+    dataset = _dataset(tmp_path, patch_size, foreground=True, augmentor=augmentor)
+    baseline = list(build_pygrain_dataset(dataset, shuffle=True, seed=27, num_epochs=3))
+    requested = []
+    sample = dataset._sample_batch
+
+    def observe(index, *, seed):
+        requested.append(index)
+        return sample(index, seed=seed)
+
+    monkeypatch.setattr(dataset, "_sample_batch", observe)
+    resumed = build_pygrain_dataset(dataset, shuffle=True, seed=27, num_epochs=3, start_epoch=1)
+    for observed, expected in zip(resumed, baseline[len(dataset) :], strict=True):
+        for value, reference in zip(observed, expected, strict=True):
+            np.testing.assert_array_equal(value, reference)
+    assert sorted(requested) == list(range(len(dataset), 3 * len(dataset)))
+
+
 @pytest.mark.parametrize("patch_size", [(5, 6), (4, 5, 6)], ids=["slice", "volume"])
 @pytest.mark.parametrize("intensity", [False, True], ids=["spatial", "intensity"])
 def test_seeded_augmentation_survives_probes_and_reader_changes(tmp_path, patch_size, intensity):

@@ -783,8 +783,14 @@ under different settings. An older multi-head run with unrecorded implicit
 weights cannot resume under the new defaults; use a new output directory.
 Existing checkpoints can still be loaded for inference. Recovery restores
 Keras model/optimizer progress and the best-checkpoint score at epoch
-boundaries, but PyGrain/Python sampling RNG and arbitrary callback state are
-not guaranteed to resume exactly. Runs started before the foreground Dice
+boundaries. The built-in PyGrain stream starts directly at the restored epoch,
+with the same shuffle, crop, and augmentation keys as an uninterrupted run.
+An interruption before the next backup replays that epoch. An incomplete
+backup is rejected rather than starting the built-in sampler at the wrong epoch.
+This does not restore arbitrary callbacks or custom input iterators, or promise
+bitwise-identical GPU training. `history` contains only the epochs run by the
+current call; the fold's `training_log.csv` retains the completed epoch rows.
+Runs started before the foreground Dice
 default should be resumed with the original trainer version.
 Runs created with the previous Keras SGD default must be resumed with their
 original implementation: the upstream-aligned optimizer stores a different

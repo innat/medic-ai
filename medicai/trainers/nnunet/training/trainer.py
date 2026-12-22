@@ -8,7 +8,7 @@ import keras
 
 from medicai.losses import BinaryDiceCELoss, SparseDiceCELoss
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
-from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint
+from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint, _read_backup_epoch
 from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
 from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
 from medicai.trainers.nnunet.training.specs import OutputSpec
@@ -92,6 +92,7 @@ class nnUNetTrainer:
         self._recipe_mode = False
         self.model = model
         self.train_dataset = train_dataset
+        self._training_stream = None
         self.val_dataset = val_dataset
         self.plan = plan
         self.cfg = train_config
@@ -576,6 +577,17 @@ class nnUNetTrainer:
                 "A training backup exists without its run configuration; refusing to resume "
                 "with an unverifiable schedule."
             )
+        if self._training_stream is not None:
+            start_epoch = (
+                _read_backup_epoch(backup_dir, cfg.n_epochs)
+                if resume and has_backup
+                else fit_kwargs.get("initial_epoch", 0)
+            )
+            if type(start_epoch) is not int or not 0 <= start_epoch <= cfg.n_epochs:
+                raise ValueError("initial_epoch must be an integer in [0, epochs].")
+            if start_epoch:
+                # Keras can inspect one batch even if the final epoch already finished.
+                self.train_dataset = self._training_stream(min(start_epoch, cfg.n_epochs - 1))
         with run_config_path.open("w", encoding="utf-8") as stream:
             json.dump(run_signature, stream, indent=2, sort_keys=True)
 

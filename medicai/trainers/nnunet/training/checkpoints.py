@@ -1,4 +1,4 @@
-"""Selection of the best fold checkpoint from epoch validation logs."""
+"""Epoch recovery and selection of the best fold checkpoint."""
 
 import json
 import math
@@ -6,6 +6,22 @@ from pathlib import Path
 from typing import Any
 
 import keras
+
+
+def _read_backup_epoch(directory: Path, n_epochs: int) -> int:
+    """Read the Keras epoch checkpoint before constructing the Grain iterator."""
+    # BackupAndRestore owns these files and restores the weights inside fit().
+    # The data adapter is already constructed by then and would start at epoch zero.
+    try:
+        if not (directory / "latest.weights.h5").is_file():
+            raise FileNotFoundError("weights file missing")
+        state = json.loads((directory / "training_metadata.json").read_text(encoding="utf-8"))
+        epoch = state["epoch"]
+        if type(epoch) is not int or not 1 <= epoch <= n_epochs or state.get("batch") != 0:
+            raise ValueError("expected a completed epoch boundary")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Cannot recover the saved training epoch from {directory}.") from exc
+    return epoch
 
 
 class _BestCheckpoint(keras.callbacks.Callback):

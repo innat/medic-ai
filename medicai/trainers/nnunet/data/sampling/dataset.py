@@ -423,6 +423,7 @@ def build_pygrain_dataset(
     seed: int = 0,
     num_threads: int = 4,
     num_epochs: int = 1,
+    start_epoch: int = 0,
 ) -> Any:
     """Wrap complete nnU-Net patch batches in a PyGrain iterator.
 
@@ -431,20 +432,23 @@ def build_pygrain_dataset(
         shuffle: Whether to shuffle batch order.
         seed: Seed for case/crop selection and Grain shuffle order.
         num_threads: Number of Grain reader threads.
-        num_epochs: Number of epochs to sample from the source. When shuffling,
+        num_epochs: Total epoch horizon, including any skipped epochs. When shuffling,
             Grain reseeds the shuffle on each repeat.
+        start_epoch: Zero-based first epoch to sample. Earlier epochs are not read.
 
     Returns:
         PyGrain iterator yielding ``(image_batch, label_batch)`` pairs.
 
     Raises:
         ImportError: If the optional ``grain`` package is not installed.
-        ValueError: If ``num_threads`` or ``num_epochs`` is not positive.
+        ValueError: If the reader count or epoch range is invalid.
     """
     if num_threads < 1:
         raise ValueError("num_threads must be positive.")
     if num_epochs < 1:
         raise ValueError("num_epochs must be positive.")
+    if type(start_epoch) is not int or not 0 <= start_epoch < num_epochs:
+        raise ValueError("start_epoch must be an integer in [0, num_epochs).")
     try:
         import grain.python as pygrain
     except ImportError as exc:
@@ -459,9 +463,11 @@ def build_pygrain_dataset(
         dataset = dataset.shuffle(seed=seed)
     if num_epochs > 1:
         dataset = dataset.repeat(num_epochs)
-    return dataset.map_with_index(source._sample_epoch_slot).to_iter_dataset(
-        read_options=pygrain.ReadOptions(num_threads=num_threads)
-    )
+    dataset = dataset.map_with_index(source._sample_epoch_slot)
+    if start_epoch:
+        # Slice after indexing so both shuffle and augmentation keep their absolute epoch keys.
+        dataset = dataset[start_epoch * len(source) :]
+    return dataset.to_iter_dataset(read_options=pygrain.ReadOptions(num_threads=num_threads))
 
 
 __all__ = ["nnUNetDataset", "PatchBatchSource", "build_pygrain_dataset"]

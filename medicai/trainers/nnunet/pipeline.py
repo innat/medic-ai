@@ -780,7 +780,7 @@ class nnUNetPipeline:
         validation_cfg = copy(train_cfg)
         validation_cfg.iters_per_epoch = validation_batches
 
-        def _create_dataset(file_list, augment=True, *, num_epochs=1):
+        def _create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):
             if augment and mask_channels:
                 missing_masks = [path.stem for path in file_list if path not in cases_with_masks]
                 if missing_masks:
@@ -808,6 +808,7 @@ class nnUNetPipeline:
                 seed=seed,
                 num_threads=num_threads,
                 num_epochs=num_epochs,
+                start_epoch=start_epoch,
             )
 
         return case_files, splits, _create_dataset, augmentor
@@ -966,7 +967,9 @@ class nnUNetPipeline:
                 dataset-specific partitioning.
             epochs: Maximum number of training epochs.
             callbacks: Keras callbacks, including learning-rate and user checkpoint callbacks.
-            resume: Resume an interrupted run from its latest training-state backup.
+            resume: Resume an interrupted run at the saved epoch boundary. The
+                built-in patch stream also starts at that epoch. Enable this
+                on the initial call to create the training-state backup.
             x: Optional custom Keras training input. If omitted, the selected
                 cross-validation training partition is sampled internally.
             validation_data: Optional custom validation data used with ``x``.
@@ -1043,11 +1046,13 @@ class nnUNetPipeline:
             fold_split = splits[fold]
             train_ids = set(fold_split["train"])
             val_ids = set(fold_split["val"])
-            x = create_dataset(
-                [f for f in case_files if normalize_case_id(f.stem) in train_ids],
-                augment=True,
-                num_epochs=epochs,
-            )
+            train_files = [f for f in case_files if normalize_case_id(f.stem) in train_ids]
+
+            def training_stream(start_epoch):
+                return create_dataset(train_files, num_epochs=epochs, start_epoch=start_epoch)
+
+            trainer._training_stream = training_stream
+            x = training_stream(0)
             if validation_data is None:
                 validation_data = create_dataset(
                     [f for f in case_files if normalize_case_id(f.stem) in val_ids],
