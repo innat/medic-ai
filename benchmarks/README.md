@@ -989,3 +989,21 @@ with a 1.09 s median warm batch interval and 4.85 GiB peak JAX GPU allocation.
 [Eager v9](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/9)
 passed 155 tests per CPU backend on TensorFlow and PyTorch, including the
 interrupted-run checks. Two GPU-only cascade tests were deselected per backend.
+
+#### Full-Volume Evaluation And Array Selection
+
+[Kaggle v64](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/64)
+verified `9be206d`: all 285 tests passed with no skips. The suite included
+single-configuration selection, native 2D cleanup, and 3D NumPy/TIFF
+ensembling and cleanup with source-geometry checks.
+
+On the held-out `BraTS20_Training_001` case, a separate NumPy calculation
+matched `evaluate()`'s per-region Dice and IoU from the exported NIfTI mask
+and original reference. Macro Dice was `0.05751` and macro IoU was `0.03027`.
+These are metric checks after four optimizer updates, not model-quality
+benchmarks. The mixed-precision T4 fit took 264 s and peaked at 4.85 GiB of
+JAX GPU allocation.
+
+[Eager v10](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/10)
+passed 183 tests each on TensorFlow and PyTorch, including all 28 evaluation,
+selection, and cleanup checks. Two GPU-only tests were deselected per backend.
