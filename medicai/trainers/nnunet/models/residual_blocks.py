@@ -21,8 +21,10 @@ class _ResidualBlock(layers.Layer):
         stride: Sequence[int],
         spatial_dims: int,
         negative_slope: float,
+        *,
+        name: str,
     ) -> None:
-        super().__init__()
+        super().__init__(name=name)
         shared = dict(spatial_dims=spatial_dims, affine_norm=True, negative_slope=negative_slope)
         self.conv1 = ConvNormAct(filters, kernel, stride=stride, use_bias=True, **shared)
         self.conv2 = ConvNormAct(filters, kernel, activate=False, use_bias=True, **shared)
@@ -72,6 +74,7 @@ class _ResidualStage(layers.Layer):
                 stride if index == 0 else (1,) * spatial_dims,
                 spatial_dims,
                 negative_slope,
+                name=f"block_{index}",
             )
             for index in range(count)
         ]

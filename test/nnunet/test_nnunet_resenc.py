@@ -67,6 +67,11 @@ def test_residual_model_preserves_output_contract_and_round_trips(tmp_path, rank
     inputs = keras.ops.ones((1, *shape, 1))
     outputs = model(inputs, training=False)
     assert [len(stage.blocks) for stage in model.encoder_blocks] == [3, 4]
+    assert [block.name for block in model.encoder_blocks[0].blocks] == [
+        "block_0",
+        "block_1",
+        "block_2",
+    ]
     assert outputs["final"].shape == (1, *shape, 2)
     assert outputs["aux_0"].shape == (1, *(4,) * rank, 2)
 
