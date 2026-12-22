@@ -114,7 +114,7 @@ def cascade_source(tmp_path, monkeypatch):
 
 
 def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
-    pipeline, _, _, calls = cascade_source
+    pipeline, plan, _, calls = cascade_source
     pipeline.set_configuration("3d_fullres")
     report = pipeline.prepare_cascade()
 
@@ -122,6 +122,7 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
     assert calls == [0, 1]
     assert report["foreground_labels"] == [1, 4]
     assert report["score_space"] == "probabilities"
+    assert report["window_policy"] == "nnunet"
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for case, label in (("a", 4), ("b", 1)):
         with np.load(report["cases"][case]["path"], allow_pickle=False) as archive:
@@ -129,6 +130,20 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
             assert segmentation.shape == (4, 6, 8)
             assert segmentation.dtype == np.int32
             np.testing.assert_array_equal(segmentation, label)
+
+    plan.plan_3d_cascade_fullres = NetworkConfig(
+        n_classes=2, patch_size=[4] * 3, target_spacing=[1.0] * 3, cascade_labels=[1, 4]
+    )
+    _, current_dependency = pipeline._read_cascade_inputs(plan)
+    assert current_dependency["window_policy"] == "nnunet"
+    index = pipeline.preprocessed_dir / "3d_cascade_fullres" / "previous_stage" / "manifest.json"
+    prior_report = json.loads(index.read_text(encoding="utf-8"))
+    del prior_report["window_policy"]
+    index.write_text(json.dumps(prior_report), encoding="utf-8")
+    _, legacy_dependency = pipeline._read_cascade_inputs(plan)
+    assert legacy_dependency == {
+        key: value for key, value in current_dependency.items() if key != "window_policy"
+    }
 
 
 @pytest.mark.parametrize("problem", ["missing-fold", "leakage", "different-grid"])
@@ -211,6 +226,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     reopened = nnUNetPipeline(tmp_path)
     report = reopened.prepare_cascade(checkpoint="best")
     assert report["score_space"] == "logits"
+    assert report["window_policy"] == "nnunet"
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for record in report["cases"].values():
         with np.load(record["path"], allow_pickle=False) as archive:
@@ -228,6 +244,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     history = reopened.train(fold=0, epochs=1, verbose=0)
     assert np.isfinite(history["val_loss"]).all()
     evaluated = reopened.evaluate(fold=0, save_probabilities=True)
+    assert evaluated["window_policy"] == "nnunet"
     assert [case["case_id"] for case in evaluated["metric_per_case"]] == ["a"]
     output = nib.load(evaluated["metric_per_case"][0]["prediction_file"])
     assert output.shape == (16, 16, 16)

@@ -602,11 +602,20 @@ For fold ensembling, use `folds=[0, 1, 2]` or `folds="all"` on the same call.
 `"all"` discovers the selected checkpoint under the current configuration,
 so use an explicit list if every named fold must be present. The folds must
 have been trained with the same task, normalization, and preprocessing plan.
-Prediction preprocesses once, loads folds one at a time, and averages their
-probabilities before restoring the source geometry and decoding. Older
+Prediction preprocesses once and loads folds one at a time. Built-in models
+average logits and restore their source geometry before converting them to
+probabilities and decoding labels. Older
 checkpoints without the recorded ensemble contract still support single-fold
 prediction. Use `evaluate(fold=...)` for cross-validation: comparing a fold
 ensemble with a case seen by any contributing model is not held-out evaluation.
+
+The tile grid spreads windows evenly between the first and last valid starts
+on each axis. For example, a 64-voxel patch on a 110-voxel axis at `overlap=0.5`
+starts at 0, 23, and 46. Gaussian blending peaks at the integer patch center
+with sigma equal to one eighth of the patch length on each axis. Blending
+accumulates in float32. Validation reports record the tile policy; rerun all
+compared folds when moving from the older fixed-stride grid. Previously prepared
+cascade priors retain their original low-resolution tile policy.
 
 Pass `mirroring=True` to `predict()` or `evaluate()` to average each window's
 original prediction and all combinations of its recorded training flips.
@@ -626,7 +635,7 @@ and unmirrored results.
 | `folds` | `0` | One fold ID, a list of distinct IDs, or `"all"` available folds. |
 | `checkpoint` | `"best"` | `"best"`, `"final"`, or `"latest"` for all folds. An explicit weights path is single-fold only. |
 | `probabilities_path` | `None` | Optional `.npz` for source-space probabilities and metadata. |
-| `overlap` | `0.5` | Sliding-window overlap for either configuration. |
+| `overlap` | `0.5` | Nominal sliding-window overlap; evenly spacing the tiles can increase actual overlap. |
 | `mode` | `"gaussian"` | Sliding-window blending mode. |
 | `padding_mode` | `"constant"` | Sliding-window padding mode. |
 | `cval` | `0.0` | Constant value used when `padding_mode="constant"`. |

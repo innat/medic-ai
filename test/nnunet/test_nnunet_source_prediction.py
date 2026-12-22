@@ -282,6 +282,7 @@ def test_ensemble_merges_fold_logits_and_rejects_mixed_scores(nifti_case, tmp_pa
     pipeline.predict(images, output, folds=[0, 2], probabilities_path=scores)
     with np.load(scores, allow_pickle=False) as archive:
         assert archive["score_space"].item() == "logits"
+        assert archive["window_policy"].item() == "nnunet"
         expected = np.broadcast_to(expit([1.5, -0.5, 0]), (*mask[extent].shape, 3))
         np.testing.assert_allclose(archive["probabilities"][extent], expected, atol=1e-6)
     expected_segmentation = np.zeros_like(mask)

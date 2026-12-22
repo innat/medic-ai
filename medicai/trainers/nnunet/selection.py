@@ -9,6 +9,12 @@ from pathlib import Path
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.ensembling import _score_configuration_ensemble
 from medicai.trainers.nnunet.evaluation import _foreground_targets, _summarize_scores
+from medicai.trainers.nnunet.inference import _LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY
+
+_POLICY_MISMATCH = (
+    "All reports must use the same checkpoint kind and mirroring policy, "
+    "and the same score space and sliding-window policy."
+)
 
 
 def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -> dict:
@@ -31,7 +37,7 @@ def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -
 
 def _pool_fold_reports(
     configuration: str, paths: Sequence[Path], manifest: DatasetManifest
-) -> tuple[dict, dict, dict, tuple[str, bool, str], dict]:
+) -> tuple[dict, dict, dict, tuple[str, bool, str, str], dict]:
     if not paths:
         raise FileNotFoundError(f"No saved validation reports found for {configuration!r}.")
     task = manifest.task.to_dict()
@@ -65,7 +71,10 @@ def _pool_fold_reports(
         score_space = report.get("score_space", "probabilities")
         if score_space not in ("logits", "probabilities"):
             raise ValueError(f"Invalid inference score space in report {path}.")
-        policies.add((checkpoint_kind, mirroring, score_space))
+        window_policy = report.get("window_policy", _LEGACY_WINDOW_POLICY)
+        if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
+            raise ValueError(f"Invalid sliding-window policy in report {path}.")
+        policies.add((checkpoint_kind, mirroring, score_space, window_policy))
         cases = report.get("metric_per_case")
         if not isinstance(cases, list) or not cases:
             raise ValueError(coverage_error)
@@ -86,10 +95,7 @@ def _pool_fold_reports(
     if scores.keys() != case_ids or len(fold_reports) < 2:
         raise ValueError(coverage_error + " At least two non-empty folds are required.")
     if len(policies) != 1:
-        raise ValueError(
-            "All reports must use the same checkpoint kind and mirroring policy, "
-            "and the same score space."
-        )
+        raise ValueError(_POLICY_MISMATCH)
     mean, foreground_mean = _summarize_scores([scores[case_id] for case_id in sorted(case_ids)])
     if foreground_mean["Dice"] is None:
         raise ValueError(f"Configuration {configuration!r} has no defined foreground Dice.")
@@ -131,10 +137,7 @@ def _select_configuration(
                     "Configurations evaluated different reference files or source geometry for the same cases."
                 )
             if policy != candidate_policy:
-                raise ValueError(
-                    "All reports must use the same checkpoint kind and mirroring policy, "
-                    "and the same score space."
-                )
+                raise ValueError(_POLICY_MISMATCH)
         results[configuration] = result
         records_by_config[configuration] = records
     ranking = sorted(results, key=lambda name: -results[name]["foreground_mean"]["Dice"])
@@ -171,6 +174,7 @@ def _select_configuration(
         "checkpoint_kind": policy[0],
         "mirroring": policy[1],
         "score_space": policy[2],
+        "window_policy": policy[3],
         "ranking": ranking,
         "candidate_ranking": candidate_ranking,
         "configurations": results,

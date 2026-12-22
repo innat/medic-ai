@@ -1574,7 +1574,8 @@ class nnUNetPipeline:
                 ``folds``, with NIfTI ``affine`` or array ``spacing`` and
                 ``spatial_layout``.
                 Region channels remain separate even where they overlap.
-            overlap: Window overlap as a fraction in [0, 1).
+            overlap: Nominal overlap in [0, 1). Tile starts are spaced evenly
+                between the first and last image edges, so actual overlap can be larger.
             mode: Window blending, ``"gaussian"`` or ``"constant"``.
             padding_mode: NumPy padding mode for inputs smaller than the patch.
             cval: Constant padding value in normalized image space.

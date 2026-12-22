@@ -14,8 +14,8 @@ from medicai.trainers.nnunet.inference import (
     _NIFTI_EXTENSIONS,
     _checkpoint_mirror_axes,
     _export_prediction,
-    _prediction_paths,
     _predict_volume,
+    _prediction_paths,
     _prepare_volume,
     _PreparedVolume,
 )
@@ -250,6 +250,7 @@ def _evaluate_fold(
         "mirroring": mirroring,
         "mirror_axes": list(mirror_axes),
         "score_space": prediction.score_space,
+        "window_policy": prediction.window_policy,
         "metric_per_case": results,
         "mean": mean,
         "foreground_mean": foreground_mean,

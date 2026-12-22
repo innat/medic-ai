@@ -95,7 +95,8 @@ def test_selection_rejects_different_holdouts_even_with_identical_case_coverage(
 
 
 @pytest.mark.parametrize(
-    "problem", ["missing", "duplicate", "reference", "mirroring", "score_space", "task"]
+    "problem",
+    ["missing", "duplicate", "reference", "mirroring", "score_space", "window_policy", "task"],
 )
 def test_selection_rejects_incomparable_reports(selection_inputs, problem):
     pipeline, config_root, save_reports = selection_inputs
@@ -119,6 +120,9 @@ def test_selection_rejects_incomparable_reports(selection_inputs, problem):
         elif problem == "score_space":
             summary["score_space"] = "logits"
             expected = "same score space"
+        elif problem == "window_policy":
+            summary["window_policy"] = "nnunet"
+            expected = "sliding-window policy"
         else:
             summary["task"]["labels"] = {"background": 0, "other": 1}
             expected = "does not match the manifest task"

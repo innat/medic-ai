@@ -14,6 +14,8 @@ from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id, validate_splits
 from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
+    _LEGACY_WINDOW_POLICY,
+    _NNUNET_WINDOW_POLICY,
     _checkpoint_mirror_axes,
     _decode,
     _ensemble_contract,
@@ -126,6 +128,7 @@ def _prepare_cascade(
         "contract": contract,
         "checkpoint": checkpoint,
         "mirroring": mirroring,
+        "window_policy": _NNUNET_WINDOW_POLICY,
         "splits": splits,
         "cases": {},
     }
@@ -215,6 +218,8 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         or set(report.get("cases", {})) != ids
         or report.get("checkpoint") not in _CHECKPOINT_FILES
         or report.get("score_space", "probabilities") not in ("logits", "probabilities")
+        or report.get("window_policy", _LEGACY_WINDOW_POLICY)
+        not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY)
     ):
         raise ValueError(
             "Cascade inputs do not match the active dataset and plan. Rerun prepare_cascade()."
@@ -251,7 +256,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         "folds": checkpoints,
         "splits": splits,
         "inputs": inputs,
-        **({"score_space": report["score_space"]} if "score_space" in report else {}),
+        **{key: report[key] for key in ("score_space", "window_policy") if key in report},
     }
 
 
@@ -308,6 +313,7 @@ def _predict_cascade_input(
             cval=0.0,
             mirror_axes=axes,
             score_space=dependency.get("score_space", "probabilities"),
+            window_policy=dependency.get("window_policy", _LEGACY_WINDOW_POLICY),
         )
         if prediction is None:
             prediction = scores

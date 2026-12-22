@@ -2,7 +2,9 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from functools import lru_cache
+from itertools import combinations, product
+from math import ceil
 from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal
@@ -10,6 +12,7 @@ from typing import Any, Literal
 import nibabel as nib
 import numpy as np
 from keras import ops
+from scipy.ndimage import gaussian_filter
 from scipy.special import expit, softmax
 
 from medicai.trainers.nnunet.data.augmentation.transforms import _validate_mirror_axes
@@ -22,10 +25,17 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
 from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis, _resize_spatial
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
-from medicai.utils.inference import sliding_window_inference
+from medicai.utils.inference import (
+    extract_patches,
+    merge_patches,
+    predict_patches,
+    sliding_window_inference,
+)
 
 _NIFTI_EXTENSIONS = (".nii", ".nii.gz")
 _SLICES_PER_BATCH = 8
+_LEGACY_WINDOW_POLICY = "fixed_stride"
+_NNUNET_WINDOW_POLICY = "nnunet"
 _CHECKPOINT_FILES = {
     "best": "best_model.weights.h5",
     "final": "final_model.weights.h5",
@@ -229,6 +239,7 @@ def _checkpoint_mirror_axes(
 class _VolumePrediction:
     values: np.ndarray
     from_logits: bool
+    window_policy: str = _LEGACY_WINDOW_POLICY
 
     @property
     def score_space(self) -> Literal["logits", "probabilities"]:
@@ -239,6 +250,8 @@ class _VolumePrediction:
             raise ValueError("Cannot ensemble folds that mix logits and probability outputs.")
         if self.values.shape != other.values.shape:
             raise ValueError("Cannot ensemble folds with different score shapes.")
+        if self.window_policy != other.window_policy:
+            raise ValueError("Cannot ensemble folds with different sliding-window policies.")
         self.values[...] += other.values
 
 
@@ -294,32 +307,89 @@ class _FinalOutputPredictor:
         return ops.convert_to_numpy(prediction / (len(self._flip_groups) + 1))
 
 
+def _window_starts(size: int, patch: int, overlap: float) -> tuple[int, ...]:
+    extent = size - patch
+    if extent == 0:
+        return (0,)
+    intervals = ceil(extent / (patch * (1 - overlap)))
+    step = extent / intervals
+    return tuple(round(step * i) for i in range(intervals + 1))
+
+
+@lru_cache(maxsize=2)
+def _gaussian_tile_weights(size: tuple[int, ...]) -> np.ndarray:
+    impulse = np.zeros(size, dtype=np.float64)
+    impulse[tuple(length // 2 for length in size)] = 1
+    weights = gaussian_filter(impulse, sigma=tuple(length / 8 for length in size), mode="constant")
+    weights = (weights / weights.max()).astype(np.float32)
+    weights[weights == 0] = weights[weights > 0].min()
+    return weights
+
+
 def _predict_volume(
-    model, image, network, *, overlap, mode, padding_mode, cval, mirror_axes=(), score_space="auto"
+    model,
+    image,
+    network,
+    *,
+    overlap,
+    mode,
+    padding_mode,
+    cval,
+    mirror_axes=(),
+    score_space="auto",
+    window_policy=_NNUNET_WINDOW_POLICY,
 ) -> _VolumePrediction:
     predictor = _FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
+    if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
+        raise ValueError(f"Unknown sliding-window policy: {window_policy!r}.")
+    if not 0 <= overlap < 1:
+        raise ValueError(f"Overlap must be >= 0 and < 1, got {overlap}.")
 
-    def predict_windows(batch):
-        return sliding_window_inference(
-            x=batch,
-            model=predictor,
-            num_classes=network.n_classes,
-            roi_size=network.patch_size,
-            sw_batch_size=1,
-            overlap=overlap,
+    def predict_windows(batch: np.ndarray) -> np.ndarray:
+        if window_policy == _LEGACY_WINDOW_POLICY:
+            return sliding_window_inference(
+                x=batch,
+                model=predictor,
+                num_classes=network.n_classes,
+                roi_size=network.patch_size,
+                sw_batch_size=1,
+                overlap=overlap,
+                mode=mode,
+                padding_mode=padding_mode,
+                cval=cval,
+            )
+        patch_size = tuple(network.patch_size)
+        weights = _gaussian_tile_weights(patch_size) if mode == "gaussian" else None
+        # Reuse shared padding and stitching; replace the coarse grid with nnU-Net's tile starts.
+        padded, info = extract_patches(
+            batch,
+            patch_size,
+            overlap=0,
             mode=mode,
             padding_mode=padding_mode,
             cval=cval,
+            roi_weight_map=weights,
         )
+        axes = [
+            _window_starts(n, p, overlap) for n, p in zip(info["padded_image_size"], patch_size)
+        ]
+        info["slices"] = [
+            tuple(slice(start, start + patch) for start, patch in zip(starts, patch_size))
+            for starts in product(*axes)
+        ]
+        patches = predict_patches(padded, info, predictor, sw_batch_size=1)
+        return merge_patches(patches, info, num_classes=network.n_classes)
 
     if image.ndim == network.spatial_dims + 1:
-        return _VolumePrediction(predict_windows(image[None])[0], predictor.from_logits)
+        return _VolumePrediction(
+            predict_windows(image[None])[0], predictor.from_logits, window_policy
+        )
 
     scores = np.empty((*image.shape[:3], network.n_classes), dtype=np.float32)
     for start in range(0, image.shape[0], _SLICES_PER_BATCH):
         slab = slice(start, start + _SLICES_PER_BATCH)
         scores[slab] = predict_windows(image[slab])
-    return _VolumePrediction(scores, predictor.from_logits)
+    return _VolumePrediction(scores, predictor.from_logits, window_policy)
 
 
 def _restore_probabilities(
@@ -394,6 +464,7 @@ def _export_prediction(
             "probabilities": full.transpose((*volume.array_order, rank)),
             "channel_names": np.asarray(names),
             "score_space": np.asarray(prediction.score_space),
+            "window_policy": np.asarray(prediction.window_policy),
         }
         if volume.affine is not None:
             archive["affine"] = volume.affine

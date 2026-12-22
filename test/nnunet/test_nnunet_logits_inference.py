@@ -94,6 +94,42 @@ def test_logit_windows_and_mirrors_merge_before_activation_and_export(tmp_path):
         np.testing.assert_allclose(archive["probabilities"][..., 0], expit(expected), atol=1e-6)
 
 
+def test_windows_are_evenly_distributed_between_image_edges():
+    image = np.broadcast_to(np.arange(110, dtype=np.float32)[None, :, None], (4, 110, 1))
+    net = SimpleNamespace(spatial_dims=2, patch_size=(4, 64), n_classes=1)
+    prediction = _predict_volume(
+        _WindowModel(), image, net, overlap=0.5, mode="constant", padding_mode="constant", cval=0
+    )
+    # Upstream uses [0, 23, 46], not a stride of 32 with the last tile moved to 46.
+    np.testing.assert_allclose(
+        prediction.values[:, [22, 23, 46, 64, 109], 0], np.tile([0, 11.5, 23, 34.5, 46], (4, 1))
+    )
+    legacy = _predict_volume(
+        _WindowModel(),
+        image,
+        net,
+        overlap=0.5,
+        mode="constant",
+        padding_mode="constant",
+        cval=0,
+        window_policy="fixed_stride",
+    )
+    assert legacy.window_policy == "fixed_stride"
+    np.testing.assert_array_equal(legacy.values[:, 64, 0], [39] * 4)
+
+
+def test_gaussian_windows_use_integer_centers_and_unclipped_weights():
+    image = np.broadcast_to(np.arange(6, dtype=np.float32)[None, :, None], (4, 6, 1))
+    net = SimpleNamespace(spatial_dims=2, patch_size=(4, 4), n_classes=1)
+    prediction = _predict_volume(
+        _WindowModel(), image, net, overlap=0.5, mode="gaussian", padding_mode="constant", cval=0
+    )
+    # The two tile scores are 0 and 2. At column 2, coefficients come from
+    # local columns 2 and 0, relative to a center at 2 and sigma of 0.5.
+    expected = 2 * np.exp(-8.0) / (1 + np.exp(-8.0))
+    np.testing.assert_allclose(prediction.values[:, 2, 0], expected, rtol=1e-6)
+
+
 def test_logits_are_resized_before_sigmoid_and_decoding(tmp_path):
     logits = np.broadcast_to(np.array([[[-6.0], [2.0]]], dtype=np.float32), (2, 2, 1))
     volume = _PreparedVolume(
