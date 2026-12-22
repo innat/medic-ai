@@ -10,6 +10,7 @@ from typing import Any, Literal
 import nibabel as nib
 import numpy as np
 from keras import ops
+from scipy.special import expit, softmax
 
 from medicai.trainers.nnunet.data.augmentation.transforms import _validate_mirror_axes
 from medicai.trainers.nnunet.data.metadata.manifest import _ARRAY_SUFFIXES, _load_sidecar_spacing
@@ -19,6 +20,7 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     crop_to_nonzero,
 )
 from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis, _resize_spatial
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
 from medicai.utils.inference import sliding_window_inference
 
@@ -223,11 +225,44 @@ def _checkpoint_mirror_axes(
     return _validate_mirror_axes(axes, spatial_rank)
 
 
+@dataclass(frozen=True)
+class _VolumePrediction:
+    values: np.ndarray
+    from_logits: bool
+
+    @property
+    def score_space(self) -> Literal["logits", "probabilities"]:
+        return "logits" if self.from_logits else "probabilities"
+
+    def add(self, other: "_VolumePrediction") -> None:
+        if self.from_logits != other.from_logits:
+            raise ValueError("Cannot ensemble folds that mix logits and probability outputs.")
+        if self.values.shape != other.values.shape:
+            raise ValueError("Cannot ensemble folds with different score shapes.")
+        self.values[...] += other.values
+
+
 class _FinalOutputPredictor:
     """Expose only the full-resolution head to the sliding-window helper."""
 
-    def __init__(self, model: Any, mirror_axes: tuple[int, ...] = ()) -> None:
+    def __init__(
+        self, model: Any, mirror_axes: tuple[int, ...] = (), *, score_space: str = "auto"
+    ) -> None:
         self.model = model
+        logit_head = getattr(model, "predict_logits", None)
+        if (
+            isinstance(model, UNet)
+            and type(model).call is not UNet.call
+            and type(model).predict_logits is UNet.predict_logits
+        ):
+            # A custom call may replace the final head, not just its activation.
+            logit_head = None
+        self._logit_head = (
+            logit_head if callable(logit_head) and score_space != "probabilities" else None
+        )
+        if score_space == "logits" and self._logit_head is None:
+            raise ValueError("The recorded inference policy requires a callable predict_logits().")
+        self.from_logits = self._logit_head is not None
         # Window tensors have one batch dimension before their spatial axes.
         tensor_axes = tuple(axis + 1 for axis in mirror_axes)
         self._flip_groups = tuple(
@@ -237,6 +272,8 @@ class _FinalOutputPredictor:
         )
 
     def _predict_head(self, x: Any) -> Any:
+        if self._logit_head is not None:
+            return ops.stop_gradient(ops.cast(self._logit_head(x), "float32"))
         outputs = self.model(x, training=False)
         if isinstance(outputs, dict):
             outputs = outputs["final"]
@@ -258,9 +295,9 @@ class _FinalOutputPredictor:
 
 
 def _predict_volume(
-    model, image, network, *, overlap, mode, padding_mode, cval, mirror_axes=()
-) -> np.ndarray:
-    predictor = _FinalOutputPredictor(model, mirror_axes=mirror_axes)
+    model, image, network, *, overlap, mode, padding_mode, cval, mirror_axes=(), score_space="auto"
+) -> _VolumePrediction:
+    predictor = _FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
 
     def predict_windows(batch):
         return sliding_window_inference(
@@ -276,19 +313,28 @@ def _predict_volume(
         )
 
     if image.ndim == network.spatial_dims + 1:
-        return predict_windows(image[None])[0]
+        return _VolumePrediction(predict_windows(image[None])[0], predictor.from_logits)
 
-    probabilities = np.empty((*image.shape[:3], network.n_classes), dtype=np.float32)
+    scores = np.empty((*image.shape[:3], network.n_classes), dtype=np.float32)
     for start in range(0, image.shape[0], _SLICES_PER_BATCH):
         slab = slice(start, start + _SLICES_PER_BATCH)
-        probabilities[slab] = predict_windows(image[slab])
-    return probabilities
+        scores[slab] = predict_windows(image[slab])
+    return _VolumePrediction(scores, predictor.from_logits)
 
 
-def _resize_probabilities(
-    probabilities: np.ndarray, shape: tuple[int, ...], *, coarse_axis: int | None = None
+def _restore_probabilities(
+    prediction: _VolumePrediction,
+    shape: tuple[int, ...],
+    task_type: str,
+    *,
+    coarse_axis: int | None = None,
 ) -> np.ndarray:
-    return _resize_spatial(probabilities, shape, coarse_axis=coarse_axis)
+    scores = _resize_spatial(prediction.values, shape, coarse_axis=coarse_axis)
+    if not prediction.from_logits:
+        return scores
+    if not np.isfinite(scores).all():
+        raise ValueError("Nonfinite logits cannot be exported as segmentation probabilities.")
+    return softmax(scores, axis=-1) if task_type == "multi_class" else expit(scores)
 
 
 def _channel_names(task) -> list[str]:
@@ -314,7 +360,7 @@ def _decode(probabilities, task) -> tuple[np.ndarray, list[str]]:
 
 def _export_prediction(
     volume,
-    probabilities,
+    prediction: _VolumePrediction,
     task,
     output_path,
     probabilities_path,
@@ -325,8 +371,8 @@ def _export_prediction(
     backward = volume.transpose_backward
     planned_crop_shape = tuple(crop_shape[backward.index(i)] for i in range(len(backward)))
     rank = len(volume.shape)
-    cropped = _resize_probabilities(
-        probabilities, planned_crop_shape, coarse_axis=volume.export_coarse_axis
+    cropped = _restore_probabilities(
+        prediction, planned_crop_shape, task.task_type, coarse_axis=volume.export_coarse_axis
     ).transpose((*backward, rank))
     segmentation, names = _decode(cropped, task)
     full_segmentation = np.zeros(volume.shape, dtype=np.int32)
@@ -347,6 +393,7 @@ def _export_prediction(
         archive = {
             "probabilities": full.transpose((*volume.array_order, rank)),
             "channel_names": np.asarray(names),
+            "score_space": np.asarray(prediction.score_space),
         }
         if volume.affine is not None:
             archive["affine"] = volume.affine

@@ -94,7 +94,9 @@ def test_selection_rejects_different_holdouts_even_with_identical_case_coverage(
         pipeline.select_best_configuration()
 
 
-@pytest.mark.parametrize("problem", ["missing", "duplicate", "reference", "mirroring", "task"])
+@pytest.mark.parametrize(
+    "problem", ["missing", "duplicate", "reference", "mirroring", "score_space", "task"]
+)
 def test_selection_rejects_incomparable_reports(selection_inputs, problem):
     pipeline, config_root, save_reports = selection_inputs
     scores = {"a": 0.75, "b": 0.75, "c": 0.75}
@@ -114,6 +116,9 @@ def test_selection_rejects_incomparable_reports(selection_inputs, problem):
         elif problem == "mirroring":
             summary["mirroring"] = True
             expected = "same checkpoint kind and mirroring"
+        elif problem == "score_space":
+            summary["score_space"] = "logits"
+            expected = "same score space"
         else:
             summary["task"]["labels"] = {"background": 0, "other": 1}
             expected = "does not match the manifest task"

@@ -200,7 +200,7 @@ def _evaluate_fold(
         if previous_stage is not None:
             prior = _load_previous_stage(previous_stage[case.id], image.shape[:-1])
             image = _append_previous_stage(image, prior, network.cascade_labels)
-        probabilities = _predict_volume(
+        prediction = _predict_volume(
             model,
             image,
             network,
@@ -211,7 +211,7 @@ def _evaluate_fold(
             mirror_axes=mirror_axes,
         )
         _export_prediction(
-            volume, probabilities, manifest.task, prediction_path, probabilities_path
+            volume, prediction, manifest.task, prediction_path, probabilities_path
         )
         hard_map = (
             np.load(prediction_path, allow_pickle=False)
@@ -249,6 +249,7 @@ def _evaluate_fold(
         "checkpoint": str(checkpoint_path),
         "mirroring": mirroring,
         "mirror_axes": list(mirror_axes),
+        "score_space": prediction.score_space,
         "metric_per_case": results,
         "mean": mean,
         "foreground_mean": foreground_mean,

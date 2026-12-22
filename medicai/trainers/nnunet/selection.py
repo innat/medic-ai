@@ -31,7 +31,7 @@ def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -
 
 def _pool_fold_reports(
     configuration: str, paths: Sequence[Path], manifest: DatasetManifest
-) -> tuple[dict, dict, dict, tuple[str, bool], dict]:
+) -> tuple[dict, dict, dict, tuple[str, bool, str], dict]:
     if not paths:
         raise FileNotFoundError(f"No saved validation reports found for {configuration!r}.")
     task = manifest.task.to_dict()
@@ -62,7 +62,10 @@ def _pool_fold_reports(
                 f"Report {path} lacks checkpoint or mirroring details; rerun evaluate()."
             )
         checkpoint_kind = checkpoint.replace("\\", "/").rsplit("/", 1)[-1]
-        policies.add((checkpoint_kind, mirroring))
+        score_space = report.get("score_space", "probabilities")
+        if score_space not in ("logits", "probabilities"):
+            raise ValueError(f"Invalid inference score space in report {path}.")
+        policies.add((checkpoint_kind, mirroring, score_space))
         cases = report.get("metric_per_case")
         if not isinstance(cases, list) or not cases:
             raise ValueError(coverage_error)
@@ -83,7 +86,10 @@ def _pool_fold_reports(
     if scores.keys() != case_ids or len(fold_reports) < 2:
         raise ValueError(coverage_error + " At least two non-empty folds are required.")
     if len(policies) != 1:
-        raise ValueError("All reports must use the same checkpoint kind and mirroring policy.")
+        raise ValueError(
+            "All reports must use the same checkpoint kind and mirroring policy, "
+            "and the same score space."
+        )
     mean, foreground_mean = _summarize_scores([scores[case_id] for case_id in sorted(case_ids)])
     if foreground_mean["Dice"] is None:
         raise ValueError(f"Configuration {configuration!r} has no defined foreground Dice.")
@@ -126,7 +132,8 @@ def _select_configuration(
                 )
             if policy != candidate_policy:
                 raise ValueError(
-                    "All reports must use the same checkpoint kind and mirroring policy."
+                    "All reports must use the same checkpoint kind and mirroring policy, "
+                    "and the same score space."
                 )
         results[configuration] = result
         records_by_config[configuration] = records
@@ -163,6 +170,7 @@ def _select_configuration(
         "n_cases": len(assignments),
         "checkpoint_kind": policy[0],
         "mirroring": policy[1],
+        "score_space": policy[2],
         "ranking": ranking,
         "candidate_ranking": candidate_ranking,
         "configurations": results,

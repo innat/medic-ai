@@ -252,25 +252,26 @@ class UpBlock(keras.Layer):
 
 
 class SegmentationHead(keras.Layer):
-    """1x1 (or 1x1x1) convolution -> softmax output."""
+    """Pointwise segmentation convolution with optional output activation."""
 
     def __init__(self, n_classes, spatial_dims=3, activation="softmax", **kwargs):
         super().__init__(**kwargs)
         self.n_classes = n_classes
         self.spatial_dims = spatial_dims
         self.activation = activation
+        self._activate = keras.activations.get(activation)
         self.conv = get_conv_layer(
             spatial_dims=spatial_dims,
             layer_type="conv",
             filters=n_classes,
             kernel_size=1,
             padding="same",
-            activation=activation,
             kernel_initializer="he_normal",
         )
 
-    def call(self, x, training=None):
-        return self.conv(x)
+    def call(self, x, training=None, return_logits: bool = False):
+        logits = self.conv(x)
+        return logits if return_logits else self._activate(logits)
 
     def get_config(self):
         config = super().get_config()

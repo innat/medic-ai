@@ -1,3 +1,5 @@
+from typing import Any
+
 import keras
 
 from .blocks import (
@@ -172,15 +174,16 @@ class UNet(keras.Model):
             )
             self.seg_heads.append(head)
 
-    def call(self, x, training=False):
+    def call(self, x: Any, training: bool = False, return_logits: bool = False) -> Any:
         """Return segmentation outputs for a channel-last patch batch.
 
         Args:
             x: A 2D ``(B, H, W, C)`` or 3D ``(B, D, H, W, C)`` batch.
             training: Whether layers execute in training mode.
+            return_logits: Return only the unactivated full-resolution head.
 
         Returns:
-            A full-resolution segmentation tensor, or a mapping with
+            A full-resolution tensor (raw logits when requested), or a mapping with
             ``final`` and lower-resolution ``aux_*`` tensors when deep
             supervision is enabled. Training and evaluation share the
             output structure so Keras can match losses and targets.
@@ -202,7 +205,11 @@ class UNet(keras.Model):
         for i, block in enumerate(self.decoder_blocks):
             skip = encoder_skips[-(i + 1)]
             x = block(x, skip, training=training)
-            decoder_outputs.append(x)
+            if not return_logits:
+                decoder_outputs.append(x)
+
+        if return_logits:
+            return self.seg_heads[-1](x, training=training, return_logits=True)
 
         # Segmentation heads on decoder outputs
         seg_outputs = []
@@ -217,6 +224,14 @@ class UNet(keras.Model):
                 outputs[f"aux_{i}"] = output
             return outputs
         return seg_outputs[-1]
+
+    def predict_logits(self, inputs: Any) -> Any:
+        """Return the unactivated full-resolution head for a channel-last patch batch.
+
+        Unlike ``model(inputs)``, this returns a single tensor even when deep
+        supervision is enabled. Its shape is ``(B, *spatial, n_classes)``.
+        """
+        return self(inputs, training=False, return_logits=True)
 
     def get_config(self):
         config = super().get_config()

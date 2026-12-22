@@ -121,6 +121,7 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
     assert pipeline.configuration == "3d_fullres"
     assert calls == [0, 1]
     assert report["foreground_labels"] == [1, 4]
+    assert report["score_space"] == "probabilities"
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for case, label in (("a", 4), ("b", 1)):
         with np.load(report["cases"][case]["path"], allow_pickle=False) as archive:
@@ -209,6 +210,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
 
     reopened = nnUNetPipeline(tmp_path)
     report = reopened.prepare_cascade(checkpoint="best")
+    assert report["score_space"] == "logits"
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for record in report["cases"].values():
         with np.load(record["path"], allow_pickle=False) as archive:

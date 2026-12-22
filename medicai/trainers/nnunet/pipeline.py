@@ -1549,8 +1549,11 @@ class nnUNetPipeline:
         The selected plan controls normalization, spacing, axes, and patch size.
         The 2D configuration uses slices for volumes and 2D windows for native
         images. The 3D configuration uses volumetric windows. Predictions are
-        restored to the source array shape and, for NIfTI, affine. With multiple folds, equal-weight
-        probabilities are averaged before restoration and decoding. The new
+        restored to the source array shape and, for NIfTI, affine. For built-in
+        models, windows, mirrors, and folds are combined as logits. Probabilities
+        are computed after resampling the merged scores to the source grid.
+        Custom models without ``predict_logits()`` use probability aggregation.
+        All folds in one ensemble must use the same score space. The new
         case needs no label or cache. A cascade first ensembles the recorded
         low-resolution folds, then passes their aligned foreground masks into
         the full-resolution network. Mirroring applies to both stages.
@@ -1629,7 +1632,7 @@ class nnUNetPipeline:
             if len(fold_ids) > 1
             else None
         )
-        probabilities = None
+        prediction = None
         cascade_dependency = None
         for fold in fold_ids:
             model, _, provenance = self._load_fold_model(fold, checkpoint)
@@ -1663,7 +1666,7 @@ class nnUNetPipeline:
             mirror_axes = _checkpoint_mirror_axes(
                 provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
             )
-            fold_probabilities = _predict_volume(
+            fold_prediction = _predict_volume(
                 model,
                 volume.image,
                 network,
@@ -1673,15 +1676,15 @@ class nnUNetPipeline:
                 cval=cval,
                 mirror_axes=mirror_axes,
             )
-            if probabilities is None:
-                probabilities = fold_probabilities
+            if prediction is None:
+                prediction = fold_prediction
             else:
-                probabilities += fold_probabilities
-            del model, fold_probabilities
+                prediction.add(fold_prediction)
+            del model, fold_prediction
 
         if len(fold_ids) > 1:
-            probabilities /= len(fold_ids)
+            prediction.values[...] /= len(fold_ids)
         _export_prediction(
-            volume, probabilities, manifest.task, output_path, probabilities_path, folds=fold_ids
+            volume, prediction, manifest.task, output_path, probabilities_path, folds=fold_ids
         )
         return output_path

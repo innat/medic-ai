@@ -3,9 +3,10 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import pytest
+from scipy.special import expit
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.inference import _export_prediction, _PreparedVolume
+from medicai.trainers.nnunet.inference import _export_prediction, _PreparedVolume, _VolumePrediction
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 
@@ -27,7 +28,7 @@ def test_anisotropic_probability_export_preserves_planes_and_affine(tmp_path):
     )
     task = TaskSpec("binary", ["CT"], {"background": 0, "lesion": 1})
     mask_path, score_path = tmp_path / "mask.nii.gz", tmp_path / "scores.npz"
-    _export_prediction(volume, probabilities, task, mask_path, score_path)
+    _export_prediction(volume, _VolumePrediction(probabilities, False), task, mask_path, score_path)
 
     result = nib.load(mask_path)
     np.testing.assert_array_equal(result.affine, affine)
@@ -49,6 +50,7 @@ class _ConstantRegionModel:
         assert training is False
         assert images.ndim == self.expected_rank
         assert images.shape[-1] == 2
+        images = np.asarray(images)
         np.testing.assert_allclose(images[..., 0], -images[..., 1], atol=1e-5)
         assert np.max(np.abs(images)) < 3.0  # Raw intensities are much larger.
         self.calls += 1
@@ -161,7 +163,7 @@ def test_2d_cache_uses_source_thick_axis_and_inverse_export_preserves_voxels(nif
     assert props.original_spacing == [3.0, 1.5, 4.0]
     with np.load(directory / "case.npz") as case:
         assert case["image"].shape == (9, 7, 11, 2)
-        assert case["label"].shape == (9, 7, 11, 3)
+        np.testing.assert_array_equal(case["label"], mask[extent].transpose(0, 2, 1))
         np.testing.assert_array_equal(case["spacing"], [4.0, 3.0, 1.5])
 
     reference = nib.load(images[0]).get_fdata()[extent].astype(np.float32)
@@ -170,12 +172,18 @@ def test_2d_cache_uses_source_thick_axis_and_inverse_export_preserves_voxels(nif
     probabilities = np.repeat(planned[..., None], 3, axis=-1)
     source_bbox = tuple(reversed(extent))
     volume = _PreparedVolume(
-        np.empty((0,)), mask.shape[::-1], source_bbox, affine, images[0],
+        np.empty((0,)),
+        mask.shape[::-1],
+        source_bbox,
+        affine,
+        images[0],
         tuple(plan.transpose_backward),
     )
     output = tmp_path / "restored.npz"
     task = DatasetManifest.from_json(pipeline.manifest_file).task
-    _export_prediction(volume, probabilities, task, tmp_path / "out.nii.gz", output)
+    _export_prediction(
+        volume, _VolumePrediction(probabilities, False), task, tmp_path / "out.nii.gz", output
+    )
     with np.load(output) as archive:
         np.testing.assert_array_equal(archive["probabilities"][extent][..., 0], reference)
 
@@ -247,6 +255,46 @@ def test_ensemble_averages_window_probabilities_before_source_export(
     assert not incompatible.exists()
 
 
+def test_ensemble_merges_fold_logits_and_rejects_mixed_scores(nifti_case, tmp_path, monkeypatch):
+    from medicai.trainers.nnunet.inference import _ensemble_contract
+    from medicai.trainers.nnunet.utils.config import DatasetFingerprint
+
+    class ConstantLogits:
+        def __init__(self, scores):
+            self.scores = np.asarray(scores, dtype=np.float32)
+
+        def predict_logits(self, images):
+            return np.broadcast_to(self.scores, (*images.shape[:-1], 3))
+
+    pipeline, plan, images, _, extent, mask = nifti_case
+    pipeline.set_configuration("3d_fullres")
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    contract = _ensemble_contract(manifest, plan, fingerprint, "3d_fullres")
+    models = {0: ConstantLogits([4, 1, -5]), 2: ConstantLogits([-1, -2, 5])}
+
+    def load_fold_model(fold, checkpoint):
+        provenance = {"run_metadata": {"ensemble_contract": contract}}
+        return models[fold], tmp_path / f"fold_{fold}.weights.h5", provenance
+
+    monkeypatch.setattr(pipeline, "_load_fold_model", load_fold_model)
+    output, scores = tmp_path / "logits.nii.gz", tmp_path / "logits.npz"
+    pipeline.predict(images, output, folds=[0, 2], probabilities_path=scores)
+    with np.load(scores, allow_pickle=False) as archive:
+        assert archive["score_space"].item() == "logits"
+        expected = np.broadcast_to(expit([1.5, -0.5, 0]), (*mask[extent].shape, 3))
+        np.testing.assert_allclose(archive["probabilities"][extent], expected, atol=1e-6)
+    expected_segmentation = np.zeros_like(mask)
+    expected_segmentation[extent] = 2
+    np.testing.assert_array_equal(np.asarray(nib.load(output).dataobj), expected_segmentation)
+
+    models[2] = _ConstantRegionModel(5)
+    mixed = tmp_path / "mixed.nii.gz"
+    with pytest.raises(ValueError, match="mix logits and probability"):
+        pipeline.predict(images, mixed, folds=[0, 2])
+    assert not mixed.exists()
+
+
 @pytest.mark.parametrize("folds", [[], [0, 0], [-1], [True], "0", 1.5])
 def test_prediction_rejects_invalid_fold_selection(nifti_case, tmp_path, folds):
     pipeline, _, images, _, _, _ = nifti_case
@@ -292,7 +340,7 @@ def test_export_categorical_predictions_in_source_order(
     volume = _PreparedVolume(np.empty((2, 3, 4, 1)), (4, 5, 6), bbox, affine, reference)
     output = tmp_path / "segmentation.nii.gz"
     archive_path = tmp_path / "probabilities.npz"
-    _export_prediction(volume, probabilities, task, output, archive_path)
+    _export_prediction(volume, _VolumePrediction(probabilities, False), task, output, archive_path)
 
     segmentation = np.asarray(nib.load(output).dataobj)
     expected = np.zeros((6, 5, 4), dtype=np.int32)

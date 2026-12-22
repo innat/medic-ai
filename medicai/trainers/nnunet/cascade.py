@@ -19,8 +19,8 @@ from medicai.trainers.nnunet.inference import (
     _ensemble_contract,
     _predict_volume,
     _prepare_volume,
-    _resize_probabilities,
     _resolve_predict_folds,
+    _restore_probabilities,
 )
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
@@ -144,7 +144,7 @@ def _prepare_cascade(
                 raise ValueError(
                     f"Low-resolution image shape does not match the cache for {case_id}."
                 )
-            probs = _predict_volume(
+            prediction = _predict_volume(
                 model,
                 image,
                 network,
@@ -154,13 +154,18 @@ def _prepare_cascade(
                 cval=0.0,
                 mirror_axes=axes,
             )
+            if report.setdefault("score_space", prediction.score_space) != prediction.score_space:
+                raise ValueError("Cascade folds must use the same inference score space.")
             axis = (
                 _coarse_axis(low.target_spacing, full.target_spacing)
                 if low.separate_coarse_axis
                 else None
             )
-            aligned = _resize_probabilities(
-                probs, tuple(full.shape_after_resampling), coarse_axis=axis
+            aligned = _restore_probabilities(
+                prediction,
+                tuple(full.shape_after_resampling),
+                manifest.task.task_type,
+                coarse_axis=axis,
             )
             if not np.isfinite(aligned).all():
                 raise ValueError(f"Nonfinite low-resolution prediction for {case_id}.")
@@ -175,7 +180,7 @@ def _prepare_cascade(
                 "source_cache_signature": low.cache_signature,
                 "target_cache_signature": full.cache_signature,
             }
-            del image, probs, aligned, segmentation
+            del image, prediction, aligned, segmentation
         del model
     save_json(report, index)
     return report
@@ -209,6 +214,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         or report.get("foreground_labels") != labels
         or set(report.get("cases", {})) != ids
         or report.get("checkpoint") not in _CHECKPOINT_FILES
+        or report.get("score_space", "probabilities") not in ("logits", "probabilities")
     ):
         raise ValueError(
             "Cascade inputs do not match the active dataset and plan. Rerun prepare_cascade()."
@@ -245,6 +251,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         "folds": checkpoints,
         "splits": splits,
         "inputs": inputs,
+        **({"score_space": report["score_space"]} if "score_space" in report else {}),
     }
 
 
@@ -277,7 +284,7 @@ def _predict_cascade_input(
         raise ValueError("The low-resolution and full-resolution prediction grids do not align.")
     if not dependency or not dependency.get("folds"):
         raise ValueError("Cascade checkpoint has no recorded low-resolution dependencies.")
-    probabilities = None
+    prediction = None
     folds = dependency["folds"]
     checkpoint = dependency["checkpoint"]
     contract = _ensemble_contract(manifest, plan, fingerprint, _LOWRES)
@@ -300,19 +307,21 @@ def _predict_cascade_input(
             padding_mode="constant",
             cval=0.0,
             mirror_axes=axes,
+            score_space=dependency.get("score_space", "probabilities"),
         )
-        if probabilities is None:
-            probabilities = scores
+        if prediction is None:
+            prediction = scores
         else:
-            probabilities += scores
+            prediction.add(scores)
         del model, scores
     axis = (
         _coarse_axis(prepared.planned_spacing, volume.planned_spacing)
         if prepared.planned_spacing is not None and volume.planned_spacing is not None
         else None
     )
-    aligned = _resize_probabilities(
-        probabilities / len(folds), volume.image.shape[:-1], coarse_axis=axis
+    prediction.values[...] /= len(folds)
+    aligned = _restore_probabilities(
+        prediction, volume.image.shape[:-1], manifest.task.task_type, coarse_axis=axis
     )
     if not np.isfinite(aligned).all():
         raise ValueError("Low-resolution cascade prediction contains nonfinite probabilities.")

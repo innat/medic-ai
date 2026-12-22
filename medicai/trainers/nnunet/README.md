@@ -927,6 +927,20 @@ during both training and evaluation. For registered 3D NIfTI inputs,
 `predict()` preprocesses the volume, uses the full-resolution head for
 sliding-window inference, and restores the source shape and affine.
 
+Built-in models merge raw logits across requested mirrors, overlapping windows,
+and folds of the same configuration. The pipeline resamples the merged logits
+to the source grid before applying sigmoid or softmax. This does not change
+training outputs or the probabilities returned by a normal `load_model()`
+forward pass. Ensembles across different configurations still average the
+exported source-space probabilities.
+
+Custom networks can opt in by implementing `predict_logits(inputs)`, returning
+one unactivated, full-resolution, channel-last tensor whose channels match the
+task. A custom network that only returns probabilities still works. Do not mix
+the two inference policies within a fold ensemble or when comparing validation
+reports. If reusing reports produced before this change, rerun all compared
+folds to use the same policy.
+
 At this point, the complete workflow is implemented through the training
 boundary: manifest, analysis, planning, preprocessing, cache loading, network
 construction, compilation, fold setup, and `model.fit()` orchestration. The
