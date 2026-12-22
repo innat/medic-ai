@@ -952,3 +952,21 @@ GPU allocation.
 passed 110 tests per CPU backend on TensorFlow and PyTorch, including Dice
 aggregation, masked cross-entropy, and mixed-precision accumulation. Two
 GPU-only cascade tests were deselected per backend.
+
+#### SGD Update And Resume
+
+[Kaggle v62](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/62)
+verified `d11a781`: all 244 tests passed with no skips. Coverage included
+coupled weight decay, momentum across learning-rate changes, explicit compile
+overrides, and optimizer and schedule restoration after interruption.
+
+The three-case BraTS smoke run used the new SGD under JAX mixed precision on a
+T4. Sampling replay had zero mismatches; the fit completed four optimizer
+updates with finite losses, and checkpoint reload matched exactly on the
+checked patch. Segmentation and probabilities exported on the source NIfTI
+grid. Fit took 255 s, with a 1.10 s median warm batch interval and 4.85 GiB
+peak JAX GPU allocation.
+
+[Eager v8](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/8)
+passed 136 tests per CPU backend on TensorFlow and PyTorch, including SGD and
+resume checks. Two GPU-only cascade tests were deselected per backend.
