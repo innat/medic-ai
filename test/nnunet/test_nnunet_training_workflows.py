@@ -235,6 +235,10 @@ def test_multi_epoch_training_preserves_batch_budget(tmp_path, monkeypatch, vali
     )
     assert counts == [{"train": 2, "validation": validation_steps or 1}] * 2
     assert len(history["val_loss"]) == 2 and np.isfinite(history["val_loss"]).all()
+    scores = history["val_final_foreground_dice"]
+    np.testing.assert_allclose(
+        history["val_foreground_dice_ema"], [scores[0], 0.9 * scores[0] + 0.1 * scores[1]]
+    )
     assert sum(1 for _ in pipeline.dataset(cross_validation=cv)) == 2
     assert sum(1 for _ in pipeline.dataset(split="validation", cross_validation=cv)) == 1
 
@@ -266,6 +270,10 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
     assert len(backups) == 1 and any(backups[0].iterdir())
     assert before["epochs"] == [0]
     assert int(before["optimizer"][0]) == 2
+    state_path = backups[0].parent / "best_checkpoint.json"
+    previous_best = json.loads(state_path.read_text())
+    assert previous_best["epoch"] == 0
+    assert previous_best["ema"] == previous_best["best"]
 
     pipeline = open_pipeline()
     pipeline.compile(jit_compile=False)
@@ -286,6 +294,13 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
     np.testing.assert_allclose(after["learning_rates"], [0.01 * 0.5**0.9], rtol=1e-6)
     assert len(history["val_loss"]) == 1 and np.isfinite(history["val_loss"]).all()
     assert not backups[0].exists()
+    resumed_state = json.loads(state_path.read_text())
+    assert resumed_state["epoch"] == 1
+    np.testing.assert_allclose(
+        resumed_state["ema"],
+        0.9 * previous_best["ema"] + 0.1 * history["val_final_foreground_dice"][0],
+    )
+    assert resumed_state["best"] == max(previous_best["best"], resumed_state["ema"])
 
     if width is not None:
         snapshot = open_pipeline()

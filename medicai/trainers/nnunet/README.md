@@ -699,6 +699,21 @@ Auxiliary targets use the planned cumulative pooling strides and the
 Each scale reads directly from the full-resolution target, preserving label
 IDs, overlapping memberships, and validity together.
 
+By default, validation logs `val_foreground_dice` (or
+`val_final_foreground_dice` with multiple output heads). This is hard Dice
+computed from foreground counts pooled over all sampled validation patches,
+not an average of patch scores or a full-volume evaluation. Ignored voxels,
+background, and classes or regions absent from both predictions and targets
+are excluded. Use `pipeline.evaluate()` for full-volume evaluation.
+
+The `best` checkpoint follows `val_foreground_dice_ema`, initialized from the
+first finite score and updated with 90% of the previous value and 10% of the
+current value. An entirely empty foreground score is undefined and leaves
+checkpoint selection unchanged. This smooths the score, not model weights.
+If you replace the default metrics in `compile()`, the first metric on the
+final output is maximized without smoothing. With no final-output metric,
+the total validation loss is minimized instead.
+
 ## Workflow C: Resume Interrupted Training
 
 Set `resume=True` on the initial training call so the recovery callback is
@@ -728,8 +743,10 @@ The run signature rejects changed objectives rather than silently continuing
 under different settings. An older multi-head run with unrecorded implicit
 weights cannot resume under the new defaults; use a new output directory.
 Existing checkpoints can still be loaded for inference. Recovery restores
-Keras model/optimizer progress, but PyGrain/Python sampling RNG and arbitrary
-callback state are not guaranteed to resume exactly.
+Keras model/optimizer progress and the best-checkpoint score at epoch
+boundaries, but PyGrain/Python sampling RNG and arbitrary callback state are
+not guaranteed to resume exactly. Runs started before the foreground Dice
+default should be resumed with the original trainer version.
 Runs created with the previous Keras SGD default must be resumed with their
 original implementation: the upstream-aligned optimizer stores a different
 momentum buffer. Use a new output directory to train with the new defaults.

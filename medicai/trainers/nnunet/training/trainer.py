@@ -1,5 +1,5 @@
-import json
 import copy
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -7,16 +7,12 @@ from typing import Any
 import keras
 
 from medicai.losses import BinaryDiceCELoss, SparseDiceCELoss
-from medicai.metrics.dice import BinaryDiceMetric
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
-from medicai.trainers.nnunet.training.categorical_targets import (
-    _BinaryTargetDiceMetric,
-    _SparseTargetDiceMetric,
-)
+from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint
 from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
 from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
-from medicai.trainers.nnunet.training.region_targets import _MaskedRegionDiceMetric
 from medicai.trainers.nnunet.training.specs import OutputSpec
+from medicai.trainers.nnunet.training.validation import _ForegroundDice
 
 
 @dataclass(frozen=True)
@@ -124,10 +120,6 @@ class nnUNetTrainer:
         if auto_compile:
             self.compile()
 
-        # Training state
-        self.best_val_dice = -1.0
-        self.epochs_no_improve = 0
-
     def create_runtime(
         self,
         *,
@@ -173,8 +165,6 @@ class nnUNetTrainer:
         runtime.custom_metrics = None
         runtime.compile_kwargs = {}
         runtime.use_default_lr_schedule = True
-        runtime.best_val_dice = -1.0
-        runtime.epochs_no_improve = 0
         return runtime
 
     def compile(self, **kwargs):
@@ -282,21 +272,21 @@ class nnUNetTrainer:
             target_encoding=target_encoding,
         )
 
-    def _metric_monitor_name(self):
-        """Return the correct monitor name depending on deep supervision."""
+    def _checkpoint_metric(self) -> Any:
         metrics = self.metrics
         if isinstance(metrics, dict):
-            metrics = [
-                metric
-                for values in metrics.values()
-                for metric in (values if isinstance(values, (list, tuple)) else [values])
-            ]
-        elif not isinstance(metrics, (list, tuple)):
-            metrics = [metrics] if metrics else []
-        if metrics and hasattr(metrics[0], "name"):
-            metric_name = metrics[0].name
-        else:
-            metric_name = "loss"
+            metrics = metrics.get("final")
+        if isinstance(metrics, (list, tuple)):
+            return metrics[0] if metrics else None
+        return metrics
+
+    def _metric_monitor_name(self) -> str:
+        """Return the final-output validation monitor or the total loss."""
+        metric = self._checkpoint_metric()
+        metric_name = metric if isinstance(metric, str) else getattr(metric, "name", None)
+        metric_name = metric_name or getattr(metric, "__name__", None)
+        if metric_name is None:
+            return "val_loss"
         use_ds = (
             self.cfg.deep_supervision
             and self.net_cfg is not None
@@ -389,40 +379,19 @@ class nnUNetTrainer:
 
         return base_loss, None
 
-    def create_metrics(self):
-        """Create default metrics; override to customize or extend them."""
+    def create_metrics(self) -> list[Any]:
+        """Create pooled foreground Dice, or override to customize the metrics."""
         if self.custom_metrics is not None:
             if isinstance(self.custom_metrics, (list, tuple)):
                 return list(self.custom_metrics)
             return [self.custom_metrics]
 
-        if self.task_type == "region_based" and self.plan.ignore_class_ids:
-            return [_MaskedRegionDiceMetric(from_logits=False, num_classes=self.n_classes)]
-
-        if self.task_type in {"binary", "multi-label", "region_based"}:
-            metric_ignore_ids = self.plan.ignore_class_ids if self.task_type == "binary" else None
-            metric_class = (
-                _BinaryTargetDiceMetric if self.task_type == "binary" else BinaryDiceMetric
-            )
-            return [
-                metric_class(
-                    from_logits=False,
-                    num_classes=self.n_classes,
-                    target_class_ids=(
-                        None
-                        if self.task_type == "region_based"
-                        else self.plan.target_class_ids or None
-                    ),
-                    ignore_class_ids=metric_ignore_ids,
-                )
-            ]
-
         return [
-            _SparseTargetDiceMetric(
-                from_logits=False,
+            _ForegroundDice(
+                task_type=self.task_type,
                 num_classes=self.n_classes,
-                target_class_ids=self.plan.target_class_ids or None,
-                ignore_class_ids=self.plan.ignore_class_ids or None,
+                target_class_ids=self.plan.target_class_ids,
+                ignore_class_ids=self.plan.ignore_class_ids,
             )
         ]
 
@@ -572,7 +541,8 @@ class nnUNetTrainer:
         run_config_path = self.output_dir / "training_run.json"
         run_signature = self._run_signature()
 
-        if not resume and backup_dir.exists() and any(backup_dir.iterdir()):
+        has_backup = backup_dir.exists() and any(backup_dir.iterdir())
+        if not resume and has_backup:
             raise ValueError(
                 "An interrupted training backup already exists. Pass resume=True to restore it, "
                 "or choose a new output directory for a fresh run."
@@ -597,7 +567,7 @@ class nnUNetTrainer:
                     "rate schedule, loss weights, dataset split, and augmentation unchanged. "
                     "Use a new output directory if the previous effective weights were not saved."
                 )
-        elif resume and backup_dir.exists() and any(backup_dir.iterdir()):
+        elif resume and has_backup:
             raise ValueError(
                 "A training backup exists without its run configuration; refusing to resume "
                 "with an unverifiable schedule."
@@ -607,13 +577,11 @@ class nnUNetTrainer:
 
         # Internally required callbacks
         internal_callbacks = [
-            keras.callbacks.ModelCheckpoint(
-                filepath=str(self.output_dir / "best_model.weights.h5"),
+            _BestCheckpoint(
+                self.output_dir,
                 monitor=monitor_name,
-                mode="max",
-                save_best_only=True,
-                save_weights_only=True,
-                verbose=1,
+                smooth=isinstance(self._checkpoint_metric(), _ForegroundDice),
+                restore=resume and has_backup,
             ),
             _EpochCheckpoint(
                 filepath=self.output_dir / "checkpoint_latest.weights.h5",

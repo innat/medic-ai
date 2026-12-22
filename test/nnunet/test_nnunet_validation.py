@@ -1,0 +1,118 @@
+"""Validation patch Dice and best-checkpoint selection for nnU-Net."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import keras
+import numpy as np
+import pytest
+
+from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
+
+
+def _metric(task_type, channels, *, ignore=(), target=()):
+    trainer = nnUNetTrainer()
+    trainer.task_type = task_type
+    trainer.n_classes = channels
+    trainer.custom_metrics = None
+    trainer.plan = SimpleNamespace(ignore_class_ids=list(ignore), target_class_ids=list(target))
+    (metric,) = trainer.create_metrics()
+    return metric
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spatial", [(2, 4), (1, 2, 4)], ids=["2d", "3d"])
+def test_binary_dice_pools_hard_counts_across_batches(spatial):
+    metric = _metric("binary", 1, ignore=(9,), target=(1,))
+    shape = (1, *spatial, 1)
+    target = np.array([1, 0, 9, 0, 0, 0, 0, 0], dtype=np.int32).reshape(shape)
+    score = np.array([0.51, 0.5, 0.9, 0, 0, 0, 0, 0], dtype=np.float16).reshape(shape)
+    metric.update_state(target, score)
+    np.testing.assert_allclose(metric.result(), 1.0)
+
+    target = np.ones(shape, dtype=np.int32)
+    score = np.full(shape, 0.49, dtype=np.float16)
+    metric.update_state(target, score)
+    np.testing.assert_allclose(metric.result(), 2 / 10)
+    metric.reset_state()
+    assert np.isnan(keras.ops.convert_to_numpy(metric.result()))
+
+
+@pytest.mark.unit
+def test_multiclass_uses_argmax_and_excludes_background_and_absent_classes():
+    metric = _metric("multi_class", 4, ignore=(9,))
+    target = np.array([[[1, 2, 9, 0, 0]]], dtype=np.int32)
+    score = np.array(
+        [[[[0.1, 0.4, 0.3, 0.2], [0.1, 0.6, 0.3, 0], [0, 0, 0, 1], [1, 0, 0, 0], [1, 0, 0, 0]]]],
+        dtype=np.float32,
+    )
+    metric.update_state(target, score)
+    np.testing.assert_allclose(metric.result(), (2 / 3 + 0) / 2)
+
+    # A class is not absent if the network predicts it, even with no positives.
+    score[..., -1, :] = [0, 0, 0, 1]
+    metric.reset_state()
+    metric.update_state(target, score)
+    np.testing.assert_allclose(metric.result(), (2 / 3 + 0 + 0) / 3)
+
+    subset = _metric("multi_class", 4, ignore=(9,), target=(1,))
+    subset.update_state(target, score)
+    np.testing.assert_allclose(subset.result(), 2 / 3)
+
+
+@pytest.mark.unit
+def test_region_dice_keeps_overlaps_and_masks_invalid_voxels():
+    metric = _metric("region_based", 3, ignore=(9,))
+    target = np.array([[[[1, 1, 0, 1], [1, 0, 0, 1], [0, 0, 0, 0]]]], dtype=np.float32)
+    score = np.array([[[[0.7, 0.51, 0.5], [0.9, 0.8, 0.1], [1, 1, 1]]]], dtype=np.float32)
+    metric.update_state(target, score)
+    np.testing.assert_allclose(metric.result(), (1 + 2 / 3) / 2)
+
+
+@pytest.mark.unit
+def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_path):
+    from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint
+
+    weights = tmp_path / "best_model.weights.h5"
+    model = SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch)))
+    callback = _BestCheckpoint(
+        tmp_path, monitor="val_final_foreground_dice", smooth=True, restore=False
+    )
+    callback.set_model(model)
+    for epoch, value in enumerate([float("nan"), 0.7, 0.2]):
+        logs = {"val_final_foreground_dice": value}
+        callback.on_epoch_end(epoch, logs)
+    assert logs["val_foreground_dice_ema"] == pytest.approx(0.65)
+    assert weights.read_text() == "1"
+
+    missing = {"val_final_foreground_dice": float("nan")}
+    callback.on_epoch_end(3, missing)
+    assert missing["val_foreground_dice_ema"] == pytest.approx(0.65)
+    assert weights.read_text() == "1"
+
+    callback = _BestCheckpoint(
+        tmp_path, monitor="val_final_foreground_dice", smooth=True, restore=True
+    )
+    callback.set_model(model)
+    replay = {"val_final_foreground_dice": 1.0}
+    callback.on_epoch_end(2, replay)
+    assert replay["val_foreground_dice_ema"] == pytest.approx(0.65)
+    for epoch, value in enumerate([0.9, 1.0], start=3):
+        logs = {"val_final_foreground_dice": value}
+        callback.on_epoch_end(epoch, logs)
+        assert weights.read_text() == ("1" if epoch == 3 else "4")
+    assert logs["val_foreground_dice_ema"] == pytest.approx(0.7075)
+
+
+@pytest.mark.unit
+def test_loss_fallback_minimizes_validation_loss_and_skips_missing_validation(tmp_path):
+    from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint
+
+    weights = tmp_path / "best_model.weights.h5"
+    callback = _BestCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
+    callback.set_model(SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch))))
+    for epoch, logs in enumerate([{}, {"val_loss": 2.0}, {"val_loss": 3.0}, {"val_loss": 1.0}]):
+        callback.on_epoch_end(epoch, logs)
+        if not epoch:
+            assert not weights.exists()
+    assert weights.read_text() == "3"

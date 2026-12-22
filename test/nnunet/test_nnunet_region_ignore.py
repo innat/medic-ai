@@ -108,7 +108,7 @@ def test_region_ignore_mask_survives_preprocessing_and_sampling(tmp_path):
     train = trainer.model.train_on_batch(images, targets, return_dict=True)
     validation = trainer.model.test_on_batch(images, targets, return_dict=True)
     assert np.isfinite(train["loss"])
-    assert np.isfinite(validation["final_binary_dice_score"])
+    assert np.isfinite(validation["final_foreground_dice"])
 
 
 @pytest.mark.parametrize("channels", [2, 3], ids=["regions", "regions-with-validity"])
@@ -219,4 +219,4 @@ def test_region_ignore_masks_default_loss_and_metric(tmp_path):
     np.testing.assert_allclose(loss(completely_ignored, ignored_changed), 0.0)
     metric.reset_state()
     metric.update_state(completely_ignored, ignored_changed)
-    np.testing.assert_allclose(metric.result(), 0.0)
+    assert np.isnan(keras.ops.convert_to_numpy(metric.result()))

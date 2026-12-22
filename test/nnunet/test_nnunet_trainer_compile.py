@@ -58,3 +58,9 @@ def test_checkpoint_monitor_only_uses_output_prefix_for_multiple_heads(pooling, 
     trainer.metrics = {"final": [SimpleNamespace(name="dice")]}
 
     assert trainer._metric_monitor_name() == name
+
+
+def test_checkpoint_monitor_falls_back_to_total_loss_with_only_aux_metrics():
+    trainer = _make_trainer()
+    trainer.metrics = {"aux_0": [SimpleNamespace(name="dice")]}
+    assert trainer._metric_monitor_name() == "val_loss"
