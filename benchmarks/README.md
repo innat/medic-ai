@@ -970,3 +970,22 @@ peak JAX GPU allocation.
 [Eager v8](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/8)
 passed 136 tests per CPU backend on TensorFlow and PyTorch, including SGD and
 resume checks. Two GPU-only cascade tests were deselected per backend.
+
+#### Validation Dice And Best Checkpoint
+
+[Kaggle v63](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/63)
+verified `c545a12`: all 257 tests passed with no skips. Coverage included
+foreground Dice pooled over hard patch predictions, ignored voxels, absent
+classes, overlapping regions, and restoring the best score and its moving
+average after an interruption.
+
+The one-epoch BraTS smoke run saved a `best` checkpoint with a patch Dice and
+initial moving average of `0.09951`. This is not a full-volume quality score.
+The T4 fit made four mixed-precision optimizer updates with finite losses;
+sampling replay had no mismatches, the final checkpoint reloaded exactly on
+the checked patch, and exports matched the source NIfTI grid. Fit took 257 s,
+with a 1.09 s median warm batch interval and 4.85 GiB peak JAX GPU allocation.
+
+[Eager v9](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/9)
+passed 155 tests per CPU backend on TensorFlow and PyTorch, including the
+interrupted-run checks. Two GPU-only cascade tests were deselected per backend.
