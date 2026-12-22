@@ -1152,3 +1152,14 @@ matched uninterrupted training within test tolerances, and the CSV retained
 one row per epoch. Separate tests verified that resumed spatial and intensity
 augmentation reproduced the remaining batches without sampling earlier epochs.
 This is not a guarantee of bitwise GPU replay or recovery of custom callbacks.
+
+#### Cached Data Identity On Resume
+
+[Kaggle v74](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/74)
+verified `377aca0`: all 369 tests passed on JAX/T4.
+[Eager v20](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/20)
+passed 276 tests each on TensorFlow and PyTorch (two GPU-only checks were
+deselected per backend). The recovery tests rejected changes to the manifest,
+cached training and validation archives, and sampling metadata without
+overwriting the run signature. Unchanged caches still resumed with the raw
+files offline and matched an uninterrupted fit within test tolerances.
