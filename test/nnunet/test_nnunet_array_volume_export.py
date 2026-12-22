@@ -103,6 +103,20 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     assert result["foreground_mean"]["Dice"] == 1.0
     (evaluated,) = result["metric_per_case"]
     np.testing.assert_array_equal(np.load(evaluated["prediction_file"]), ordered_target)
+    assert evaluated["array_geometry"] == {
+        "spatial_layout": layout["image"].replace("C", ""),
+        "spacing": list(source_spacing or spacing),
+    }
+    merged_path, merged_scores = tmp_path / "merged.npy", tmp_path / "merged.npz"
+    pipeline.ensemble_predictions(
+        [archive_path, evaluated["probabilities_file"]],
+        merged_path,
+        probabilities_path=merged_scores,
+    )
+    np.testing.assert_array_equal(np.load(merged_path), ordered_target)
+    with np.load(merged_scores) as merged:
+        assert merged["spatial_layout"].item() == evaluated["array_geometry"]["spatial_layout"]
+        np.testing.assert_array_equal(merged["spacing"], source_spacing or spacing)
 
     if file_format == "tiff":
         Path(held_out.image).with_suffix(".json").unlink()

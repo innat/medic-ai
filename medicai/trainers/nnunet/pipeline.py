@@ -65,6 +65,7 @@ from medicai.trainers.nnunet.planning.planners import (
 from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
 from medicai.trainers.nnunet.selection import _select_configuration
+from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
@@ -1378,7 +1379,7 @@ class nnUNetPipeline:
             means, and source report paths.
 
         Raises:
-            ValueError: If fewer than two candidates are selected, the reports
+            ValueError: If no candidates are selected, the reports
                 are incomplete or incompatible, or no defined Dice is available.
             FileNotFoundError: If a required plan, manifest, or report is missing.
         """
@@ -1390,8 +1391,8 @@ class nnUNetPipeline:
         if isinstance(requested, (str, bytes)):
             raise ValueError("Pass a sequence of configuration names, not one string.")
         names = list(available if requested is None else requested)
-        if len(names) < 2 or any(not isinstance(name, str) for name in names):
-            raise ValueError("Select at least two planned configurations to compare.")
+        if not names or any(not isinstance(name, str) for name in names):
+            raise ValueError("Select at least one planned configuration.")
         if len(set(names)) != len(names) or not set(names) <= available.keys():
             raise ValueError(f"Expected distinct planned configurations from {list(available)}.")
 
@@ -1424,12 +1425,14 @@ class nnUNetPipeline:
         self, probability_paths: Sequence[str | Path], output_path: str | Path,
         *, probabilities_path: str | Path | None = None,
     ) -> Path:
-        """Average compatible source-space probability archives and decode a NIfTI map.
+        """Average compatible source-space probability archives and decode a hard map.
 
         Args:
-            probability_paths: Archives for the same case, with matching affine,
-                ``(X, Y, Z, C)`` shape, and task channel names.
-            output_path: Destination hard segmentation ``.nii`` or ``.nii.gz``.
+            probability_paths: Archives for the same case with matching spatial
+                shape and task channel names. NIfTI archives must match in affine
+                and array archives must match in layout and spacing. Channels are last.
+            output_path: Destination hard map, ``.nii`` or ``.nii.gz`` for
+                NIfTI and ``.npy`` for array-backed inputs.
             probabilities_path: Optional destination ``.npz`` for the merged probabilities.
 
         Returns:
@@ -1443,12 +1446,23 @@ class nnUNetPipeline:
                 raise ValueError("probabilities_path must end in .npz.")
             if probabilities_path.resolve() in {path.resolve() for path in paths}:
                 raise ValueError("The merged probability output cannot overwrite an input archive.")
-        probabilities, affine = _average_archives(paths, manifest.task)
+        probabilities, geometry = _average_archives(paths, manifest.task)
         labels, names = _decode(probabilities, manifest.task)
         output = Path(output_path)
-        _write_source_segmentation(labels, affine, output)
+        if output.resolve() in {
+            Path(path).resolve()
+            for case in manifest.cases
+            for path in (*case.image_paths, case.label)
+        }:
+            raise ValueError("The ensemble output cannot overwrite raw manifest data.")
+        _write_source_segmentation(labels, geometry, output)
         if probabilities_path is not None:
-            save_npz({"probabilities": probabilities, "affine": affine, "channel_names": names}, probabilities_path)
+            metadata = (
+                geometry.to_dict() if isinstance(geometry, _ArrayGeometry) else {"affine": geometry}
+            )
+            save_npz(
+                {"probabilities": probabilities, "channel_names": names, **metadata}, probabilities_path
+            )
         return output
 
     def fit_postprocessing(
@@ -1491,11 +1505,11 @@ class nnUNetPipeline:
     def apply_postprocessing(
         self, input_path: str | Path, output_path: str | Path, *, recipe_path: str | Path | None = None
     ) -> Path:
-        """Apply a fitted cleanup recipe to a source-space NIfTI hard map.
+        """Apply a fitted cleanup recipe to a source-space hard map.
 
         Args:
-            input_path: Predicted 3D NIfTI hard segmentation.
-            output_path: Destination NIfTI, distinct from the input.
+            input_path: Predicted 3D NIfTI or 2D/3D NumPy hard segmentation.
+            output_path: Destination of the matching format, distinct from the input.
             recipe_path: Optional fitted JSON recipe. Defaults to the dataset
                 run's ``postprocessing/postprocessing.json``.
 

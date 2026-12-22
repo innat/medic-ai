@@ -19,6 +19,7 @@ from medicai.trainers.nnunet.inference import (
     _prepare_volume,
     _PreparedVolume,
 )
+from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     load_medical_image,
@@ -112,9 +113,7 @@ def _load_reference(
             raise ValueError(
                 f"Validation reference {path} must be an array in the source geometry."
             )
-        labels, _, _, _ = load_medical_image(path)
-        labels, _ = normalize_layout_and_spacing(labels, rank, layout=label_layout)
-        labels = collapse_single_channel(labels, rank)
+        labels = _read_array_labels(path, rank, label_layout)
         if labels.shape != volume.shape:
             raise ValueError(f"Validation reference {path} shape does not match the source image.")
         labels = labels.transpose(volume.array_order)
@@ -133,6 +132,12 @@ def _load_reference(
     if invalid.size:
         raise ValueError(f"Validation reference {path} has undeclared label values: {invalid}.")
     return labels
+
+
+def _read_array_labels(path: str, rank: int, label_layout: str | None) -> np.ndarray:
+    labels, _, _, _ = load_medical_image(path)
+    labels, _ = normalize_layout_and_spacing(labels, rank, layout=label_layout)
+    return collapse_single_channel(labels, rank)
 
 
 def _evaluate_fold(
@@ -218,6 +223,15 @@ def _evaluate_fold(
                 "case_id": case.id,
                 "reference_file": case.label,
                 "reference_sha256": _hash_source_file(case.label),
+                **(
+                    {
+                        "array_geometry": _ArrayGeometry(
+                            item.image_layout.replace("C", ""), volume.source_spacing
+                        ).to_dict()
+                    }
+                    if array_input
+                    else {}
+                ),
                 "prediction_file": str(prediction_path),
                 "probabilities_file": (
                     str(probabilities_path) if probabilities_path is not None else None

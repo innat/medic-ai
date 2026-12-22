@@ -478,7 +478,9 @@ and evidence are written to `configuration_selection.json`; selection itself
 does not change the current configuration or saved plan.
 
 Omit `configurations` to compare all planned configurations at their default
-validation locations. If reports were saved in different directories, pass
+validation locations. When the plan contains only one configuration, such as
+native `2d`, selection still pools its out-of-fold results and prepares them
+for cleanup fitting. If reports were saved in different directories, pass
 `reports={"2d": [path0, path1, ...], "3d_fullres": [path0, path1, ...]}`
 instead. Use `output_path` to override the selection JSON destination. If older
 reports lack the reference checksums or inference settings, rerun `evaluate()`.
@@ -496,8 +498,9 @@ recipe = pipeline.fit_postprocessing()
 print(recipe["rules"])
 ```
 
-Pairwise ensembles average source-space probabilities before decoding and
-require the same voxel shape, affine, and channel order. `selected_configuration`
+Pairwise ensembles average source-space probabilities before decoding. They
+require the same spatial shape and channel order, plus a matching affine for
+NIfTI or matching layout and spacing for NumPy and TIFF sources. `selected_configuration`
 still identifies the best standalone candidate; `selected_configurations`
 contains the actual winner's member or members. Postprocessing fits on that
 winner's held-out hard maps. It tries keeping the largest connected foreground
@@ -522,7 +525,11 @@ pipeline.apply_postprocessing(
 ```
 
 If a standalone configuration won, apply the recipe to its prediction without
-the merge. For a selection report or recipe saved elsewhere, pass its path
+the merge. For NumPy and TIFF sources, use `.npy` for the ensemble mask and
+the cleaned mask; TIFF predictions are already exported as NumPy hard maps.
+If an older array report does not record source layout and spacing, rerun
+`evaluate()` before fitting cleanup or comparing ensembles.
+For a selection report or recipe saved elsewhere, pass its path
 explicitly to `fit_postprocessing()` or `apply_postprocessing()`.
 
 For an unlabeled new case, predict instead:
@@ -1041,8 +1048,7 @@ The spatial-only recipe remains the default.
 - Planner heuristics and online augmentation are not yet fully at official
   nnU-Net v2 feature parity.
 - Source-space evaluation runs one fold at a time. NumPy and TIFF inputs
-  export `.npy` masks and support fold averaging; cross-configuration ensembling and
-  learned largest-component cleanup use NIfTI exports.
+  export `.npy` hard masks; NIfTI inputs export NIfTI masks.
 - The cascade supports held-out training inputs and NIfTI prediction. Exact
   upstream augmentation RNG replay and bit-for-bit footprint rounding
   remain incomplete.

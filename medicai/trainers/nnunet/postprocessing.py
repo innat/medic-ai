@@ -11,10 +11,11 @@ from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, Task
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
 from medicai.trainers.nnunet.ensembling import (
     _read_reference,
-    _same_geometry,
     _write_source_segmentation,
 )
 from medicai.trainers.nnunet.evaluation import _foreground_targets, _score_volume, _summarize_scores
+from medicai.trainers.nnunet.inference import _NIFTI_EXTENSIONS
+from medicai.trainers.nnunet.source_geometry import _ArrayGeometry, _same_geometry
 
 
 def _keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
@@ -36,10 +37,18 @@ def _apply_rules(segmentation: np.ndarray, rules: list[dict]) -> np.ndarray:
 
 
 def _read_segmentation(path: Path, task: TaskSpec):
-    source = nib.load(str(path))
-    labels = np.asanyarray(source.dataobj)
-    if labels.ndim != 3 or not np.isin(np.unique(labels), list(task.labels.values())).all():
-        raise ValueError(f"Expected a 3D NIfTI hard map with task label IDs in {path}.")
+    if path.suffix.lower() == ".npy":
+        source = None
+        labels = np.load(path, allow_pickle=False)
+        valid_rank = labels.ndim in (2, 3)
+    elif path.name.lower().endswith(_NIFTI_EXTENSIONS):
+        source = nib.load(str(path))
+        labels = np.asanyarray(source.dataobj)
+        valid_rank = labels.ndim == 3
+    else:
+        raise ValueError(f"Postprocessing expects a NIfTI or NumPy hard map in {path}.")
+    if not valid_rank or not np.isin(np.unique(labels), list(task.labels.values())).all():
+        raise ValueError(f"Expected a spatial hard map with task label IDs in {path}.")
     return source, labels
 
 
@@ -64,28 +73,40 @@ def _fit_component_rules(
         Path(p).resolve() for case in manifest.cases for p in (*case.image_paths, case.label)
     }
     source_paths.update(Path(record["prediction_file"]).resolve() for record in records)
+    label_layouts = {item.case_id: item.label_layout for item in manifest.items}
 
     def evaluate(rules, export=False):
         scores = []
         for case_id, case in sorted(cases.items()):
             record = records_by_id[case_id]
-            reference, labels = _read_reference(case, record)
+            labels, reference_geometry, _ = _read_reference(case, record, label_layouts[case_id])
             source, segmentation = _read_segmentation(
                 Path(record["prediction_file"]), manifest.task
             )
-            if not _same_geometry(
-                segmentation.shape, source.affine, labels.shape, reference.affine
-            ):
+            array_input = isinstance(reference_geometry, _ArrayGeometry)
+            if source is None:
+                matches = array_input and segmentation.shape == labels.shape
+            else:
+                matches = _same_geometry(
+                    segmentation.shape, source.affine, labels.shape, reference_geometry
+                )
+            if not matches:
                 raise ValueError(f"Postprocessing prediction geometry differs for {case_id!r}.")
             predicted = _apply_rules(segmentation, rules)
             scores.append(_score_volume(labels, predicted, manifest.task))
             if export:
-                path = output / "predictions" / f"{normalize_case_id(case_id)}.nii.gz"
+                suffix = ".npy" if array_input else ".nii.gz"
+                path = output / "predictions" / f"{normalize_case_id(case_id)}{suffix}"
                 if path.resolve() in source_paths:
                     raise ValueError(
                         "Postprocessing cannot overwrite raw data or original predictions."
                     )
-                _write_source_segmentation(predicted, source.affine, path, source.header)
+                _write_source_segmentation(
+                    predicted,
+                    reference_geometry,
+                    path,
+                    source.header if source is not None else None,
+                )
         mean, foreground = _summarize_scores(scores)
         return {"mean": mean, "foreground_mean": foreground}
 
@@ -127,8 +148,13 @@ def _fit_component_rules(
 def _replay_recipe(
     input_path: Path, output_path: Path, manifest: DatasetManifest, recipe: dict
 ) -> Path:
-    if input_path.resolve() == output_path.resolve():
-        raise ValueError("Postprocessing cannot overwrite its input prediction.")
+    forbidden = {
+        Path(path).resolve() for case in manifest.cases for path in (*case.image_paths, case.label)
+    }
+    if output_path.resolve() in {*forbidden, input_path.resolve()}:
+        raise ValueError(
+            "Postprocessing cannot overwrite its input prediction or raw manifest data."
+        )
     if recipe.get("dataset") != manifest.name or recipe.get("task") != manifest.task.to_dict():
         raise ValueError("Postprocessing recipe does not match the manifest task and dataset.")
     targets = _foreground_targets(manifest.task)
@@ -149,6 +175,9 @@ def _replay_recipe(
         raise ValueError("Invalid largest-component rules in the postprocessing recipe.")
     source, segmentation = _read_segmentation(input_path, manifest.task)
     _write_source_segmentation(
-        _apply_rules(segmentation, rules), source.affine, output_path, source.header
+        _apply_rules(segmentation, rules),
+        source.affine if source is not None else None,
+        output_path,
+        source.header if source is not None else None,
     )
     return output_path

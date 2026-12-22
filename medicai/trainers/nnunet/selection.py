@@ -77,7 +77,7 @@ def _pool_fold_reports(
                 )
             scores[case_id] = _read_case_scores(case, targets, path)
             assignments[case_id] = fold
-            references[case_id] = digest
+            references[case_id] = (digest, case.get("array_geometry"))
             records[case_id] = case
 
     if scores.keys() != case_ids or len(fold_reports) < 2:
@@ -122,7 +122,7 @@ def _select_configuration(
                 raise ValueError("Configurations must use the same held-out fold assignments.")
             if references != candidate_references:
                 raise ValueError(
-                    "Configurations evaluated different reference files for the same cases."
+                    "Configurations evaluated different reference files or source geometry for the same cases."
                 )
             if policy != candidate_policy:
                 raise ValueError(
