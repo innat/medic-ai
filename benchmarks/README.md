@@ -1026,3 +1026,22 @@ full-volume calculation matched the reported per-region Dice and IoU.
 [Eager v11](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/11)
 passed 200 tests each on TensorFlow and PyTorch, with two GPU-only tests
 deselected per backend.
+
+#### Coverage-Based Cascade Planning
+
+[Kaggle v66](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/66)
+verified `b633f21`: all 307 tests passed with no skips, including the
+synthetic workflow from automatic cascade planning through training and
+prediction. The large isotropic and anisotropic fixtures reached about
+25.4% low-resolution patch coverage with 2.03x and 2.29x estimated median
+volume reductions, respectively. The anisotropic plan kept the thick-axis
+spacing at 4 mm. The marginal fixture did not qualify, and the single-slice
+fixture received only the 2D plan.
+
+The three-case BraTS plan did not select a cascade. Its full-resolution
+`128 x 128 x 128`, batch-2 fit completed four mixed-precision updates in
+264 s, with exact checkpoint reload on the checked patch.
+
+[Eager v12](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/12)
+passed 205 tests each on TensorFlow and PyTorch, including the synthetic
+cascade workflow. Two GPU-only tests were deselected per backend.
