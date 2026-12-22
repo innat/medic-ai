@@ -1100,3 +1100,17 @@ The paired cache assertion and independent evaluation did not complete.
 [Eager v15](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/15)
 passed 219 tests each on TensorFlow and PyTorch, with two GPU-only checks
 deselected per backend.
+
+[Kaggle v70](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/70)
+verified `48df2dd`: 326 tests passed with no skips. The fresh-process check
+confirmed identical cached labels and normalization masks, but different
+resampled images, for all three cases. Both fits completed four updates and
+reloaded exactly on the checked patch. An independent calculation matched
+full-volume Dice and IoU for all three regions in each arm on the same holdout.
+Macro Dice was `0.05702` (linear/spatial) and `0.05715` (cubic/intensity).
+Fit time was 261 s and 264 s, with peak JAX allocation of 5.14 GiB and
+4.85 GiB, respectively. These short runs validate the workflow, not quality
+or memory parity, and do not justify changing defaults.
+[Eager v16](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/16)
+passed 224 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
