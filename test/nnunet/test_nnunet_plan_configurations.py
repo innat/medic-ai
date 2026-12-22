@@ -97,7 +97,7 @@ def test_planner_serializes_spacing_aware_topology(tmp_path, monkeypatch):
 def test_planner_uses_task_activation_at_both_resolutions(
     monkeypatch, task_type, channels, activation
 ):
-    monkeypatch.setattr(planners, "CASCADE_VOLUME_THRESHOLD", 0)
+    monkeypatch.setattr(planners, "MAX_VOXELS_3D", 32**3)
     fingerprint = DatasetFingerprint(
         task_type=task_type,
         output_channels=channels,
@@ -202,3 +202,71 @@ def test_planner_rejects_budget_that_cannot_hold_two_minimum_patches():
     )
     with pytest.raises(ValueError, match="two minimum-sized patches"):
         planners.nnUNetPlanner(fingerprint, gpu_memory_gb=1e-7).plan()
+
+
+@pytest.mark.parametrize(
+    ("shape", "use_cascade"),
+    [([32, 64, 64], False), ([33, 64, 64], False), ([64, 64, 64], True)],
+    ids=["exactly-quarter", "insufficient-volume-reduction", "improves-coverage"],
+)
+def test_lowres_requires_patch_coverage_and_a_meaningful_volume_reduction(
+    monkeypatch, tmp_path, shape, use_cascade
+):
+    monkeypatch.setattr(planners, "MAX_VOXELS_3D", 32**3)
+    spacing = [1.0] * 3
+    fingerprint = DatasetFingerprint(
+        n_cases=1,
+        sizes=[shape],
+        spacings=[spacing],
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    path = tmp_path / "plans.json"
+    planners.nnUNetPlanner(fingerprint).plan(path)
+    plan = nnUNetPlan.from_json(path)
+
+    assert plan.use_cascade is use_cascade
+    assert (plan.plan_3d_lowres is not None) is use_cascade
+    assert math.prod(plan.plan_3d_fullres.patch_size) == 32**3
+    if use_cascade:
+        lowres = plan.plan_3d_lowres
+        scale = math.prod(lowres.target_spacing)
+        lowres_voxels = math.prod(shape) / scale
+        assert scale >= 2
+        assert math.prod(lowres.patch_size) / lowres_voxels >= 0.25
+        assert 1.0 < lowres.target_spacing[0] < 2.0
+        assert plan.network_type == "3d_cascade"
+
+
+def test_single_slice_volume_gets_only_the_slice_wise_plan():
+    fingerprint = DatasetFingerprint(
+        sizes=[[1, 128, 128]],
+        spacings=[[3.0, 1.0, 1.0]],
+        median_size=[1, 128, 128],
+        median_spacing=[3.0, 1.0, 1.0],
+    )
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+
+    assert list(plan.configurations) == ["2d"]
+    assert plan.network_type == "2d"
+    assert len(plan.transpose_forward) == 3  # The input is still a volume.
+
+
+def test_lowres_coarsens_fine_axes_before_the_thick_slice_axis():
+    shape = [64, 480, 480]
+    spacing = [4.0, 1.0, 1.0]
+    fingerprint = DatasetFingerprint(
+        n_cases=1,
+        sizes=[shape],
+        spacings=[spacing],
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+
+    assert plan.use_cascade
+    assert plan.plan_3d_fullres.target_spacing == spacing
+    depth, height, width = plan.plan_3d_lowres.target_spacing
+    assert depth == 4.0
+    assert 1.0 < height == width < 2.0
+    assert height * width >= 2.0

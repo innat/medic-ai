@@ -19,12 +19,11 @@ from medicai.trainers.nnunet.utils.config import (
 
 # nnU-Net heuristic constants
 
-# Conservative voxel ceilings in addition to the activation estimate.
+# Conservative voxel ceiling in addition to the activation estimate.
 MAX_VOXELS_3D = 128 * 128 * 128  # 2 097 152
-MAX_VOXELS_3D_LOWRES = 64 * 64 * 64  # 262 144
 
-# Cascade threshold: if resampled median volume exceeds this we run cascade
-CASCADE_VOLUME_THRESHOLD = 2 * MAX_VOXELS_3D
+LOWRES_MIN_PATCH_COVERAGE = 0.25
+LOWRES_SPACING_GROWTH = 1.03
 
 # 2D patch size target
 MAX_VOXELS_2D = 512 * 512
@@ -156,6 +155,7 @@ def _compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
 
 def _plan_unet(
     fingerprint: DatasetFingerprint,
+    median_shape: Sequence[int],
     target_spacing: list[float],
     *,
     spatial_dims: int,
@@ -165,7 +165,7 @@ def _plan_unet(
 ) -> NetworkConfig:
     """Choose the patch, topology and batch from a common activation estimate."""
 
-    median_shape = _resampled_median_shape(fingerprint, target_spacing)[-spatial_dims:]
+    median_shape = median_shape[-spatial_dims:]
     patch_spacing = target_spacing[-spatial_dims:]
     batch_budget = _conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
     patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
@@ -199,6 +199,47 @@ def _plan_unet(
         output_activation=_resolve_output_activation(fingerprint.task_type),
         target_spacing=patch_spacing,
     )
+
+
+def _plan_lowres(
+    fingerprint: DatasetFingerprint,
+    fullres: NetworkConfig,
+    fullres_shape: Sequence[int],
+    *,
+    gpu_gb: float,
+    mixed_precision: bool,
+) -> NetworkConfig | None:
+    """Coarsen spacing until a patch covers enough of the resampled volume."""
+    fullres_voxels = math.prod(fullres_shape)
+    if math.prod(fullres.patch_size) / fullres_voxels >= LOWRES_MIN_PATCH_COVERAGE:
+        return None
+
+    spacing = list(fullres.target_spacing)
+    while True:
+        # Coarsen fine axes first so thick slices are not enlarged prematurely.
+        coarsest = max(spacing)
+        axes = [i for i, step in enumerate(spacing) if coarsest / step > 2.0]
+        for axis in axes or range(len(spacing)):
+            spacing[axis] *= LOWRES_SPACING_GROWTH
+
+        estimated_shape = [
+            max(1.0, size * (original / target))
+            for size, original, target in zip(
+                fullres_shape, fullres.target_spacing, spacing, strict=True
+            )
+        ]
+        lowres_voxels = math.prod(estimated_shape)
+        candidate = _plan_unet(
+            fingerprint,
+            [round(size) for size in estimated_shape],
+            spacing,
+            spatial_dims=3,
+            max_voxels=MAX_VOXELS_3D,
+            gpu_gb=gpu_gb,
+            mixed_precision=mixed_precision,
+        )
+        if math.prod(candidate.patch_size) / lowres_voxels >= LOWRES_MIN_PATCH_COVERAGE:
+            return candidate if fullres_voxels / lowres_voxels >= 2.0 else None
 
 
 # Normalization scheme selection
@@ -297,39 +338,33 @@ class nnUNetPlanner:
         fp.median_size = reorder(fp.median_size)
         fp.median_spacing = reorder(fp.median_spacing)
         target_spacing = reorder(target_spacing)
+        median_shape = _resampled_median_shape(fp, target_spacing)
 
         plan_3d_fullres = None
         plan_3d_lowres = None
-        use_cascade = False
 
-        # Cascade decision
-        if fp.spatial_dims == 3:
+        # Keep the 3D source geometry even if only slice-wise training is useful.
+        if fp.spatial_dims == 3 and median_shape[0] > 1:
             plan_3d_fullres = _plan_unet(
                 fp,
+                median_shape,
                 target_spacing,
                 spatial_dims=3,
                 max_voxels=MAX_VOXELS_3D,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
             )
-            median_shape_3d = _resampled_median_shape(fp, target_spacing)
-            resampled_volume = int(np.prod(median_shape_3d))
-            use_cascade = resampled_volume > CASCADE_VOLUME_THRESHOLD
-
-        # 3D low-res plan  (only if cascade)
-        if use_cascade:
-            lowres_spacing = [s * 2.0 for s in target_spacing]  # 2× coarser
-            plan_3d_lowres = _plan_unet(
+            plan_3d_lowres = _plan_lowres(
                 fp,
-                lowres_spacing,
-                spatial_dims=3,
-                max_voxels=MAX_VOXELS_3D_LOWRES,
+                plan_3d_fullres,
+                median_shape,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
             )
 
         plan_2d = _plan_unet(
             fp,
+            median_shape,
             target_spacing,
             spatial_dims=2,
             max_voxels=MAX_VOXELS_2D,
@@ -350,7 +385,8 @@ class nnUNetPlanner:
         norm_schemes = _select_normalization_schemes(fp)
 
         # Determine default network type
-        if fp.spatial_dims == 2:
+        use_cascade = plan_3d_lowres is not None
+        if plan_3d_fullres is None:
             network_type = "2d"
         elif use_cascade:
             network_type = "3d_cascade"

@@ -161,7 +161,8 @@ def test_cascade_rejects_invalid_handoff_before_loading_models(cascade_source, p
 @pytest.mark.integration
 def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monkeypatch):
     pytest.importorskip("grain")
-    monkeypatch.setattr(planners, "CASCADE_VOLUME_THRESHOLD", 0)
+    # Fit the normal coverage rule with tiny patches rather than forcing a cascade.
+    monkeypatch.setattr(planners, "MAX_VOXELS_3D", 8**3)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
     task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
@@ -183,6 +184,10 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     DatasetManifest(task=task, cases=cases, name="CascadeSmoke").to_json(pipeline.manifest_file)
     pipeline.analyze().raise_if_errors()
     plan = pipeline.plan()
+    assert plan.use_cascade
+    assert plan.selected_configuration == "3d_fullres"
+    assert plan.plan_3d_cascade_fullres.patch_size == plan.plan_3d_fullres.patch_size
+    assert plan.plan_3d_lowres.target_spacing[0] > plan.plan_3d_fullres.target_spacing[0]
     for configuration in ("3d_lowres", "3d_cascade_fullres"):
         network = plan.get_configuration(configuration)
         network.base_filters = 4

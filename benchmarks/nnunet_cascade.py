@@ -139,8 +139,20 @@ def _run(dataset_root, work_dir, device, smoke):
     plan = pipeline.plan()
     forced = "3d_cascade_fullres" not in plan.configurations
     if forced:
-        # This dataset may not trigger a cascade; only the benchmark enables it.
-        with patch.object(planners, "CASCADE_VOLUME_THRESHOLD", 0):
+        # Exercise the workflow even if coverage does not justify a cascade here.
+        def smoke_lowres(fingerprint, fullres, _shape, *, gpu_gb, mixed_precision):
+            spacing = [step * 2 for step in fullres.target_spacing]
+            return planners._plan_unet(
+                fingerprint,
+                planners._resampled_median_shape(fingerprint, spacing),
+                spacing,
+                spatial_dims=3,
+                max_voxels=64**3,
+                gpu_gb=gpu_gb,
+                mixed_precision=mixed_precision,
+            )
+
+        with patch.object(planners, "_plan_lowres", smoke_lowres):
             plan = pipeline.plan()
     networks = {name: plan.get_configuration(name) for name in ("3d_lowres", "3d_cascade_fullres")}
     if any(network.output_activation != "sigmoid" for network in networks.values()):

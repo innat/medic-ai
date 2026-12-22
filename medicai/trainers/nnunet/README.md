@@ -415,6 +415,14 @@ are distinct from patch metrics logged by `train()`.
 
 ### Train A Low-Resolution Cascade
 
+The planner considers a low-resolution stage when the planned full-resolution
+patch covers less than 25% of the median resampled volume. It coarsens spacing
+in 3% steps, starting with finer axes when spacing differs by more than 2x.
+It keeps the stage only if the coarser plan reaches the coverage target and
+reduces the estimated median volume by at least half. Both stages use the same
+3D patch and activation limits. Native 2D inputs and volumes with only one
+median slice along the planned depth axis get a 2D plan without a cascade.
+
 When planning produces `3d_lowres` and `3d_cascade_fullres`, train **every**
 low-resolution fold to generate held-out masks for the full-resolution stage:
 
