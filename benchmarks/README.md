@@ -1126,3 +1126,16 @@ three regions. This verifies the workflow, not the quality of the short fit.
 [Eager v17](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/17)
 passed 256 checks each on TensorFlow and PyTorch without test skips (two
 GPU-only checks were deselected per backend).
+
+#### Upstream Sliding-Window Placement And Blending
+
+[Kaggle v72](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/72)
+verified `341b881`: all 361 tests passed on JAX/T4. With the new tile policy
+and mirroring enabled on all three spatial axes, `predict()` and `evaluate()`
+produced identical source-space masks and probabilities that agreed at
+`atol=1e-6` on the same held-out BraTS case. The restored source shape and
+affine matched the reference, and independent Dice and IoU matched the report
+for all three regions. This is an inference smoke check, not quality parity.
+[Eager v18](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/18)
+passed 259 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
