@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
+from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
 
 
 @pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based"])
@@ -104,6 +105,7 @@ def test_evaluate_exports_and_scores_only_checkpoint_validation_cases(evaluation
     report = pipeline.evaluate(fold=1, save_probabilities=True, mirroring=True)
     assert loads == [(1, "final")]
     assert report["configuration"] == "2d"
+    assert report["source_provenance"] == "unverified"
     assert report["mirror_axes"] == [0, 1]
     assert report["foreground_mean"]["Dice"] == 1.0
     assert [record["case_id"] for record in report["metric_per_case"]] == ["held_out"]
@@ -134,3 +136,33 @@ def test_evaluate_rejects_a_mismatched_reference_affine(evaluation_pipeline):
     with pytest.raises(ValueError, match="reference.*affine"):
         pipeline.evaluate()
     assert not (output / "summary.json").exists()
+
+
+@pytest.mark.parametrize("changed", ["image", "label", "spacing"])
+def test_evaluate_rejects_changed_heldout_sources(evaluation_pipeline, changed):
+    pipeline, cases, output, provenance, _ = evaluation_pipeline
+    held_out = cases[-1]
+    (image_path,) = held_out.image_paths
+    provenance["run_metadata"]["validation_sources"] = {
+        held_out.id: {
+            "image_sha256": [_hash_source_file(image_path)],
+            "label_sha256": _hash_source_file(held_out.label),
+            "image_layout": None,
+            "label_layout": None,
+            "spacing": None,
+        }
+    }
+    if changed == "spacing":
+        manifest = json.loads(pipeline.manifest_file.read_text(encoding="utf-8"))
+        manifest["cases"][-1]["spacing"] = [3.0, 2.0, 2.0]
+        pipeline.manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    else:
+        path = image_path if changed == "image" else held_out.label
+        volume = nib.load(path)
+        voxels = np.array(volume.dataobj)
+        voxels[3, 4, 5] = 1
+        nib.save(nib.Nifti1Image(voxels, volume.affine), path)
+
+    with pytest.raises(ValueError, match=rf"held_out.*{changed}.*changed"):
+        pipeline.evaluate(save_probabilities=True)
+    assert not output.exists()

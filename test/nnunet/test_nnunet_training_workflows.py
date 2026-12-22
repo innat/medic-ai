@@ -226,6 +226,7 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
     if spacing is not None:
         reopened = open_pipeline(intensity_augmentation=True)
         result = reopened.evaluate(save_probabilities=True)
+        assert result["source_provenance"] == "verified"
         (case,) = result["metric_per_case"]
         assert np.load(case["prediction_file"]).shape == (16, 16, 16)
         with np.load(case["probabilities_file"]) as archive:
@@ -391,11 +392,17 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
 
     for raw in tmp_path.glob("case_*.npy"):
         raw.rename(raw.with_suffix(".offline"))
+    (run_path,) = interrupted.output_path.rglob("training_run.json")
+    backup = json.loads(run_path.read_text(encoding="utf-8"))
+    validation_sources = backup["run_metadata"].pop("validation_sources")
+    run_path.write_text(json.dumps(backup), encoding="utf-8")
     continued = open_pipeline()
     continued.compile(jit_compile=False)
     resumed_history = continued.train(
         **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(resumed))]
     )
+    recovered = json.loads(run_path.read_text(encoding="utf-8"))
+    assert recovered["run_metadata"]["validation_sources"] == validation_sources
     assert expected["epochs"] == [0, 1] and resumed["epochs"] == [1]
     assert int(resumed["optimizer"][0]) == int(expected["optimizer"][0]) == 4
     for key in ("weights", "optimizer"):

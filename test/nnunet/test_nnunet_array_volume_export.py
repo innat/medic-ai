@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
+from medicai.trainers.nnunet.training.provenance import _snapshot_validation_sources
 
 
 @pytest.mark.parametrize("file_format", ["npy", "tiff"])
@@ -39,6 +40,13 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     DatasetManifest(
         task=TaskSpec("binary", ["MR"], {"background": 0, "object": 1}), cases=cases
     ).to_json(pipeline.manifest_file)
+    if file_format == "tiff":
+        # Keep this manifest sidecar-backed instead of freezing the spacing in it.
+        original_manifest = pipeline.manifest_file.read_text(encoding="utf-8")
+        data = json.loads(original_manifest)
+        for case in data["cases"]:
+            case["spacing"] = None
+        pipeline.manifest_file.write_text(json.dumps(data), encoding="utf-8")
     pipeline.analyze().raise_if_errors()
     plan = pipeline.plan()
     assert plan.transpose_forward == [1, 0, 2]
@@ -71,6 +79,11 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     provenance = {
         "run_metadata": {"fold_train_cases": ["train"], "fold_validation_cases": ["holdout"]}
     }
+    provenance["run_metadata"]["validation_sources"] = _snapshot_validation_sources(
+        DatasetManifest.from_json(pipeline.manifest_file),
+        [pipeline.preprocessed_dir / configuration / "holdout.npz"],
+        plan.preprocessed_properties_dirname,
+    )
     monkeypatch.setattr(
         pipeline,
         "_load_fold_model",
@@ -100,6 +113,7 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
         )
 
     result = pipeline.evaluate(save_probabilities=True)
+    assert result["source_provenance"] == "verified"
     assert result["foreground_mean"]["Dice"] == 1.0
     (evaluated,) = result["metric_per_case"]
     np.testing.assert_array_equal(np.load(evaluated["prediction_file"]), ordered_target)
@@ -119,9 +133,21 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
         np.testing.assert_array_equal(merged["spacing"], source_spacing or spacing)
 
     if file_format == "tiff":
-        Path(held_out.image).with_suffix(".json").unlink()
+        sidecar = Path(held_out.image).with_suffix(".json")
+        sidecar.write_text(json.dumps({"spacing": [1, 3, 2]}), encoding="utf-8")
+        with pytest.raises(ValueError, match="holdout.*spacing.*changed"):
+            pipeline.evaluate(output_path=tmp_path / "drifted_eval")
+        assert not (tmp_path / "drifted_eval").exists()
+        pipeline.manifest_file.write_text(original_manifest, encoding="utf-8")
+        sidecar.unlink()
         with pytest.raises(ValueError, match="TIFF prediction requires spacing"):
             pipeline.predict(held_out.image, tmp_path / "missing_spacing.npy", input_layout="DHW")
     else:
+        data = json.loads(pipeline.manifest_file.read_text(encoding="utf-8"))
+        data["cases"][1]["input_layout"]["label"] = "HWD"
+        pipeline.manifest_file.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(ValueError, match="holdout.*label_layout.*changed"):
+            pipeline.evaluate(output_path=tmp_path / "drifted_eval")
+        assert not (tmp_path / "drifted_eval").exists()
         with pytest.raises(ValueError, match="requires an explicit input_layout"):
             pipeline.predict(held_out.image, tmp_path / "missing_layout.npy")

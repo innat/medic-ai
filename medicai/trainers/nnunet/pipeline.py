@@ -67,7 +67,10 @@ from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
 from medicai.trainers.nnunet.selection import _select_configuration
 from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
-from medicai.trainers.nnunet.training.provenance import _snapshot_training_inputs
+from medicai.trainers.nnunet.training.provenance import (
+    _snapshot_training_inputs,
+    _snapshot_validation_sources,
+)
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
@@ -1124,9 +1127,14 @@ class nnUNetPipeline:
             )
             if augmentor.intensity_recipe is not None:
                 trainer.run_metadata["intensity_augmentation"] = augmentor.intensity_recipe
+            manifest = DatasetManifest.from_json(self.manifest_file)
+            if val_files:
+                trainer.run_metadata["validation_sources"] = _snapshot_validation_sources(
+                    manifest, val_files, plan.preprocessed_properties_dirname
+                )
             if self.fingerprint_path.is_file():
                 trainer.run_metadata["ensemble_contract"] = _ensemble_contract(
-                    DatasetManifest.from_json(self.manifest_file),
+                    manifest,
                     plan,
                     DatasetFingerprint.from_json(self.fingerprint_path),
                     configuration,
@@ -1307,6 +1315,8 @@ class nnUNetPipeline:
         The checkpoint's saved split selects the cases; the matching training
         manifest provides the raw NIfTI, NumPy, or TIFF images and labels. This
         does not use sampled validation patches or recompute cross-validation.
+        If preprocessing recorded the held-out sources, evaluation checks their
+        file contents, source layouts, and spacing before writing predictions.
         Scoring uses the exported source-space hard map. Overlapping regions
         are measured by their declared label memberships, even when separate
         probability volumes are also saved. Ignored reference voxels are
@@ -1330,7 +1340,7 @@ class nnUNetPipeline:
 
         Raises:
             ValueError: If the checkpoint lacks a compatible recorded split
-                or the reference format, geometry, or labels do not match.
+                or the recorded raw data, reference geometry, or labels do not match.
             FileNotFoundError: If a checkpoint, case, or training artifact is missing.
         """
         model, checkpoint_path, provenance = self._load_fold_model(fold, checkpoint)

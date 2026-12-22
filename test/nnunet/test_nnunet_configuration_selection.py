@@ -142,6 +142,19 @@ def test_selection_ties_follow_plan_order_with_explicit_report_paths(selection_i
     assert json.loads(Path(path).read_text()) == result
 
 
+def test_selection_rejects_different_recorded_source_images(selection_inputs):
+    pipeline, _, save_reports = selection_inputs
+    scores = {"a": 0.75, "b": 0.75, "c": 0.75}
+    reports = {config: save_reports(config, scores) for config in ("2d", "3d_fullres")}
+    for config, digit in (("2d", "a"), ("3d_fullres", "b")):
+        path = reports[config][-1]
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["metric_per_case"][0]["image_sha256"] = [digit * 64]
+        path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="different source images.*c"):
+        pipeline.select_best_configuration(reports=reports)
+
+
 def test_selection_can_recommend_the_only_planned_configuration(selection_inputs):
     pipeline, _, save_reports = selection_inputs
     plan = nnUNetPlan.from_json(pipeline.plan_path)

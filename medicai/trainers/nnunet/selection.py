@@ -118,6 +118,7 @@ def _select_configuration(
 ) -> dict:
     results = {}
     records_by_config = {}
+    source_images = {}
     assignments = references = policy = None
     for configuration, paths in reports.items():
         result, candidate_assignments, candidate_references, candidate_policy, records = (
@@ -138,6 +139,23 @@ def _select_configuration(
                 )
             if policy != candidate_policy:
                 raise ValueError(_POLICY_MISMATCH)
+        for case_id, case in records.items():
+            images = case.get("image_sha256")
+            if images is None:
+                continue
+            if (
+                not isinstance(images, list)
+                or not images
+                or any(
+                    not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    for digest in images
+                )
+            ):
+                raise ValueError(f"Invalid source image checksums for case {case_id!r}.")
+            if source_images.setdefault(case_id, images) != images:
+                raise ValueError(
+                    f"Configurations evaluated different source images for case {case_id!r}."
+                )
         results[configuration] = result
         records_by_config[configuration] = records
     ranking = sorted(results, key=lambda name: -results[name]["foreground_mean"]["Dice"])

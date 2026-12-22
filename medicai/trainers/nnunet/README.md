@@ -415,8 +415,15 @@ print(report["foreground_mean"])
 ```
 
 Use the same training manifest and configuration. The checkpoint determines
-the validation cases; you do not pass the split again. The report and
-`summary.json` contain per-case foreground Dice, IoU, and voxel counts;
+the validation cases; you do not pass the split again. When training records
+the holdout's preprocessing provenance, `evaluate()` verifies the raw images,
+labels, source layouts, and spacing before writing predictions. You can move
+the files if their bytes and geometry declarations stay unchanged. Older
+checkpoints or caches lacking source records can still be evaluated, but their
+reports mark `source_provenance` as `unverified`. This check does not restrict
+`predict()` on new inputs.
+
+The report and `summary.json` contain per-case foreground Dice, IoU, and voxel counts;
 `mean` averages cases per target, and `foreground_mean` averages the defined
 foreground target means. Ignore IDs are masked using the reference. An empty
 prediction and reference yields `null` and is excluded from averages. Region
@@ -494,7 +501,8 @@ pipeline.set_configuration(selection["selected_configuration"])
 ```
 
 Selection checks complete exactly-once case coverage, matched fold assignments
-and reference checksums, and compatible task and inference settings. It pools
+and reference checksums, and compatible task and inference settings. Recorded
+source image checksums must also agree across configurations. Selection pools
 per-case results before averaging foreground targets, so folds of different
 sizes do not get equal weight. Exact ties follow plan order. The recommendation
 and evidence are written to `configuration_selection.json`; selection itself

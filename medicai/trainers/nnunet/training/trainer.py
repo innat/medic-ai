@@ -558,9 +558,13 @@ class nnUNetTrainer:
                 previous_signature = json.load(stream)
             current_inputs = self.run_metadata.get("training_data")
             if has_backup and current_inputs is not None:
-                _require_same_training_inputs(
-                    previous_signature.get("run_metadata", {}).get("training_data"), current_inputs
-                )
+                previous_metadata = previous_signature.get("run_metadata", {})
+                _require_same_training_inputs(previous_metadata.get("training_data"), current_inputs)
+                if "validation_sources" in self.run_metadata:
+                    # A byte-identical cache can supply source hashes to older backups.
+                    previous_metadata.setdefault(
+                        "validation_sources", self.run_metadata["validation_sources"]
+                    )
             previous_compile = previous_signature.get("compile_config", {})
             if (
                 "loss_weights" in run_signature["compile_config"]

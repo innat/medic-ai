@@ -3,7 +3,9 @@
 from collections.abc import Sequence
 from pathlib import Path
 
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 
 def _snapshot_training_inputs(
@@ -42,3 +44,30 @@ def _require_same_training_inputs(previous: dict | None, current: dict) -> None:
             f"Cannot resume because preprocessed data changed for: {names}. "
             "Restore the original cache or start in a new output directory."
         )
+
+
+def _snapshot_validation_sources(
+    manifest: DatasetManifest, case_files: Sequence[Path], properties_dirname: str
+) -> dict:
+    """Freeze held-out raw identities from preprocessing without reopening raw files."""
+    items = {item.case_id: item for item in manifest.items}
+    sources = {}
+    for path in case_files:
+        case_id = path.stem
+        metadata = path.parent / properties_dirname / f"{case_id}.json"
+        if not metadata.is_file():
+            continue
+        props = PreprocessedCaseProperties.from_json(metadata)
+        if not props.image_files or not isinstance(props.label_file, str):
+            continue
+        images = [props.source_hashes.get(image) for image in props.image_files]
+        label = props.source_hashes.get(props.label_file)
+        if label and all(images):
+            sources[case_id] = {
+                "image_sha256": images,
+                "label_sha256": label,
+                "image_layout": props.source_layout,
+                "label_layout": items[case_id].label_layout,
+                "spacing": props.source_spacing,
+            }
+    return sources

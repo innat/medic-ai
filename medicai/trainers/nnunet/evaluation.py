@@ -7,7 +7,12 @@ import nibabel as nib
 import numpy as np
 
 from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
-from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
+from medicai.trainers.nnunet.data.metadata.manifest import (
+    CaseRecord,
+    DatasetManifest,
+    ManifestItem,
+    TaskSpec,
+)
 from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
 from medicai.trainers.nnunet.inference import (
@@ -42,6 +47,23 @@ def _validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseR
     ):
         raise ValueError("The checkpoint fold split does not partition the current manifest cases.")
     return [cases[case_id] for case_id in held_out]
+
+
+def _check_validation_source(item: ManifestItem, label_path: str, expected: dict | None) -> dict:
+    record = {"reference_sha256": _hash_source_file(label_path), "source_verified": False}
+    if expected is None:
+        return record
+    if not isinstance(expected, dict):
+        raise ValueError(f"Validation case {item.case_id!r}: invalid saved source provenance.")
+    for field in ("image_layout", "label_layout", "spacing"):
+        if expected.get(field) != getattr(item, field):
+            raise ValueError(f"Validation case {item.case_id!r}: source {field} changed.")
+    if record["reference_sha256"] != expected.get("label_sha256"):
+        raise ValueError(f"Validation case {item.case_id!r}: source label changed.")
+    images = [_hash_source_file(path) for path in item.images]
+    if images != expected.get("image_sha256"):
+        raise ValueError(f"Validation case {item.case_id!r}: source image files changed.")
+    return {**record, "image_sha256": images, "source_verified": True}
 
 
 def _foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
@@ -166,6 +188,13 @@ def _evaluate_fold(
     results = []
     rank = len(plan.transpose_forward)
     items = {item.case_id: item for item in manifest.items}
+    expected_sources = provenance.get("run_metadata", {}).get("validation_sources", {})
+    if not isinstance(expected_sources, dict):
+        raise ValueError("Invalid validation source provenance in the checkpoint.")
+    source_records = {
+        case.id: _check_validation_source(items[case.id], case.label, expected_sources.get(case.id))
+        for case in cases
+    }
     for case in cases:
         case_id = normalize_case_id(case.id)
         paths, array_input = _prediction_paths(case.image_paths, manifest.modalities, rank)
@@ -210,9 +239,7 @@ def _evaluate_fold(
             cval=0.0,
             mirror_axes=mirror_axes,
         )
-        _export_prediction(
-            volume, prediction, manifest.task, prediction_path, probabilities_path
-        )
+        _export_prediction(volume, prediction, manifest.task, prediction_path, probabilities_path)
         hard_map = (
             np.load(prediction_path, allow_pickle=False)
             if array_input
@@ -222,7 +249,7 @@ def _evaluate_fold(
             {
                 "case_id": case.id,
                 "reference_file": case.label,
-                "reference_sha256": _hash_source_file(case.label),
+                **source_records[case.id],
                 **(
                     {
                         "array_geometry": _ArrayGeometry(
@@ -251,6 +278,9 @@ def _evaluate_fold(
         "mirror_axes": list(mirror_axes),
         "score_space": prediction.score_space,
         "window_policy": prediction.window_policy,
+        "source_provenance": (
+            "verified" if all(case["source_verified"] for case in results) else "unverified"
+        ),
         "metric_per_case": results,
         "mean": mean,
         "foreground_mean": foreground_mean,
