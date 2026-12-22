@@ -11,6 +11,7 @@ from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint, _read_backup_epoch
 from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
 from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
+from medicai.trainers.nnunet.training.provenance import _require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
 from medicai.trainers.nnunet.training.validation import _ForegroundDice
 
@@ -555,6 +556,11 @@ class nnUNetTrainer:
         if resume and run_config_path.exists():
             with run_config_path.open(encoding="utf-8") as stream:
                 previous_signature = json.load(stream)
+            current_inputs = self.run_metadata.get("training_data")
+            if has_backup and current_inputs is not None:
+                _require_same_training_inputs(
+                    previous_signature.get("run_metadata", {}).get("training_data"), current_inputs
+                )
             previous_compile = previous_signature.get("compile_config", {})
             if (
                 "loss_weights" in run_signature["compile_config"]

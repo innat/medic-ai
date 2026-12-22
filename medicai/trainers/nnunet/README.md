@@ -778,6 +778,12 @@ history = pipeline.train(**fit_args)
 
 Keep the same fold, plan/configuration, fold assignment, epochs, compile
 settings (including loss weights), callbacks, and train/validation input choice.
+With built-in data, `resume=True` also records checksums of the manifest and
+the preprocessed case files and sampling metadata used by that fold. Inputs
+must be byte-identical at recovery. Only resumable runs scan the cache for
+these checksums, and raw images do not need to be accessible. Custom training
+or validation inputs are not checksummed. If an older backup lacks these data
+records, resume with the original MedicAI version or start a new run.
 The run signature rejects changed objectives rather than silently continuing
 under different settings. An older multi-head run with unrecorded implicit
 weights cannot resume under the new defaults; use a new output directory.

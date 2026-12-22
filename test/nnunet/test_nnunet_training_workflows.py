@@ -91,6 +91,7 @@ def _fixture_pipeline(
     *,
     image_resampling="linear",
     target_spacing=None,
+    properties_dirname="properties",
 ):
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
@@ -138,6 +139,7 @@ def _fixture_pipeline(
     config.batch_size = 2
     config.base_filters = 4
     config.max_filters = 8
+    plan.preprocessed_properties_dirname = properties_dirname
     plan.selected_configuration = configuration
     plan.to_json(pipeline.plan_path)
     report = pipeline.preprocess(configurations=configuration, num_workers=1)
@@ -171,6 +173,7 @@ def test_categorical_training_from_saved_cache(
     assert np.isfinite(prediction).all()
     (provenance_path,) = pipeline.output_path.rglob("training_run.json")
     metadata = json.loads(provenance_path.read_text())["run_metadata"]
+    assert "training_data" not in metadata  # No full cache scan for ordinary training.
     assert metadata["inference_mirror_axes"] == list(range(config.spatial_dims))
     assert metadata["ensemble_contract"]["task"]["task_type"] == task_type
     assert "intensity_augmentation" not in metadata
@@ -386,6 +389,8 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
             **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(stopped, interrupt=True))]
         )
 
+    for raw in tmp_path.glob("case_*.npy"):
+        raw.rename(raw.with_suffix(".offline"))
     continued = open_pipeline()
     continued.compile(jit_compile=False)
     resumed_history = continued.train(
@@ -400,6 +405,65 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
     (log_path,) = continued.output_path.rglob("training_log.csv")
     with log_path.open(newline="", encoding="utf-8") as stream:
         assert [int(row["epoch"]) for row in csv.DictReader(stream)] == [0, 1]
+
+
+@pytest.mark.integration
+def test_resume_rejects_changed_cached_data_and_manifest(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, _, cv = _fixture_pipeline(
+        tmp_path, "binary", "2d", monkeypatch, properties_dirname="case_properties"
+    )
+    fit = dict(cross_validation=cv, epochs=2, resume=True, validation_steps=1, verbose=0)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    with pytest.raises(_InterruptedTraining):
+        pipeline.train(
+            **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}, interrupt=True))]
+        )
+
+    (run_path,) = pipeline.output_path.rglob("training_run.json")
+    original_run = run_path.read_bytes()
+    metadata = json.loads(original_run)["run_metadata"]
+    train_id = metadata["fold_train_cases"][0]
+    val_id = metadata["fold_validation_cases"][0]
+    cache_dir = pipeline.preprocessed_dir / "2d"
+    properties = cache_dir / "case_properties" / f"{train_id}.json"
+
+    def try_resume(message):
+        reopened = open_pipeline()
+        reopened.compile(jit_compile=False)
+        with pytest.raises(ValueError, match=message):
+            reopened.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}))])
+        assert run_path.read_bytes() == original_run
+
+    for case_id in (train_id, val_id):
+        cache = cache_dir / f"{case_id}.npz"
+        original_cache = cache.read_bytes()
+        with np.load(cache, allow_pickle=False) as archive:
+            arrays = dict(archive)
+        arrays["image"] = arrays["image"] + 1
+        np.savez_compressed(cache, **arrays)
+        try_resume(rf"preprocessed data changed.*{case_id}")
+        cache.write_bytes(original_cache)
+
+    original_properties = properties.read_bytes()
+    changed = json.loads(original_properties)
+    changed["class_locations"] = {}
+    properties.write_text(json.dumps(changed), encoding="utf-8")
+    try_resume(rf"preprocessed data changed.*{train_id}")
+    properties.write_bytes(original_properties)
+
+    manifest = json.loads(pipeline.manifest_file.read_text(encoding="utf-8"))
+    manifest["cases"][0]["spacing"] = [1.0, 1.0, 2.0]
+    pipeline.manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    try_resume("dataset manifest changed")
+
+
+def test_resume_requires_recorded_training_data():
+    from medicai.trainers.nnunet.training.provenance import _require_same_training_inputs
+
+    with pytest.raises(ValueError, match="saved run does not identify its preprocessed data"):
+        _require_same_training_inputs(None, {"manifest_sha256": "fixture", "cases": {}})
 
 
 @pytest.mark.parametrize("state", [{}, {"epoch": 3, "batch": 0}, {"epoch": 1, "batch": 2}])

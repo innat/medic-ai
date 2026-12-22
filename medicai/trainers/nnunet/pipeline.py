@@ -67,6 +67,7 @@ from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
 from medicai.trainers.nnunet.selection import _select_configuration
 from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
+from medicai.trainers.nnunet.training.provenance import _snapshot_training_inputs
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
@@ -801,6 +802,7 @@ class nnUNetPipeline:
                 ignore_class_ids=plan.ignore_class_ids,
                 previous_stage=previous_stage,
                 regions=manifest.regions,
+                properties_dirname=plan.preprocessed_properties_dirname,
             )
             return build_pygrain_dataset(
                 patch_dataset,
@@ -1053,10 +1055,15 @@ class nnUNetPipeline:
 
             trainer._training_stream = training_stream
             x = training_stream(0)
+            val_files = []
             if validation_data is None:
-                validation_data = create_dataset(
-                    [f for f in case_files if normalize_case_id(f.stem) in val_ids],
-                    augment=False,
+                val_files = [f for f in case_files if normalize_case_id(f.stem) in val_ids]
+                validation_data = create_dataset(val_files, augment=False)
+            if resume:
+                trainer.run_metadata["training_data"] = _snapshot_training_inputs(
+                    self.manifest_file,
+                    [*train_files, *val_files],
+                    plan.preprocessed_properties_dirname,
                 )
         elif validation_data is None:
             raise ValueError("Provide validation_data when supplying a custom x dataset.")

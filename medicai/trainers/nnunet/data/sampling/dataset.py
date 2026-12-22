@@ -57,6 +57,7 @@ class nnUNetDataset:
         regions: For region-based tasks, ordered groups of source IDs. Region
             channels are generated after the spatial warp, with a trailing
             valid-voxel channel if ignore IDs are configured.
+        properties_dirname: Planned directory containing per-case sampling metadata.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
@@ -80,6 +81,7 @@ class nnUNetDataset:
         case_cache_size: int = 2,
         previous_stage: Mapping[str, Path] | None = None,
         regions: Sequence[Sequence[int]] = (),
+        properties_dirname: str = "properties",
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -123,7 +125,7 @@ class nnUNetDataset:
 
         self.properties_map = {}
         for case_file in self.case_files:
-            properties_path = case_file.parent / "properties" / f"{case_file.stem}.json"
+            properties_path = case_file.parent / properties_dirname / f"{case_file.stem}.json"
             if properties_path.is_file():
                 with properties_path.open(encoding="utf-8") as stream:
                     self.properties_map[case_file] = json.load(stream)
