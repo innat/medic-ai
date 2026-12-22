@@ -61,6 +61,7 @@ from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlanner,
     nnUNetPlannerResEncL,
     nnUNetPlannerResEncM,
+    nnUNetPlannerResEncXL,
 )
 from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
@@ -459,6 +460,7 @@ class nnUNetPipeline:
             "nnUNetPlanner": nnUNetPlanner,
             "nnUNetPlannerResEncM": nnUNetPlannerResEncM,
             "nnUNetPlannerResEncL": nnUNetPlannerResEncL,
+            "nnUNetPlannerResEncXL": nnUNetPlannerResEncXL,
         }
         planner_name = planner or "nnUNetPlanner"
         try:

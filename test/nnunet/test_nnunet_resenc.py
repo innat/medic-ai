@@ -15,6 +15,7 @@ from medicai.trainers.nnunet import (
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.planning.activation_budget import _count_conv_activations
 from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlanner,
@@ -47,6 +48,28 @@ def test_residual_plans_use_different_reference_capacities_and_persist(tmp_path)
     assert medium.plan_3d_fullres.max_filters == 320
     assert large.planner == "nnUNetPlannerResEncL"
     assert nnUNetPlan.from_json(path).to_dict() == large.to_dict()
+
+
+def test_xl_preset_plans_a_larger_field_of_view_than_l(tmp_path):
+    shape = [256, 256, 256]
+    spacing = [1.0] * 3
+    fp = DatasetFingerprint(
+        n_cases=1,
+        sizes=[shape],
+        spacings=[spacing],
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    large = nnUNetPlannerResEncL(fp).plan().plan_3d_fullres
+    xl = planners.nnUNetPlannerResEncXL(fp)
+    path = tmp_path / "xl.json"
+    plan = xl.plan(path)
+
+    assert xl.gpu_gb == 40.0
+    assert plan.planner == "nnUNetPlannerResEncXL"
+    assert np.prod(plan.plan_3d_fullres.patch_size) > np.prod(large.patch_size)
+    assert plan.plan_3d_fullres.encoder_blocks_per_stage[:4] == [1, 3, 4, 6]
+    assert nnUNetPlan.from_json(path).to_dict() == plan.to_dict()
 
 
 @pytest.mark.parametrize("rank", [2, 3])
@@ -105,7 +128,8 @@ def test_residual_activation_proxy_counts_blocks_shortcuts_stem_and_decoder():
 
 
 @pytest.mark.integration
-def test_pipeline_trains_and_reopens_resenc_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("planner_name", ["nnUNetPlannerResEncM", "nnUNetPlannerResEncXL"])
+def test_pipeline_trains_and_reopens_resenc_checkpoint(tmp_path, monkeypatch, planner_name):
     pytest.importorskip("grain")
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 1)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
@@ -124,8 +148,8 @@ def test_pipeline_trains_and_reopens_resenc_checkpoint(tmp_path, monkeypatch):
     task = TaskSpec("binary", ["MR"], {"background": 0, "foreground": 1})
     pipeline = nnUNetPipeline(tmp_path / "run")
     DatasetManifest(task=task, cases=cases).to_json(pipeline.manifest_file)
-    plan = pipeline.plan(planner="nnUNetPlannerResEncM")
-    assert plan.planner == "nnUNetPlannerResEncM"
+    plan = pipeline.plan(planner=planner_name)
+    assert plan.planner == planner_name
     assert plan.plan_2d.encoder_blocks_per_stage == [1, 3, 4]
     # Small widths keep the integration check usable on all CPU backends.
     plan.plan_2d.base_filters, plan.plan_2d.max_filters = 2, 8

@@ -266,7 +266,7 @@ print(plan.selected_configuration)
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `planner` | `None` | Omit for the plain `nnUNetPlanner`, or choose `"nnUNetPlannerResEncM"` or `"nnUNetPlannerResEncL"` for a residual encoder. |
+| `planner` | `None` | Omit for the plain `nnUNetPlanner`, or choose `"nnUNetPlannerResEncM"`, `"nnUNetPlannerResEncL"`, or `"nnUNetPlannerResEncXL"` for a residual encoder. |
 | `image_resampling` | `"linear"` | Interpolation for normalized input images. Use `"cubic_spline"` to opt into prefiltered order-3 interpolation with edge extension and intensity clipping. |
 
 Official nnU-Net defaults to its standard planner; dataset fingerprint
@@ -292,10 +292,11 @@ than detecting the runtime accelerator. Planned patch and batch sizes are
 not a VRAM guarantee: actual peak memory depends on the backend, precision,
 and runtime workspace allocations.
 
-ResEncM and ResEncL use the same residual block schedule (`1, 3, 4, 6, ...`)
-and one convolution per decoder stage after upsampling. M uses an 8 GiB
-planning reference; L uses 24 GiB and permits larger patches. These are
-planning presets, not measured requirements. Both residual presets cap
+ResEncM, ResEncL, and ResEncXL use the same residual block schedule
+(`1, 3, 4, 6, ...`) and one convolution per decoder stage after upsampling.
+M, L, and XL use planning references of 8, 24, and 40 GiB, respectively.
+The larger presets permit larger patches. These are planning references,
+not measured requirements. The residual presets cap
 dataset coverage at 100% rather than 5%. The saved plan records the chosen
 preset and stage depths so a checkpoint can rebuild the same network. Keep
 each experiment's plan and output directory when comparing presets. The

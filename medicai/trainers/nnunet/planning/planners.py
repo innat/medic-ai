@@ -62,6 +62,9 @@ _RESENC_M = _PlanningPreset(
 _RESENC_L = _PlanningPreset(
     "nnUNetPlannerResEncL", 24.0, (380_000_000, 2_100_000_000), (768**2, 192**3), 1.0
 )
+_RESENC_XL = _PlanningPreset(
+    "nnUNetPlannerResEncXL", 40.0, (560_000_000, 3_600_000_000), (1024**2, 256**3), 1.0
+)
 
 
 def _patch_topology(
@@ -482,6 +485,12 @@ class nnUNetPlannerResEncL(nnUNetPlanner):
     """Plan the residual encoder using the 24 GiB reference capacity."""
 
     _preset = _RESENC_L
+
+
+class nnUNetPlannerResEncXL(nnUNetPlanner):
+    """Plan the residual encoder using the 40 GiB reference capacity."""
+
+    _preset = _RESENC_XL
 
 
 # Internal utility
