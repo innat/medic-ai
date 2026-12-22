@@ -1,9 +1,19 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
+from keras import config, device
 from keras import ops
 from scipy.interpolate import BSpline
+from scipy.ndimage import zoom
 
+from medicai.utils import image as image_utils
 from medicai.utils.image import resample_displacement_field, resize_volumes
+
+_VTK_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "tricubic_vtk.json").read_text(encoding="utf-8")
+)["cases"]
 
 
 def as_tensor(array, dtype=None):
@@ -48,6 +58,170 @@ def scipy_bspline_reference(field, target_shape):
                 )
                 output[(batch, *output_index)] += field[(batch, *source)] * weight
     return output
+
+
+def numpy_tricubic_reference(volumes, target_shape, align_corners=False):
+    """Evaluate the tensor product of the Keys distance kernel directly."""
+
+    def weight(distance):
+        t = abs(distance)
+        if t <= 1:
+            return 1.5 * t**3 - 2.5 * t**2 + 1
+        if t < 2:
+            return -0.5 * t**3 + 2.5 * t**2 - 4 * t + 2
+        return 0.0
+
+    output = np.empty((volumes.shape[0], *target_shape, volumes.shape[-1]))
+    for position in np.ndindex(*target_shape):
+        axes = []
+        for index, source, target in zip(position, volumes.shape[1:4], target_shape, strict=True):
+            if align_corners:
+                center = index * (source - 1) / max(target - 1, 1)
+            else:
+                center = (index + 0.5) * source / target - 0.5
+            base = int(np.floor(center))
+            axes.append(
+                [
+                    (min(max(i, 0), source - 1), weight(center - i))
+                    for i in range(base - 1, base + 3)
+                ]
+            )
+        output[(slice(None), *position)] = sum(
+            wz * wy * wx * volumes[:, z, y, x].astype(np.float64)
+            for z, wz in axes[0]
+            for y, wy in axes[1]
+            for x, wx in axes[2]
+        )
+    return output
+
+
+def scipy_image_spline_reference(images, shape):
+    scale = tuple(new / old for old, new in zip(images.shape[1:-1], shape, strict=True))
+    return np.stack(
+        [
+            np.stack(
+                [
+                    zoom(image[..., channel], scale, order=3, mode="nearest", grid_mode=True)
+                    for channel in range(image.shape[-1])
+                ],
+                axis=-1,
+            )
+            for image in images
+        ]
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("spatial_shape", "target"),
+    [((5, 7), (11, 4)), ((4, 3, 7), (5, 6, 3)), ((1, 4, 5), (3, 1, 8))],
+    ids=["2d", "3d", "singleton-axes"],
+)
+def test_cubic_image_spline_matches_prefiltered_scipy(spatial_shape, target):
+    images = np.random.default_rng(7).normal(size=(2, *spatial_shape, 2)).astype(np.float32)
+    actual = image_utils._resize_cubic_spline(as_tensor(images), target)
+    expected = scipy_image_spline_reference(images, target)
+    np.testing.assert_allclose(ops.convert_to_numpy(actual), expected, atol=4e-6, rtol=4e-6)
+    assert actual.dtype == as_tensor(images).dtype
+
+
+@pytest.mark.unit
+def test_cubic_image_spline_preserves_edge_impulse_and_constant():
+    images = np.full((1, 5, 6, 2), -2, dtype=np.float32)
+    images[0, 0, 0, 0] = 3
+    target = (11, 13)
+    actual = ops.convert_to_numpy(image_utils._resize_cubic_spline(as_tensor(images), target))
+    expected = scipy_image_spline_reference(images, target)
+    np.testing.assert_allclose(actual, expected, atol=4e-6, rtol=4e-6)
+    np.testing.assert_allclose(actual[..., 1], -2, atol=1e-6)
+
+
+@pytest.mark.unit
+def test_cubic_image_spline_jax_jit_matches_scipy():
+    if config.backend() != "jax":
+        pytest.skip("This test verifies JAX compilation.")
+    import jax
+
+    data = np.arange(24, dtype=np.float32).reshape(1, 2, 3, 4, 1)
+    target = (4, 5, 3)
+    resize_spline = jax.jit(lambda x: image_utils._resize_cubic_spline(x, target))
+    actual = ops.convert_to_numpy(resize_spline(as_tensor(data)))
+    np.testing.assert_allclose(
+        actual, scipy_image_spline_reference(data, target), atol=4e-6, rtol=4e-6
+    )
+
+
+@pytest.mark.gpu
+def test_cubic_image_spline_matches_scipy_on_gpu():
+    data = np.random.default_rng(7).normal(size=(1, 5, 8, 7, 2)).astype(np.float32)
+    target = (7, 11, 4)
+    with device("gpu:0"):
+        output = image_utils._resize_cubic_spline(as_tensor(data), target)
+    assert any(name in str(output.device).lower() for name in ("cuda", "gpu"))
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(output),
+        scipy_image_spline_reference(data, target),
+        atol=5e-6,
+        rtol=5e-6,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("align_corners", (False, True), ids=["half-pixel", "align-corners"])
+@pytest.mark.parametrize(
+    ("spatial_shape", "target"),
+    [((4, 3, 5), (3, 7, 8)), ((1, 4, 5), (3, 1, 8))],
+    ids=["mixed-up-down", "singleton-axes"],
+)
+def test_tricubic_volume_matches_numpy(spatial_shape, target, align_corners):
+    data = np.random.default_rng(7).normal(size=(2, *spatial_shape, 2)).astype(np.float32)
+    output = resize_volumes(
+        as_tensor(data), *target, method="tricubic", align_corners=align_corners
+    )
+    expected = numpy_tricubic_reference(data, target, align_corners=align_corners)
+    np.testing.assert_allclose(ops.convert_to_numpy(output), expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _VTK_CASES, ids=lambda case: case["id"])
+def test_tricubic_volume_matches_vtk_fixture(case):
+    shape = case["input_shape"]
+    target = case["output_shape"]
+    data = np.asarray(case["input"], dtype=np.float32).reshape(1, *shape)
+    expected = np.asarray(case["expected"]).reshape(1, *target, shape[-1])
+    output = resize_volumes(
+        as_tensor(data), *target, method="tricubic", align_corners=case["align_corners"]
+    )
+    # VTK quantizes fractional voxel coordinates; do not require bitwise agreement.
+    np.testing.assert_allclose(ops.convert_to_numpy(output), expected, atol=4e-5, rtol=1e-6)
+
+
+@pytest.mark.unit
+def test_tricubic_preserves_samples_at_unchanged_size_and_float16_output():
+    data = np.arange(3 * 4 * 5, dtype=np.float16).reshape(1, 3, 4, 5, 1)
+    output = resize_volumes(as_tensor(data), 3, 4, 5, method="tricubic")
+    assert ops.convert_to_numpy(output).dtype == np.float16
+    np.testing.assert_array_equal(ops.convert_to_numpy(output), data)
+    constant = resize_volumes(as_tensor(np.full_like(data, -3)), 6, 7, 2, method="tricubic")
+    np.testing.assert_array_equal(ops.convert_to_numpy(constant), np.full((1, 6, 7, 2, 1), -3))
+
+
+@pytest.mark.unit
+def test_tricubic_requires_floating_intensities():
+    with pytest.raises(ValueError, match="floating-point"):
+        resize_volumes(ops.ones((1, 2, 2, 2, 1), dtype="int32"), 3, 4, 5, method="tricubic")
+
+
+@pytest.mark.gpu
+def test_tricubic_gpu_matches_numpy():
+    data = np.random.default_rng(7).normal(size=(2, 3, 4, 5, 2)).astype(np.float32)
+    target = (4, 5, 3)
+    with device("gpu:0"):
+        output = resize_volumes(as_tensor(data), *target, method="tricubic")
+    assert any(name in str(output.device).lower() for name in ("cuda", "gpu"))
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(output), numpy_tricubic_reference(data, target), atol=2e-6, rtol=2e-6
+    )
 
 
 @pytest.mark.unit

@@ -1,0 +1,477 @@
+"""Sliding-window prediction for NumPy, TIFF, and registered NIfTI inputs."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from itertools import combinations, product
+from math import ceil
+from numbers import Integral
+from pathlib import Path
+from typing import Any, Literal
+
+import nibabel as nib
+import numpy as np
+from keras import ops
+from scipy.ndimage import gaussian_filter
+from scipy.special import expit, softmax
+
+from medicai.trainers.nnunet.data.augmentation.transforms import _validate_mirror_axes
+from medicai.trainers.nnunet.data.metadata.manifest import _ARRAY_SUFFIXES, _load_sidecar_spacing
+from medicai.trainers.nnunet.data.preprocessing.pipeline import (
+    _load_image_channels,
+    _normalize_and_resample_images,
+    crop_to_nonzero,
+)
+from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis, _resize_spatial
+from medicai.trainers.nnunet.models.unet import UNet
+from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
+from medicai.utils.inference import (
+    extract_patches,
+    merge_patches,
+    predict_patches,
+    sliding_window_inference,
+)
+
+_NIFTI_EXTENSIONS = (".nii", ".nii.gz")
+_SLICES_PER_BATCH = 8
+_LEGACY_WINDOW_POLICY = "fixed_stride"
+_NNUNET_WINDOW_POLICY = "nnunet"
+_CHECKPOINT_FILES = {
+    "best": "best_model.weights.h5",
+    "final": "final_model.weights.h5",
+    "latest": "checkpoint_latest.weights.h5",
+}
+
+
+@dataclass(frozen=True)
+class _PreparedVolume:
+    image: np.ndarray
+    shape: tuple[int, ...]
+    bbox: tuple[slice, ...]
+    affine: np.ndarray | None
+    reference: Path
+    transpose_backward: tuple[int, ...] = (0, 1, 2)
+    array_order: tuple[int, ...] = (2, 1, 0)
+    source_spacing: tuple[float, ...] | None = None
+    planned_spacing: tuple[float, ...] | None = None
+    export_coarse_axis: int | None = None
+
+
+def _resolve_predict_folds(
+    folds: int | Sequence[int] | Literal["all"], checkpoint: str | Path, configuration_dir: Path
+) -> tuple[int, ...]:
+    named_checkpoint = isinstance(checkpoint, str) and checkpoint in _CHECKPOINT_FILES
+    if isinstance(folds, str):
+        if folds != "all":
+            raise ValueError('Specify an integer fold, a sequence of folds, or "all".')
+        if not named_checkpoint:
+            raise ValueError('Discovery with folds="all" requires a named checkpoint.')
+        available = []
+        for folder in configuration_dir.glob("fold_*"):
+            suffix = folder.name.removeprefix("fold_")
+            if suffix.isascii() and suffix.isdecimal() and str(int(suffix)) == suffix:
+                if (folder / _CHECKPOINT_FILES[checkpoint]).is_file():
+                    available.append(int(suffix))
+        if not available:
+            raise FileNotFoundError(
+                f"No {checkpoint!r} fold checkpoints found in {configuration_dir}."
+            )
+        return tuple(sorted(available))
+
+    values = (folds,) if isinstance(folds, Integral) else folds
+    if (
+        not isinstance(values, Sequence)
+        or not values
+        or any(
+            isinstance(fold, bool) or not isinstance(fold, Integral) or fold < 0 for fold in values
+        )
+    ):
+        raise ValueError("Provide at least one non-negative integer fold.")
+    if len(set(values)) != len(values):
+        raise ValueError("Prediction folds must be distinct.")
+    if len(values) > 1 and not named_checkpoint:
+        raise ValueError("Ensembling multiple folds requires a named checkpoint.")
+    return tuple(int(fold) for fold in values)
+
+
+def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
+    """Record the data contract independently of the network architecture."""
+    network = plan.configurations[configuration]
+    contract = {
+        "task": manifest.task.to_dict(),
+        "region_names": list(manifest.task.regions),
+        "target_spacing": network.target_spacing or plan.target_spacing,
+        "transpose_forward": plan.transpose_forward,
+        "normalization_schemes": plan.normalization_schemes,
+        "intensity_stats": fingerprint.intensity_stats,
+        "use_mask_for_norm": fingerprint.use_mask_for_norm,
+    }
+    if plan.uses_separate_coarse_axis(configuration):
+        contract["separate_coarse_axis"] = True
+    if plan.label_aware_resampling:
+        contract["label_aware_resampling"] = True
+    if plan.image_resampling != "linear":
+        contract["image_resampling"] = plan.image_resampling
+    return contract
+
+
+def _ordered_paths(
+    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
+    modalities: Sequence[str],
+    *,
+    packed: bool = False,
+) -> list[Path]:
+    if isinstance(inputs, Mapping):
+        if set(inputs) != set(modalities):
+            raise ValueError(f"Input modalities must match {list(modalities)}.")
+        paths = [Path(inputs[name]) for name in modalities]
+    elif isinstance(inputs, (str, Path)):
+        paths = [Path(inputs)]
+    else:
+        paths = [Path(path) for path in inputs]
+    if len(paths) != len(modalities) and not (packed and len(paths) == 1):
+        raise ValueError(f"Expected {len(modalities)} modality paths, got {len(paths)}.")
+    return paths
+
+
+def _prediction_paths(
+    inputs: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
+    modalities: Sequence[str],
+    spatial_dims: int,
+) -> tuple[list[Path], bool]:
+    paths = _ordered_paths(inputs, modalities, packed=spatial_dims == 2)
+    suffixes = {path.suffix.lower() for path in paths}
+    if spatial_dims == 2:
+        if suffixes != {".npy"}:
+            raise ValueError("Native 2D prediction requires .npy input images.")
+        return paths, True
+    if suffixes <= set(_ARRAY_SUFFIXES):
+        return paths, True
+    if all(path.name.lower().endswith(_NIFTI_EXTENSIONS) for path in paths):
+        return paths, False
+    raise ValueError("Use aligned 3D NumPy/TIFF inputs or registered NIfTI volumes, not a mix.")
+
+
+def _prepare_volume(
+    paths, *, manifest, plan, network, fingerprint, configuration, spacing=None, input_layout=None
+) -> _PreparedVolume:
+    expected_rank = len(plan.transpose_forward)
+    array_input = paths[0].suffix.lower() in _ARRAY_SUFFIXES
+    if array_input:
+        input_layout = (
+            input_layout or manifest.image_layout or ("HW" if expected_rank == 2 else None)
+        )
+        if input_layout is None:
+            raise ValueError("3D NumPy/TIFF prediction requires an explicit input_layout.")
+        input_layout = input_layout.upper()
+        if spacing is None and any(path.suffix.lower() in {".tif", ".tiff"} for path in paths):
+            spacing = _load_sidecar_spacing(paths)
+            if spacing is None:
+                raise ValueError("TIFF prediction requires spacing or a TIFF spacing sidecar.")
+        if spacing is not None and (
+            len(spacing) != expected_rank
+            or any(not np.isfinite(value) or value <= 0 for value in spacing)
+        ):
+            raise ValueError(f"Array spacing must contain {expected_rank} finite positive values.")
+    images, source_spacing, shape, rank, affine = _load_image_channels(
+        paths,
+        original_spacing_override=spacing,
+        image_layout=input_layout,
+    )
+    if rank != expected_rank or len(images) != network.n_modalities:
+        raise ValueError(
+            f"Expected {network.n_modalities} input channels with {expected_rank} spatial axes."
+        )
+    if rank == 3 and len(images) != len(paths):
+        raise ValueError("Provide one 3D volume per planned modality.")
+    cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=rank)
+    order = plan.transpose_forward
+    planned_source_spacing = tuple(source_spacing[i] for i in order)
+    planned_spacing = tuple(network.target_spacing or plan.target_spacing)
+    separate_coarse_axis = plan.uses_separate_coarse_axis(configuration)
+    image = _normalize_and_resample_images(
+        cropped.transpose((*order, rank)),
+        planned_source_spacing,
+        planned_spacing,
+        configuration,
+        manifest.modalities,
+        plan.normalization_schemes,
+        fingerprint.intensity_stats,
+        fingerprint.use_mask_for_norm,
+        separate_coarse_axis=separate_coarse_axis,
+        image_resampling=plan.image_resampling,
+    )
+    axes = "HW" if rank == 2 else "DHW"
+    array_order = (
+        tuple(axes.index(axis) for axis in input_layout if axis != "C")
+        if array_input
+        else (2, 1, 0)
+    )
+    return _PreparedVolume(
+        image,
+        tuple(shape),
+        bbox,
+        affine,
+        paths[0],
+        tuple(plan.transpose_backward),
+        array_order,
+        tuple(source_spacing[axis] for axis in array_order),
+        planned_spacing if separate_coarse_axis else None,
+        _coarse_axis(planned_spacing, planned_source_spacing) if separate_coarse_axis else None,
+    )
+
+
+def _checkpoint_mirror_axes(
+    provenance: dict, *, spatial_rank: int, mirroring: bool
+) -> tuple[int, ...]:
+    if not mirroring:
+        return ()
+    axes = provenance.get("run_metadata", {}).get("inference_mirror_axes")
+    if axes is None:
+        raise ValueError(
+            "Test-time mirroring requires recorded training mirror axes. "
+            "Use mirroring=False for a checkpoint without that information."
+        )
+    return _validate_mirror_axes(axes, spatial_rank)
+
+
+@dataclass(frozen=True)
+class _VolumePrediction:
+    values: np.ndarray
+    from_logits: bool
+    window_policy: str = _LEGACY_WINDOW_POLICY
+
+    @property
+    def score_space(self) -> Literal["logits", "probabilities"]:
+        return "logits" if self.from_logits else "probabilities"
+
+    def add(self, other: "_VolumePrediction") -> None:
+        if self.from_logits != other.from_logits:
+            raise ValueError("Cannot ensemble folds that mix logits and probability outputs.")
+        if self.values.shape != other.values.shape:
+            raise ValueError("Cannot ensemble folds with different score shapes.")
+        if self.window_policy != other.window_policy:
+            raise ValueError("Cannot ensemble folds with different sliding-window policies.")
+        self.values[...] += other.values
+
+
+class _FinalOutputPredictor:
+    """Expose only the full-resolution head to the sliding-window helper."""
+
+    def __init__(
+        self, model: Any, mirror_axes: tuple[int, ...] = (), *, score_space: str = "auto"
+    ) -> None:
+        self.model = model
+        logit_head = getattr(model, "predict_logits", None)
+        if (
+            isinstance(model, UNet)
+            and type(model).call is not UNet.call
+            and type(model).predict_logits is UNet.predict_logits
+        ):
+            # A custom call may replace the final head, not just its activation.
+            logit_head = None
+        self._logit_head = (
+            logit_head if callable(logit_head) and score_space != "probabilities" else None
+        )
+        if score_space == "logits" and self._logit_head is None:
+            raise ValueError("The recorded inference policy requires a callable predict_logits().")
+        self.from_logits = self._logit_head is not None
+        # Window tensors have one batch dimension before their spatial axes.
+        tensor_axes = tuple(axis + 1 for axis in mirror_axes)
+        self._flip_groups = tuple(
+            axes
+            for size in range(1, len(tensor_axes) + 1)
+            for axes in combinations(tensor_axes, size)
+        )
+
+    def _predict_head(self, x: Any) -> Any:
+        if self._logit_head is not None:
+            return ops.stop_gradient(ops.cast(self._logit_head(x), "float32"))
+        outputs = self.model(x, training=False)
+        if isinstance(outputs, dict):
+            outputs = outputs["final"]
+        elif isinstance(outputs, (list, tuple)):
+            names = self.model.nnunet_output_spec["names"]
+            outputs = outputs[names.index("final")]
+        return ops.stop_gradient(ops.cast(outputs, "float32"))
+
+    def predict(self, x: np.ndarray, verbose: int = 0) -> np.ndarray:
+        if not self._flip_groups:
+            return ops.convert_to_numpy(self._predict_head(x))
+
+        x = ops.convert_to_tensor(x)
+        prediction = self._predict_head(x)
+        for axes in self._flip_groups:
+            mirrored = self._predict_head(ops.flip(x, axis=axes))
+            prediction = prediction + ops.flip(mirrored, axis=axes)
+        return ops.convert_to_numpy(prediction / (len(self._flip_groups) + 1))
+
+
+def _window_starts(size: int, patch: int, overlap: float) -> tuple[int, ...]:
+    extent = size - patch
+    if extent == 0:
+        return (0,)
+    intervals = ceil(extent / (patch * (1 - overlap)))
+    step = extent / intervals
+    return tuple(round(step * i) for i in range(intervals + 1))
+
+
+@lru_cache(maxsize=2)
+def _gaussian_tile_weights(size: tuple[int, ...]) -> np.ndarray:
+    impulse = np.zeros(size, dtype=np.float64)
+    impulse[tuple(length // 2 for length in size)] = 1
+    weights = gaussian_filter(impulse, sigma=tuple(length / 8 for length in size), mode="constant")
+    weights = (weights / weights.max()).astype(np.float32)
+    weights[weights == 0] = weights[weights > 0].min()
+    return weights
+
+
+def _predict_volume(
+    model,
+    image,
+    network,
+    *,
+    overlap,
+    mode,
+    padding_mode,
+    cval,
+    mirror_axes=(),
+    score_space="auto",
+    window_policy=_NNUNET_WINDOW_POLICY,
+) -> _VolumePrediction:
+    predictor = _FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
+    if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
+        raise ValueError(f"Unknown sliding-window policy: {window_policy!r}.")
+    if not 0 <= overlap < 1:
+        raise ValueError(f"Overlap must be >= 0 and < 1, got {overlap}.")
+
+    def predict_windows(batch: np.ndarray) -> np.ndarray:
+        if window_policy == _LEGACY_WINDOW_POLICY:
+            return sliding_window_inference(
+                x=batch,
+                model=predictor,
+                num_classes=network.n_classes,
+                roi_size=network.patch_size,
+                sw_batch_size=1,
+                overlap=overlap,
+                mode=mode,
+                padding_mode=padding_mode,
+                cval=cval,
+            )
+        patch_size = tuple(network.patch_size)
+        weights = _gaussian_tile_weights(patch_size) if mode == "gaussian" else None
+        # Reuse shared padding and stitching; replace the coarse grid with nnU-Net's tile starts.
+        padded, info = extract_patches(
+            batch,
+            patch_size,
+            overlap=0,
+            mode=mode,
+            padding_mode=padding_mode,
+            cval=cval,
+            roi_weight_map=weights,
+        )
+        axes = [
+            _window_starts(n, p, overlap) for n, p in zip(info["padded_image_size"], patch_size)
+        ]
+        info["slices"] = [
+            tuple(slice(start, start + patch) for start, patch in zip(starts, patch_size))
+            for starts in product(*axes)
+        ]
+        patches = predict_patches(padded, info, predictor, sw_batch_size=1)
+        return merge_patches(patches, info, num_classes=network.n_classes)
+
+    if image.ndim == network.spatial_dims + 1:
+        return _VolumePrediction(
+            predict_windows(image[None])[0], predictor.from_logits, window_policy
+        )
+
+    scores = np.empty((*image.shape[:3], network.n_classes), dtype=np.float32)
+    for start in range(0, image.shape[0], _SLICES_PER_BATCH):
+        slab = slice(start, start + _SLICES_PER_BATCH)
+        scores[slab] = predict_windows(image[slab])
+    return _VolumePrediction(scores, predictor.from_logits, window_policy)
+
+
+def _restore_probabilities(
+    prediction: _VolumePrediction,
+    shape: tuple[int, ...],
+    task_type: str,
+    *,
+    coarse_axis: int | None = None,
+) -> np.ndarray:
+    scores = _resize_spatial(prediction.values, shape, coarse_axis=coarse_axis)
+    if not prediction.from_logits:
+        return scores
+    if not np.isfinite(scores).all():
+        raise ValueError("Nonfinite logits cannot be exported as segmentation probabilities.")
+    return softmax(scores, axis=-1) if task_type == "multi_class" else expit(scores)
+
+
+def _channel_names(task) -> list[str]:
+    if task.task_type == "region_based":
+        return list(task.regions)
+    label_names = {number: name for name, number in task.labels.items()}
+    if task.task_type == "binary":
+        return [label_names[(task.target_class_ids or [1])[0]]]
+    return [label_names[index] for index in sorted(label_names)]
+
+
+def _decode(probabilities, task) -> tuple[np.ndarray, list[str]]:
+    if task.task_type == "region_based":
+        segmentation = np.zeros(probabilities.shape[:-1], dtype=np.int32)
+        for index, label_id in enumerate(task.regions_class_order):
+            segmentation[probabilities[..., index] > 0.5] = label_id
+        return segmentation, _channel_names(task)
+    if task.task_type == "binary":
+        foreground = (task.target_class_ids or [1])[0]
+        return (probabilities[..., 0] > 0.5).astype(np.int32) * foreground, _channel_names(task)
+    return np.argmax(probabilities, axis=-1).astype(np.int32), _channel_names(task)
+
+
+def _export_prediction(
+    volume,
+    prediction: _VolumePrediction,
+    task,
+    output_path,
+    probabilities_path,
+    *,
+    folds: tuple[int, ...] | None = None,
+) -> None:
+    crop_shape = tuple(axis.stop - axis.start for axis in volume.bbox)
+    backward = volume.transpose_backward
+    planned_crop_shape = tuple(crop_shape[backward.index(i)] for i in range(len(backward)))
+    rank = len(volume.shape)
+    cropped = _restore_probabilities(
+        prediction, planned_crop_shape, task.task_type, coarse_axis=volume.export_coarse_axis
+    ).transpose((*backward, rank))
+    segmentation, names = _decode(cropped, task)
+    full_segmentation = np.zeros(volume.shape, dtype=np.int32)
+    full_segmentation[volume.bbox] = segmentation
+    if volume.affine is None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("wb") as stream:
+            np.save(stream, full_segmentation.transpose(volume.array_order), allow_pickle=False)
+    else:
+        header = nib.load(str(volume.reference)).header
+        save_nifti(full_segmentation, volume.affine, output_path, header, dtype=np.int32)
+
+    if probabilities_path is not None:
+        full = np.zeros((*volume.shape, cropped.shape[-1]), dtype=np.float32)
+        if task.task_type == "multi_class":
+            full[..., 0] = 1.0  # Outside the training crop only background is possible.
+        full[volume.bbox] = cropped
+        archive = {
+            "probabilities": full.transpose((*volume.array_order, rank)),
+            "channel_names": np.asarray(names),
+            "score_space": np.asarray(prediction.score_space),
+            "window_policy": np.asarray(prediction.window_policy),
+        }
+        if volume.affine is not None:
+            archive["affine"] = volume.affine
+        else:
+            axes = "HW" if rank == 2 else "DHW"
+            archive["spacing"] = np.asarray(volume.source_spacing)
+            archive["spatial_layout"] = "".join(axes[axis] for axis in volume.array_order)
+        if folds is not None:
+            archive["folds"] = np.asarray(folds, dtype=np.int64)
+        save_npz(archive, probabilities_path)

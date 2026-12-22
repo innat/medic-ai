@@ -1,4 +1,7 @@
-from keras import ops
+from math import sqrt
+from typing import Any
+
+from keras import backend, ops
 
 
 def _cubic_bspline_weights(fraction):
@@ -206,11 +209,124 @@ def resample_displacement_field(
     )
 
 
-def resize_volumes(volumes, depth, height, width, method="trilinear", align_corners=False):
+def _resize_cubic(tensor: Any, target_shape: Any, *, align_corners: bool = False) -> Any:
+    """Resize floating BHWC or BDHWC data using separable Keys cubic convolution."""
+    original_dtype = backend.standardize_dtype(tensor.dtype)
+    if original_dtype not in {"float16", "bfloat16", "float32", "float64"}:
+        raise ValueError(
+            "Cubic interpolation requires floating-point input. Use nearest for labels."
+        )
+    compute_dtype = "float64" if original_dtype == "float64" else "float32"
+    result = ops.cast(tensor, compute_dtype)
+    for axis in range(1, len(tensor.shape) - 1):
+        size = ops.shape(result)[axis]
+        target_size = target_shape[axis - 1]
+        if isinstance(size, int) and isinstance(target_size, int) and size == target_size:
+            continue
+
+        positions = ops.arange(target_size, dtype=compute_dtype)
+        if align_corners:
+            scale = ops.cast(size - 1, compute_dtype) / ops.cast(
+                ops.maximum(target_size - 1, 1), compute_dtype
+            )
+            coords = positions * scale
+        else:
+            scale = ops.cast(size, compute_dtype) / ops.cast(target_size, compute_dtype)
+            coords = (positions + 0.5) * scale - 0.5
+
+        floor = ops.floor(coords)
+        base = ops.cast(floor, "int32")
+        t = coords - floor
+        t2 = t * t
+        t3 = t2 * t
+        # Keys with a=-0.5; clamp sample indices, not the continuous coordinate.
+        weights = (
+            -0.5 * t + t2 - 0.5 * t3,
+            1.0 - 2.5 * t2 + 1.5 * t3,
+            0.5 * t + 2.0 * t2 - 1.5 * t3,
+            -0.5 * t2 + 0.5 * t3,
+        )
+        broadcast = [1] * len(tensor.shape)
+        broadcast[axis] = -1
+        interpolated = 0.0
+        for offset, weight in zip((-1, 0, 1, 2), weights, strict=True):
+            indices = ops.clip(base + offset, 0, size - 1)
+            samples = ops.take(result, indices, axis=axis)
+            interpolated = interpolated + samples * ops.reshape(weight, broadcast)
+        result = interpolated
+    return ops.cast(result, original_dtype)
+
+
+def _resize_cubic_spline(tensor: Any, target_shape: tuple[int, ...]) -> Any:
+    """Prototype an edge-extended order-3 spline resize on the caller's device.
+
+    Accepts floating BHWC or BDHWC tensors. Each spatial axis is prefiltered
+    and sampled at half-pixel coordinates; batch and channels are untouched.
+    Uses a truncated inverse spline filter, without antialiasing or clipping.
     """
-    Resizes 5D volumetric tensors using either trilinear interpolation or nearest-neighbor sampling. This function
+    if len(target_shape) not in (2, 3) or len(tensor.shape) != len(target_shape) + 2:
+        raise ValueError("Cubic spline resize expects BHWC or BDHWC with a matching target shape.")
+    if any(size <= 0 for size in target_shape):
+        raise ValueError("Cubic spline resize requires positive output sizes.")
+    original_dtype = backend.standardize_dtype(tensor.dtype)
+    if original_dtype not in {"float16", "bfloat16", "float32", "float64"}:
+        raise ValueError("Cubic spline interpolation requires floating-point input.")
+    dtype = "float64" if original_dtype == "float64" else "float32"
+    radius = 28 if dtype == "float64" else 16
+    pole = sqrt(3.0) - 2.0
+    # The inverse of the cubic spline's [1, 4, 1] / 6 sample stencil decays
+    # geometrically. Truncate its impulse response for a device-portable FIR.
+    weights = [sqrt(3.0) * pole ** abs(i) for i in range(-radius, radius + 1)]
+    kernel = ops.reshape(ops.convert_to_tensor(weights, dtype=dtype), (-1, 1, 1))
+    result = ops.cast(tensor, dtype)
+    for axis, size in enumerate(target_shape, start=1):
+        if result.shape[axis] == size:
+            continue
+        if result.shape[axis] == 1:
+            result = ops.repeat(result, size, axis=axis)
+        else:
+            result = _resize_cubic_spline_axis(result, axis, size, kernel, radius)
+    return ops.cast(result, original_dtype)
+
+
+def _resize_cubic_spline_axis(
+    tensor: Any, axis: int, target_size: int, kernel: Any, radius: int
+) -> Any:
+    order = (*(i for i in range(len(tensor.shape)) if i != axis), axis)
+    permuted = ops.transpose(tensor, order)
+    shape = ops.shape(permuted)
+    source = shape[-1]
+    lines = ops.reshape(permuted, (-1, source, 1))
+    # Keep two extra coefficients per side. Interior coefficients alone
+    # cannot evaluate the spline at half-pixel coordinates near the edges.
+    samples = ops.arange(-radius - 2, source + radius + 2, dtype="int32")
+    extended = ops.take(lines, ops.clip(samples, 0, source - 1), axis=1)
+    coefficients = ops.conv(extended, kernel, padding="valid", data_format="channels_last")
+
+    grid = (2 * ops.arange(target_size, dtype="int32") + 1) * source - target_size
+    divisor = 2 * target_size
+    base = grid // divisor
+    fraction = ops.cast(grid % divisor, tensor.dtype) / divisor
+    resized = 0.0
+    for offset, weight in zip((-1, 0, 1, 2), _cubic_bspline_weights(fraction), strict=True):
+        values = ops.take(coefficients, base + offset + 2, axis=1)
+        resized = resized + values * ops.reshape(weight, (1, target_size, 1))
+    permuted = ops.reshape(resized, (*shape[:-1], target_size))
+    return ops.transpose(permuted, tuple(order.index(i) for i in range(len(order))))
+
+
+def resize_volumes(
+    volumes: Any,
+    depth: int,
+    height: int,
+    width: int,
+    method: str = "trilinear",
+    align_corners: bool = False,
+) -> Any:
+    """
+    Resizes 5D volumetric tensors on the caller's device. This function
     provides a backend-agnostic implementation of ``3D`` resizing for tensors shaped as
-    ``(batch, depth, height, width, channels)``. It supports two interpolation strategies:
+    ``(batch, depth, height, width, channels)``. It supports three interpolation strategies:
 
     1. **Trilinear interpolation**:
 
@@ -218,7 +334,13 @@ def resize_volumes(volumes, depth, height, width, method="trilinear", align_corn
        - Performs sequential linear interpolation along depth, height, and width axes
        - PyTorch-compatible coordinate mapping (optional ``align_corners`` behavior)
 
-    2. **Nearest-neighbor interpolation**:
+    2. **Tricubic interpolation**:
+
+       - Separable Keys cubic convolution (``a=-0.5``) with replicated edge samples
+       - Requires floating-point inputs and can overshoot the input intensity range
+       - Does not use a spline prefilter or apply anti-aliasing
+
+    3. **Nearest-neighbor interpolation**:
 
        - Fast, non-differentiable approximation
        - Selects closest voxel indices without interpolation
@@ -235,9 +357,10 @@ def resize_volumes(volumes, depth, height, width, method="trilinear", align_corn
         method (str, optional): Interpolation method to use for resizing. Supported values:
 
             - ``"trilinear"``: Continuous interpolation (default)
+            - ``"tricubic"``: Cubic convolution for floating-point intensities
             - ``"nearest"``: Discrete nearest-neighbor sampling
 
-        align_corners (bool, optional): Only used when ``method="trilinear"``.
+        align_corners (bool, optional): Only used for trilinear and tricubic interpolation.
 
             If ``True``:
                 - Corners of input and output tensors are exactly aligned.
@@ -246,6 +369,9 @@ def resize_volumes(volumes, depth, height, width, method="trilinear", align_corn
             If ``False``:
                 - Uses PyTorch-style scaling with half-pixel offset alignment.
                 - Generally produces smoother and more stable resizing behavior.
+
+    Returns:
+        Resized ``(batch, depth, height, width, channels)`` tensor in the input dtype.
 
     Examples:
         .. code-block:: python
@@ -368,6 +494,9 @@ def resize_volumes(volumes, depth, height, width, method="trilinear", align_corn
 
     if method == "trilinear":
         return trilinear_resize(volumes, depth, height, width, align_corners)
+
+    elif method == "tricubic":
+        return _resize_cubic(volumes, (depth, height, width), align_corners=align_corners)
 
     elif method == "nearest":
         return nearest(volumes, depth, height, width)

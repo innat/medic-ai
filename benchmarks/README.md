@@ -6,8 +6,7 @@ inside a model or GPU training step.
 
 ## Organization
 
-The benchmark currently focuses only on transforms, but its internal layout is
-kept extensible for future benchmark suites:
+The profiling suite focuses on transforms:
 
 ```text
 benchmarks/
@@ -26,6 +25,26 @@ benchmarks/
 ## Reports
 
 - [Recorded transform results](../docs/misc/transform.md)
+
+## nnU-Net Cascade Verification
+
+`nnunet_cascade.py` is a workflow check rather than a transform benchmark.
+Point it at the parent of the BraTS2020 training cases (or a directory that
+contains that parent):
+
+```bash
+CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false \
+  python -m benchmarks.nnunet_cascade --dataset-root /data/brats2020 --work-dir /tmp/cascade-run
+```
+
+The script runs one normal epoch for each of the three low-resolution folds,
+prepares the out-of-fold inputs, and runs one cascade fold. It checks the
+held-out export and a four-modality prediction for case 004, which is outside
+the training manifest. If the planner does not select a cascade naturally,
+the runner enables that configuration for this check without changing patch
+or batch sizing. Use `--device cpu --smoke` for a two-training-batch,
+one-validation-batch functional check instead. Supply an empty work directory;
+the script writes `cascade_verification.json` as stages complete.
 
 ## How to run
 
@@ -247,3 +266,889 @@ work before stopping the timer, and reports forward timings. Input-case setup
 is reported separately as `case_setup_ms`; it is not included in transform
 timings. The benchmark is a timing tool, not a correctness replacement for
 `test/transforms/`.
+# nnU-Net Backend Comparison
+
+The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
+and two `3d_fullres` fold 0 epochs (250 training and 50 validation batches each).
+It compares the TensorFlow eager-augmentation and JAX compiled-augmentation
+recipes, including their respective model JIT settings. This is not a
+backend-only or JIT-only comparison.
+
+After downloading the Kaggle outputs, compare the two backend directories:
+
+```bash
+python benchmarks/nnunet_backend_comparison.py path/to/tensorflow path/to/jax
+```
+
+The comparison rejects mismatched plans, folds, or revisions and incomplete
+runs. It reports first- and warm-epoch times, optimizer updates, augmentation
+worker time, and each framework's allocator peak. Worker timings overlap; the
+allocator peaks do not represent total device usage.
+
+### BraTS 3D on One T4
+
+[Kaggle v35](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/35)
+ran revision `62d2af0` with `128 x 128 x 128` patches, batch size 2, and
+`mixed_float16`. Both recipes completed 250/50 batches in each epoch with
+finite losses and zero error when reloading their own final checkpoint.
+
+| Measurement | TensorFlow 2.21, JIT off | JAX 0.12.1, JIT on |
+| --- | ---: | ---: |
+| First epoch | 44m 03s | 10m 06s |
+| Warm epoch | 43m 18s | 8m 33s |
+| Total fit | 89m 04s | 19m 06s |
+| GPU allocator peak | 11.20 GiB | 5.09 GiB |
+| Augmentation worker seconds per patch | 20.50 | 1.06 |
+| Applied optimizer updates | 500 | 496 |
+
+JAX's loss scale decreased from 32768 to 2048; TensorFlow's stayed at 32768.
+These are short-run performance measurements, not quality comparisons. They
+favor the JAX recipe on this workload but do not isolate the effect of JIT
+or justify changing defaults across devices and datasets.
+
+## Real Thick-Slice 3D Workflow
+
+Download and unpack [MSD Task05 Prostate](https://medicaldecathlon.com/dataaws/).
+With `medicai[nnunet]` and your Keras backend installed, run:
+
+```bash
+python -m benchmarks.nnunet_thick_slice --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
+```
+
+The runner selects three labeled scans with a unique coarse axis and splits
+the packed T2/ADC channels into separate NIfTI files. It records the default
+plan, then halves the held-out scan's coarse-axis spacing in a bounded smoke
+plan. It checks that image and label planes are repeated exactly,
+trains one fold for two batches, reopens the final checkpoint, and verifies
+source-space shape, affine, and multiclass probabilities. This tests the
+workflow, not segmentation quality or default-plan performance.
+
+The native Windows CPU smoke passed on JAX 0.12.1 and TensorFlow 2.21.0 with
+Keras 3.16.0. Cases were `prostate_00` through `prostate_02`. The planner
+proposed `3.6 x 0.625 x 0.625 mm` spacing in DHW order. The controlled run
+halved `prostate_00`'s original 4 mm slice spacing to 2 mm: the channel-last
+cache grew from `(15, 320, 320, 2)` to `(30, 320, 320, 2)` with exact image
+and label repetition. After fitting and reopening fold 0, each backend
+restored the held-out source shape `(320, 320, 15)`, affine, and three
+normalized probability channels.
+
+The JAX CPU rerun with label-aware resampling also passed. The held-out
+case still repeated its labels exactly. The two cases that also resized
+in-plane differed from the nearest-neighbor cache at 484 and 359 voxels,
+respectively, with no new IDs. The smoke fit, checkpoint reload, and
+source-space export passed under the new saved plan.
+
+### Cubic Convolution Compared With Cubic Spline
+
+MedicAI's opt-in `bicubic` and `tricubic` modes use Keys cubic convolution
+with replicated edge samples. They are not numerically equivalent to the
+prefiltered order-3 spline used by upstream nnU-Net. On the normalized
+`prostate_00` cache above, resizing each `320 x 320` plane to `256 x 288`
+gave RMSE of 0.0170 (T2) and 0.0040 (ADC) against the upstream-style
+reference (`scikit-image`, order 3, edge padding, no anti-aliasing).
+Maximum absolute errors were 0.2495 and 0.0764. A whole-volume resize to
+`21 x 256 x 288` gave RMSE of 0.0323 and 0.0424. These are interpolation
+differences in normalized units, not segmentation accuracy measurements.
+The nnU-Net preprocessing recipe remains unchanged.
+
+[Kaggle v36](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/36)
+passed all 12 cubic-resize tests on JAX 0.12.1 and one T4, including the
+device-placement and compiled-versus-eager checks. Independent VTK 9.7.2
+goldens now cover half-pixel and aligned-corner sampling in the
+[resize tests](../test/utils/test_image.py), without a VTK dependency.
+
+### CUDA Label Resampling
+
+[Kaggle v37](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/37)
+exposed three failures at exact 0.5 class memberships on JAX CUDA. With
+integer half-pixel weights, [v38](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/38)
+passed all 27 tests on a T4 at revision `d98084f`. The original eager and
+JIT CUDA assertions, both VTK fixtures, and the new midpoint and
+large-denominator tests passed without skips.
+
+### Prefiltered Cubic Spline Resampling
+
+The Keras spline uses a separable prefilter and cubic B-spline sampling. It is
+distinct from the shared Keys convolution. nnU-Net plans use linear image
+interpolation by default; opt in with `pipeline.plan(image_resampling="cubic_spline")`.
+To compare each plane and the whole volume with upstream-style scikit-image
+resize, install `scikit-image` in the benchmark environment and run:
+
+```bash
+python -m benchmarks.nnunet_spline_reference path/to/image.nii.gz --target-shape 21 256 288 --device cpu
+```
+
+The report includes maximum error and RMSE in normalized units, plus warm
+Keras wall time including readback. `--device gpu` requires an actual GPU
+result and does not change preprocessing defaults.
+
+On JAX CPU, `prostate_00` with `0.6 x 0.6 x 4.0 mm` source spacing matched
+scikit-image within `1.91e-6` in-plane and `1.67e-6` over the full volume.
+The two-modal input was resized to `15 x 256 x 288` and `21 x 256 x 288`,
+respectively. These comparisons apply upstream-style clipping after the
+kernel's unclipped interpolation. To exercise the saved recipe through
+preprocessing, fit, checkpoint reload, and export, run the thick-slice
+benchmark above with `--image-resampling cubic_spline` and `scikit-image`
+installed. This run also changes in-plane spacing to exercise the spline
+rather than just nearest-neighbor sampling on the coarse axis.
+
+The three-case JAX CPU spline workflow resized the held-out cache from
+`15 x 320 x 320 x 2` to `30 x 256 x 256 x 2`. Its in-plane values matched
+scikit-image within `1.19e-6`, and paired slices matched exactly. After a
+two-step smoke fit, the reloaded checkpoint exported three probability
+channels and a label map on the original `320 x 320 x 15` NIfTI grid with the
+original affine. This verifies the workflow, not segmentation quality.
+
+[Kaggle v39](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/39)
+passed all 22 CUDA-session tests at revision `f2a681d`, including spline
+device placement and JAX JIT. The BraTS `BraTS20_Training_001_t1.nii` volume
+matched scikit-image 0.26.0 within `3.82e-6` on a T4, both in-plane
+(`155 x 192 x 256`) and as a volume (`128 x 192 x 256`). The warm resize
+calls including host readback took 72 ms and 52 ms, respectively. This is a
+single-volume check, not an end-to-end preprocessing benchmark.
+
+### Matched Image Resampling Profile
+
+With JAX, `psutil`, `scikit-image`, and `medicai[nnunet]` installed, run each
+recipe in a fresh process on the same NIfTI image and grid:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_resampling_profile \
+  /data/BraTS20_Training_001_t1.nii --target-shape 128 192 256 \
+  --device cpu --mode volume --recipe cubic_spline --output spline_cpu_volume.json
+```
+
+Repeat with `--recipe linear` and use `--mode slices` to keep depth fixed.
+For a single-GPU kernel comparison, set `CUDA_VISIBLE_DEVICES=0`,
+`JAX_PLATFORMS=cuda,cpu`, and `XLA_PYTHON_CLIENT_PREALLOCATE=false`, and use
+`--device gpu`. CPU timings use the production image-resampling step;
+GPU timings use the same interpolation kernels without the pipeline's CPU
+placement. Both include input transfer and readback when applicable. The
+profile reports first-call time and warm median separately, samples process RSS
+every 5 ms, and reports the JAX allocator high-water mark on GPU. RSS includes
+runtime, loaded input, and output validation; allocator peak is not whole-device
+GPU usage. Neither path measures normalization, label resampling, disk writes,
+or training.
+
+On Windows with JAX CPU, two-modality `prostate_00` (`15 x 320 x 320 x 2`)
+had the following five-call warm medians and sampled peak RSS. These are
+single-case measurements, not end-to-end pipeline or GPU results.
+
+| Output grid (D x H x W) | Linear | Cubic spline | Peak RSS, linear / spline |
+| --- | ---: | ---: | ---: |
+| `10 x 192 x 256` (volume) | 39 ms | 121 ms | 352 / 425 MiB |
+| `15 x 192 x 256` (slices) | 43 ms | 81 ms | 358 / 390 MiB |
+
+[Kaggle v40](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/40)
+ran the matched profile at `f07150c` on JAX 0.12.1 and Keras 3.16.0. Each
+recipe ran in a fresh process on the same `155 x 240 x 240 x 1` BraTS case 001
+T1 volume. All four reference tests passed. Each table entry lists linear
+first, then spline; warm times are medians of five calls.
+
+| Path | Grid (D x H x W) | Cold time | Warm time | Peak memory |
+| --- | --- | ---: | ---: | ---: |
+| CPU pipeline volume | `128 x 192 x 256` | 1.32 / 2.92 s | 242 / 792 ms | 1695 / 1882 MiB RSS |
+| CPU pipeline slices | `155 x 192 x 256` | 1.44 / 2.00 s | 333 / 634 ms | 1745 / 1923 MiB RSS |
+| T4 volume kernels | `128 x 192 x 256` | 1.68 / 4.84 s | 51 / 76 ms | 332 / 589 MiB allocator |
+| T4 slice kernels | `155 x 192 x 256` | 1.61 / 3.15 s | 57 / 66 ms | 382 / 540 MiB allocator |
+
+Keep linear as the default and cubic spline as an opt-in for closer upstream
+interpolation. This benchmark measures only the image-resampling cost on one
+case; it does not establish whether either recipe improves segmentation quality.
+
+### Matched BraTS Augmentation Profile
+
+With JAX, `psutil`, `scikit-image`, and `medicai[nnunet]`, prepare a shared cache
+and run each loader in a fresh process:
+
+```bash
+export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --dataset-root /data/brats2020 --force-masks
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --recipe spatial --output spatial.json
+python -m benchmarks.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+  --recipe intensity --output intensity.json
+```
+
+The benchmark uses three real BraTS cases, one reader thread, the planner's
+3D full-resolution patch and batch sizes, and identical sampling and spatial
+seeds. The spatial baseline uses the same post-crop mirroring boundary to
+avoid differences on odd crop offsets. Confirm that the target digests match
+before comparing warm batch times and sampled process RSS. `--force-masks`
+exercises all four modalities' mask handling rather than relying on the
+fingerprint heuristic. This is a CPU loader profile, not a model fit or a
+segmentation-quality test.
+
+[Kaggle v41](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/41)
+ran this comparison at `988e863` using JAX 0.12.1 on CPU. Both streams used
+`128 x 128 x 128` patches, batch size two, four modalities, and ten batches.
+The profile enabled masks for all four modalities. Target digests matched
+exactly across recipes, while image digests differed.
+
+| Recipe | First batch | Median warm batch | Sampled peak process RSS |
+| --- | ---: | ---: | ---: |
+| Spatial only | 8.05 s | 2.83 s | 4,010 MiB |
+| With intensity and mask restoration | 12.46 s | 4.16 s | 4,291 MiB |
+
+The opt-in recipe took 1.47 times as long for the median warm batch and added
+281 MiB of sampled peak RSS in this setting. Keep the spatial-only default
+until training quality and production loader throughput are evaluated.
+
+### Matched BraTS Fit Smoke Test
+
+Prepare the same BraTS cache with `nnunet_augmentation_profile` as above. In
+fresh JAX processes on one GPU, run each recipe against that cache:
+
+```bash
+KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.nnunet_augmentation_fit \
+  --work-dir /tmp/brats-profile --recipe spatial --output-dir /tmp/brats-spatial \
+  --report spatial_fit.json
+KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.nnunet_augmentation_fit \
+  --work-dir /tmp/brats-profile --recipe intensity --output-dir /tmp/brats-intensity \
+  --report intensity_fit.json
+```
+
+Both runs retain the saved 3D patch and batch sizes, use the same holdout and
+seed, and start with a fresh optimizer. The comparison matches the initial
+weights, network and compile settings, and batch counts. The default smoke
+budget is eight training and two validation batches per recipe. Each run
+reopens the final checkpoint, checks patch predictions against the in-memory
+model, and exports the held-out case on its original NIfTI grid. This checks
+workflow compatibility; the measured losses do not establish higher quality.
+
+For a combined recipe check, prepare separate work directories with
+`--image-resampling linear` and `--image-resampling cubic_spline`. Pass the
+same `--spacing-scale 1.25 --force-masks` to each preparation step. The explicit spacing
+change exercises interpolation on BraTS even when the raw spacing already
+matches the unmodified plan. Fit the linear cache with `--recipe spatial`
+and the cubic cache with `--recipe intensity`, using `--pipeline-recipe`
+on both runs to bypass the timing probe's matched-transform overrides.
+Use `python -m benchmarks.nnunet_recipe_comparison --help` to compare cached
+labels and normalization masks and check the fit controls in a fresh process.
+This compares the two configurations as a whole; it is not
+an ablation or a quality benchmark, and it does not change library defaults.
+
+[Kaggle v42](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/42)
+passed at `c233d73` on JAX 0.12.1 with mixed float16 on one Tesla T4. Both
+recipes used `128 x 128 x 128` patches, batch size two, and matching initial
+weights, folds, network, and compile settings. The shared cache retained
+normalization masks for all four modalities.
+
+| Recipe | Fit time | Peak JAX GPU allocator | Train loss | Validation loss |
+| --- | ---: | ---: | ---: | ---: |
+| Spatial only | 237.25 s | 5.027 GiB | 1.7234 | 1.7145 |
+| Intensity and mask restoration | 248.94 s | 5.027 GiB | 1.7198 | 1.7172 |
+
+Each run completed eight optimizer updates and two validation batches. Both
+reloaded the final weights with zero patch-prediction error and exported the
+held-out case on its original `240 x 240 x 155` NIfTI grid and affine. Fit time
+includes compilation. The roughly 5% increase in this short fit is not a
+steady-state throughput estimate, and the small loss differences are not
+evidence of segmentation quality. Intensity augmentation remains opt-in.
+
+For matched revisions of the same recipe, the fit report also gives the
+intervals between training-batch completion callbacks (including loader and
+training work), the warm median excluding the first interval, and a digest
+of the reloaded final weights. This keeps warm batch timing separate from
+fit time, which also includes compile, validation, and checkpoint work.
+
+### BraTS Intensity Stage Profile
+
+With JAX and `medicai[nnunet]`, profile the seven intensity operations and the
+composed image-only recipe on one centered four-modality BraTS patch:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_augmentation_stages \
+  --dataset-root /data/brats2020 --output intensity_stages.json
+```
+
+The profiler synchronizes JAX execution and reports the first call separately.
+For each stage, it measures normal recipe gates and a forced-active diagnostic
+that enables every channel. An unchanged output can indicate a skipped gate
+or a sampled identity. Output comparisons happen outside the timing window.
+The composed timing excludes spatial transforms, masking, patch sampling,
+prefetching, and disk reads; isolated medians are not a loader breakdown and
+should not be added together. `--synthetic --patch-size 12 16 16` is available
+for a small profiler smoke check.
+
+[Kaggle v43](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/43)
+profiled `BraTS20_Training_001` at `a473692` on JAX 0.12.1 (CPU, JIT enabled).
+Each normal-gate run timed 24 warm calls; each forced-active run timed six.
+The intensity recipe order and thick-axis regression test passed.
+
+| Stage | Normal median (ms) | Unchanged calls | Unchanged median (ms) | Forced-active median (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian noise | 232.0 | 22/24 | 231.8 | 239.7 |
+| Gaussian blur | 29.0 | 20/24 | 28.5 | 201.4 |
+| Multiplicative brightness | 15.9 | 18/24 | 16.0 | 14.9 |
+| Contrast | 63.4 | 20/24 | 63.2 | 68.5 |
+| Simulated low resolution | 14.1 | 18/24 | 13.5 | 80.3 |
+| Inverted gamma | 141.4 | 20/24 | 141.4 | 143.5 |
+| Gamma | 116.0 | 15/24 | 115.1 | 116.2 |
+
+The composed image-only recipe took a median of 485.5 ms per warm patch and
+3.30 s on its first call. Gaussian noise is the first optimization candidate:
+the current implementation generates full-patch noise even when the stage is
+skipped, and those calls took nearly as long as forced-active ones. The next
+comparison should preserve seeded behavior and rerun the matched loader
+benchmark before attributing any end-to-end speedup to this change.
+
+#### Lazy Gaussian Noise
+
+[Kaggle v44](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/44)
+compared the original noise stage (`f2963df`) with the gated draw (`98101a8`)
+on one JAX CPU host, using fresh processes, one shared BraTS cache, and the
+same seed and recipe. Across 10 batches of two `128 x 128 x 128` patches,
+both image and target hashes matched. Five regression cases passed on the
+notebook's T4, including eager and compiled seeded replay.
+
+| Loader metric | Original | Gated draw |
+| --- | ---: | ---: |
+| Median warm batch | 3.844 s | 3.467 s |
+| First batch, including compilation | 11.04 s | 10.90 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by about 9.8% in this short loader run. In the separate
+stage profiles, median unchanged-call time fell from 231.8 ms (v43) to 13.6 ms
+(v44); only two of 24 normal-gate calls changed the patch in both profiles.
+These stage timings span different notebook runs and are not a throughput
+estimate. The recipe probabilities and the opt-in default are unchanged.
+
+#### Lazy Gamma Correction
+
+[Kaggle v45](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/45)
+compared always-computed gamma (`9811b50`) with gated normal and inverted
+gamma (`d1a819a`). Both versions used lazy Gaussian noise, the same seed, and
+one shared BraTS cache. Images and targets were byte-identical across all 10
+batches of two `128 x 128 x 128` patches. Five regression cases passed on
+the notebook's T4, including normal and inverted gamma for 2D and 3D.
+
+| Loader metric (JAX CPU) | Original | Gated correction |
+| --- | ---: | ---: |
+| Median warm batch | 3.684 s | 3.267 s |
+| First batch, including compilation | 11.75 s | 11.43 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by 11.3% in this matched run. In the separate v44/v45
+stage profiles, the median unchanged call fell from 138.2 to 15.1 ms for
+inverted gamma and from 112.0 to 14.1 ms for normal gamma. Median changed
+calls were higher in the v45 stage profile (164.5 vs. 138.9 ms, and 137.1 vs.
+116.9 ms, respectively); those timings come from different notebook runs.
+The fitted gamma curves, recipe probabilities, and opt-in default did not
+change.
+
+#### Lazy Contrast
+
+[Kaggle v46](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/46)
+compared always-computed contrast (`76c8f1a`) with gated contrast (`bda8c6c`).
+Both versions used gated noise and gamma, the same seed, and one shared BraTS
+cache. Images and targets were byte-identical across all 16 batches of two
+`128 x 128 x 128` patches. All seven regression cases passed on the notebook's T4.
+
+| Loader metric (JAX CPU) | Original | Gated correction |
+| --- | ---: | ---: |
+| Median warm batch | 3.158 s | 3.076 s |
+| First batch, including compilation | 10.27 s | 10.22 s |
+| Sampled peak process RSS | 4.19 GiB | 4.19 GiB |
+
+The warm median fell by 2.6% in this matched run. In the separate v45/v46
+stage profiles, the median unchanged contrast call fell from 66.1 to 13.5 ms.
+Those stage timings span different notebook runs, and the loader comparison
+does not measure training throughput.
+
+#### Matched Intensity Training Replay
+
+[Kaggle v47](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/47)
+compared the original intensity implementation (`f2963df`) with all three
+gated optimizations (`c74e883`) on one JAX Tesla T4 using mixed float16.
+The two runs shared the BraTS cache, fold, recipe, and initial weights. Each
+used eight optimizer updates and two validation batches with two `128 x 128 x 128`
+patches per batch. All seven notebook regression checks passed.
+
+| Training metric | Original | Gated |
+| --- | ---: | ---: |
+| Total fit, including compilation | 250.58 s | 245.43 s |
+| Median warm training batch interval | 1.158 s | 1.175 s |
+| Peak JAX allocator | 5.027 GiB | 5.027 GiB |
+
+Both final checkpoints reloaded with zero patch-prediction error and exported
+on the original `240 x 240 x 155` NIfTI grid and affine. The final weight
+hashes differed, and absolute differences between exported probabilities had
+a mean of 0.000246 and a maximum of 0.01150. The short run verifies that
+training and export complete; it does not establish a warm throughput gain
+or bitwise GPU replay. A follow-up should compare the exact batches consumed
+by each fit and run an identical-input GPU repeat to isolate the difference.
+
+Use `--capture-batches /tmp/capture` on the fit benchmark to write the
+ordered train and validation inputs actually consumed by Keras JAX steps,
+including every deep-supervision target. This excludes adapter shape probes
+and batches prefetched but never consumed. Use
+`--replay-batches /tmp/capture` with a new output directory to rerun the fit
+on those same batches in order. Reports include per-batch tensor digests.
+Capture/replay timings are diagnostic only: hashing and writing the batches
+add overhead and should not be included in a throughput comparison.
+
+#### Fit Batch Diagnosis
+
+[Kaggle v48](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/48)
+repeated the live comparison and ran two fresh fits on the exact same
+captured baseline batches. All four fits started with identical weights,
+completed eight updates and two validation batches, and reloaded with zero
+patch-prediction error. Both batch trace tests passed.
+
+| Comparison | Consumed inputs | Mean absolute export difference | Max absolute export difference |
+| --- | --- | ---: | ---: |
+| Original vs. gated live fit | First of eight train batches differed in images and every target head; all other batches matched | 0.0002463 | 0.01148 |
+| Fixed replay A vs. B | All eight train and two validation batches matched byte-for-byte | 0.00004144 | 0.001430 |
+
+The fixed-input fits still produced different final weight hashes, so the
+JAX mixed-float16 training path on this T4 was not bitwise reproducible even
+with identical inputs. The first live mismatch also affected the final and
+auxiliary labels, which the intensity stages do not modify. This shows an
+input difference as well, but does not identify its source. Trace the first
+batch's sampled case IDs, crop coordinates, and spatial transforms, including
+any earlier adapter reads, before changing augmentation or sampler behavior.
+
+#### Grain Read-Order Probe
+
+On a preprocessed BraTS workspace, compare seeded batches with and without
+an extra two-batch probe and with a different Grain reader thread count:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_sampling_probe \
+  --work-dir /tmp/brats-profile --report sampling_probe.json
+```
+
+The crop-only run disables spatial and intensity transforms; the augmented run
+uses the opt-in intensity recipe with its normal spatial transforms. In the local
+synthetic-cache smoke, all four crop-only batches matched in both comparisons
+after keying case and crop selection by seed and epoch slot. All four fully
+augmented batches still differed in both comparisons. This probe verifies inputs,
+not GPU determinism or throughput, and does not identify the exact cause of the
+historical first-batch mismatch.
+
+[Kaggle v49](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/49)
+compared the original sampler (`a9b5e0b`) with the epoch-slot-seeded sampler
+(`5112940`) on the same preprocessed BraTS cache using JAX CPU. All five
+sampler regression tests passed.
+
+| Stream | Read perturbation | Original mismatches | Fixed mismatches |
+| --- | --- | ---: | ---: |
+| Crop only | Two extra reads before iteration | 4/4 | 0/4 |
+| Crop only | Three reader threads instead of one | 4/4 | 0/4 |
+| Fully augmented | Two extra reads before iteration | 4/4 | 4/4 |
+| Fully augmented | Three reader threads instead of one | 4/4 | 4/4 |
+
+In both augmented comparisons, images and every target head still differed.
+This verifies stable case and crop selection, not read-order-independent
+augmentation. The remaining target is to key spatial augmentation draws to
+the patch rather than the order in which workers read it.
+
+The patch-keyed follow-up uses the stream seed, absolute batch index, and
+patch slot for both spatial and intensity draws. On the local synthetic
+cache, all four fully augmented batches matched in both probe comparisons.
+The regression cases also check 2D and 3D streams with spatial-only and
+masked intensity augmentation. This checks data inputs, not bitwise GPU
+training.
+
+[Kaggle v50](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/50)
+compared unkeyed augmentation (`80c5933`) with patch-keyed augmentation
+(`26fca15`) on the same real BraTS cache using JAX CPU. All nine regression
+tests passed.
+
+| Stream | Read perturbation | Unkeyed mismatches | Patch-keyed mismatches |
+| --- | --- | ---: | ---: |
+| Crop only | Two extra reads before iteration | 0/4 | 0/4 |
+| Crop only | Three reader threads instead of one | 0/4 | 0/4 |
+| Fully augmented | Two extra reads before iteration | 4/4 | 0/4 |
+| Fully augmented | Three reader threads instead of one | 4/4 | 0/4 |
+
+All images and deep-supervision targets matched byte-for-byte in the tested
+patch-keyed comparisons. This verifies read-order-independent inputs under
+these conditions, not bitwise GPU training or the cause of v48's mismatch.
+
+#### Synchronized Spatial Scale
+
+The nnU-Net trainer now uses one uniform output-to-input scale across the
+participating axes, matching the [upstream spatial sampler](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/spatial.py#L150-L178).
+Coordinate-grid regressions check zoom-in and zoom-out for 2D, 3D, and
+dummy-2D patches, including a non-leading coarse axis. Independent rotation
+and scale selection still produces at most one warp per input. MedicAI keeps
+its existing nearest-neighbor label interpolation. The local synthetic
+loader probe still matches all crop-only and augmented image and target
+hashes after extra reads or a change in reader threads.
+
+[Kaggle v51](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/51)
+verified synchronized scaling at `a2fe02e`. All 26 coordinate, affine, and
+sampling regression tests passed. On real BraTS, all four crop-only and
+fully augmented batches matched after extra reads and after switching
+from one reader thread to three.
+
+#### Categorical Label Warping
+
+nnU-Net's training affine now votes over interpolated memberships for
+binary/multiclass labels and categorical cascade priors. Coordinate fixtures
+cover a closest voxel that loses the weighted vote, constant ignore padding,
+and a nearest-neighbor tie in both 2D and 3D. These compare label values, not
+segmentation quality. Normalization masks still use nearest-neighbor warping.
+
+[Kaggle v52](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/52)
+verified categorical warping at `742cc28`. All 18 affine, label-warp, and
+sampling tests passed. Using three real BraTS cases with temporary binary
+tumor masks, the JAX CPU probe found zero mismatches in all four crop-only
+and all four augmented batches after two extra reads or a switch from one
+reader thread to three. This verifies the binary loader path; it does not
+measure training throughput or establish overlapping-region parity.
+
+#### Overlapping Region Targets
+
+Region-based patches now use the same categorical warp before expanding
+memberships. [Kaggle v53](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/53)
+verified `97d94a3`: all 111 tests passed with no skips, covering 2D and 3D
+boundaries, ignore IDs, padding, cache reuse, and cascade alignment.
+
+On three real BraTS cases, all four crop-only and all four augmented JAX CPU
+batches matched after two extra reads or a switch from one to three reader
+threads. With the same cache, a mixed-precision JAX T4 fit at batch size 2
+and patch size `128 x 128 x 128` made four optimizer updates and produced
+finite training and validation losses. Fit took 254 s, with a 1.06 s median
+warm batch interval and a 5.0 GiB peak reported by the JAX GPU allocator.
+Reloaded predictions matched exactly for the checked patch. The held-out
+segmentation and all three probability channels matched the original NIfTI
+shape and affine. This verifies the workflow, not segmentation quality or
+bitwise reproducibility across separate GPU training runs.
+
+#### Synthetic Padding Cleanup
+
+[Kaggle v54](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/54)
+verified `8322987`: all 133 tests passed with no skips. The new 2D and 3D
+fixtures checked that crop and affine padding becomes background while
+preserving source ignore IDs in binary, multiclass, and region-based targets.
+Three-case BraTS sampling still matched exactly after extra reads or a reader
+thread change. The T4 fit made four optimizer updates with finite losses;
+checkpoint reload matched the checked patch exactly, and the segmentation and
+three probability channels matched the source NIfTI grid. Fit took 253 s,
+with a 1.03 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+#### Cascade Morphology
+
+[Kaggle v55](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/55)
+verified `a6401cf`: all 156 tests passed with no skips. The suite included
+23 morphology checks, a `128 x 128 x 128` dilation on the T4, patch replay,
+unperturbed validation priors, and synthetic cascade training, evaluation,
+and prediction.
+
+The separate real BraTS region-based run was a non-cascade regression check.
+It had no sampling replay mismatches, made four optimizer updates, matched
+predictions exactly on checkpoint reload for the checked patch, and exported
+segmentation and probabilities on the original NIfTI grid. Fit took 254 s,
+with a 1.10 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+Two follow-up runs verified the same implementation at `2112305`:
+
+- [Eager CPU checks](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/1):
+  TensorFlow 2.21.0 and PyTorch 2.11.0 each passed 49 tests covering morphology,
+  padding, sampling, and a synthetic cascade workflow. The GPU-only test was
+  deselected on both backends.
+- [JAX T4 stress test](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-gpu-stress/versions/1):
+  23 tests passed. All 16 combinations of operation, radius (`1.75` or `8`),
+  and patch shape (`128 x 128 x 128` or `64 x 160 x 160`) matched the SciPy
+  reference on the first run and on five warm replays. Median warm times
+  ranged from 2.3 to 15.2 ms, with a 38 MiB peak JAX GPU allocation. These
+  measurements cover the standalone morphology operation, not the loader or fit.
+
+#### Cascade Component Removal
+
+[Kaggle v56](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/56)
+verified `411eb97`: 166 tests passed with no skips. The T4 `128 x 128 x 128`
+fixture removed the small prior component and retained the component above
+the 15% cutoff. The synthetic cascade trained, evaluated, and predicted from
+saved models. [Eager v2](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/2)
+passed 58 tests per backend on TensorFlow and PyTorch CPU; two GPU-only tests
+were deselected on each backend.
+
+The separate non-cascade BraTS regression had zero sampling replay mismatches,
+four optimizer updates with finite losses, exact reload on the checked patch,
+and source-grid segmentation and probability exports. Fit took 253 s, with a
+1.09 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+#### Ignore-Aware Patch Sampling
+
+[Kaggle v57](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/57)
+verified `4b31e8f`: 175 tests passed with no skips. The new fixtures covered
+annotated centers in native 2D, native 3D, and 2D slices from 3D volumes, using
+both stored indices and existing caches. Foreground priority, empty-pool
+fallback, and deterministic annotation subsampling were also checked.
+
+The no-ignore BraTS regression had zero sampling replay mismatches, four
+optimizer updates with finite losses, exact checkpoint reload on the checked
+patch, and source-grid segmentation and probability exports. Fit took 253 s,
+with a 1.02 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v3](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/3)
+also passed 67 tests per CPU backend on TensorFlow and PyTorch. The two
+GPU-only cascade checks were deselected on each backend.
+
+#### Foreground Location Pools
+
+[Kaggle v58](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/58)
+verified `1ebd32d`: 179 tests passed with no skips. The four new checks
+covered deterministic subsampling with 1% minimum coverage, overlapping
+regions, and metadata-only upgrades for both categorical and region caches.
+
+The BraTS regression had zero sampling replay mismatches after extra reads
+or a reader-thread change. The T4 fit made four optimizer updates with finite
+losses. Checkpoint reload matched exactly on the checked patch, and the
+segmentation and probability maps matched the source NIfTI grid. Fit took
+257 s, with a 1.06 s median warm batch interval and 5.0 GiB peak JAX GPU
+allocation.
+
+[Eager v4](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/4)
+also passed 71 tests on each of TensorFlow and PyTorch CPU, including the
+foreground sampling and metadata-only refresh checks. Two GPU-only cascade
+tests were deselected per backend.
+
+#### Deep-Supervision Target Sampling
+
+[Kaggle v59](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/59)
+verified `0340106`: all 190 tests passed without skips. The regression suite
+covered nearest-exact target values, ignore IDs, aligned region and validity
+channels, and auxiliary target shapes matching the anisotropic model outputs.
+
+The BraTS replay had zero mismatches after extra reads or a reader-thread
+change. The T4 fit made four optimizer updates with finite losses. Checkpoint
+reload matched exactly on the checked patch, and segmentation and probability
+exports matched the source NIfTI grid. Fit took 260 s, with a 1.08 s median
+warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v5](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/5)
+passed 82 tests per CPU backend on TensorFlow and PyTorch, including auxiliary
+target values and model output contracts. The two GPU-only cascade tests were
+deselected on each backend.
+
+#### Deep-Supervision Loss Weights
+
+[Kaggle v60](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/60)
+verified `43bd43f`: all 208 tests passed with no skips. The checks covered
+default weights, explicit overrides, and interrupted-run recovery for both
+the default and custom trainer. The BraTS run metadata recorded weights of
+`8/15`, `4/15`, `2/15`, `1/15`, and `0` from the full-resolution head to the
+coarsest auxiliary head.
+
+BraTS sampling replay had zero mismatches. The T4 fit made four optimizer
+updates with finite losses, reloaded the checked patch exactly, and exported
+segmentation and probabilities on the original NIfTI grid. Fit took 268 s,
+with a 1.13 s median warm batch interval and 5.0 GiB peak JAX GPU allocation.
+
+[Eager v6](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/6)
+passed 90 tests per CPU backend on TensorFlow and PyTorch, including default
+loss weights, explicit overrides, and resume metadata. Two GPU-only cascade
+tests were deselected per backend.
+
+#### Batch Dice And Cross-Entropy
+
+[Kaggle v61](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/61)
+verified `3de02ec`: all 228 tests passed with no skips, including 20 tests for
+the default objectives. These covered configuration-specific Dice aggregation,
+valid-voxel CE/BCE, fully ignored targets, and float32 accumulation from
+float16 tensors. The standalone 3D BraTS fit recorded `batch_dice=False`.
+
+BraTS sampling replay had zero mismatches. The T4 fit made four optimizer
+updates with finite losses, checkpoint reload matched exactly on the checked
+patch, and segmentation and probability exports matched the source NIfTI grid.
+Fit took 264 s, with a 1.15 s median warm batch interval and 5.0 GiB peak JAX
+GPU allocation.
+
+[Eager v7](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/7)
+passed 110 tests per CPU backend on TensorFlow and PyTorch, including Dice
+aggregation, masked cross-entropy, and mixed-precision accumulation. Two
+GPU-only cascade tests were deselected per backend.
+
+#### SGD Update And Resume
+
+[Kaggle v62](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/62)
+verified `d11a781`: all 244 tests passed with no skips. Coverage included
+coupled weight decay, momentum across learning-rate changes, explicit compile
+overrides, and optimizer and schedule restoration after interruption.
+
+The three-case BraTS smoke run used the new SGD under JAX mixed precision on a
+T4. Sampling replay had zero mismatches; the fit completed four optimizer
+updates with finite losses, and checkpoint reload matched exactly on the
+checked patch. Segmentation and probabilities exported on the source NIfTI
+grid. Fit took 255 s, with a 1.10 s median warm batch interval and 4.85 GiB
+peak JAX GPU allocation.
+
+[Eager v8](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/8)
+passed 136 tests per CPU backend on TensorFlow and PyTorch, including SGD and
+resume checks. Two GPU-only cascade tests were deselected per backend.
+
+#### Validation Dice And Best Checkpoint
+
+[Kaggle v63](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/63)
+verified `c545a12`: all 257 tests passed with no skips. Coverage included
+foreground Dice pooled over hard patch predictions, ignored voxels, absent
+classes, overlapping regions, and restoring the best score and its moving
+average after an interruption.
+
+The one-epoch BraTS smoke run saved a `best` checkpoint with a patch Dice and
+initial moving average of `0.09951`. This is not a full-volume quality score.
+The T4 fit made four mixed-precision optimizer updates with finite losses;
+sampling replay had no mismatches, the final checkpoint reloaded exactly on
+the checked patch, and exports matched the source NIfTI grid. Fit took 257 s,
+with a 1.09 s median warm batch interval and 4.85 GiB peak JAX GPU allocation.
+
+[Eager v9](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/9)
+passed 155 tests per CPU backend on TensorFlow and PyTorch, including the
+interrupted-run checks. Two GPU-only cascade tests were deselected per backend.
+
+#### Full-Volume Evaluation And Array Selection
+
+[Kaggle v64](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/64)
+verified `9be206d`: all 285 tests passed with no skips. The suite included
+single-configuration selection, native 2D cleanup, and 3D NumPy/TIFF
+ensembling and cleanup with source-geometry checks.
+
+On the held-out `BraTS20_Training_001` case, a separate NumPy calculation
+matched `evaluate()`'s per-region Dice and IoU from the exported NIfTI mask
+and original reference. Macro Dice was `0.05751` and macro IoU was `0.03027`.
+These are metric checks after four optimizer updates, not model-quality
+benchmarks. The mixed-precision T4 fit took 264 s and peaked at 4.85 GiB of
+JAX GPU allocation.
+
+[Eager v10](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/10)
+passed 183 tests each on TensorFlow and PyTorch, including all 28 evaluation,
+selection, and cleanup checks. Two GPU-only tests were deselected per backend.
+
+#### Stage-Aware Patch And Batch Planning
+
+[Kaggle v65](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/65)
+verified `9cf0881`: all 302 tests passed with no skips, including 17 planner
+tests. The BraTS plan used a `160 x 128` patch at batch 23 for slice-wise 2D
+and a `128 x 128 x 128` patch at batch 2 for full-resolution 3D.
+
+Reducing the synthetic planning target from 8 to 0.5 GiB changed the 2D
+patch from `384 x 384` to `320 x 320` and the anisotropic 3D patch from
+`48 x 192 x 192` to `20 x 80 x 64`. Both fit two samples under the activation
+proxy; those targets are not measured GPU memory. The real BraTS 3D fit ran
+four mixed-precision updates in 251 s, with 4.85 GiB peak JAX GPU allocation.
+Sampling and final-checkpoint reload checks passed, and an independent
+full-volume calculation matched the reported per-region Dice and IoU.
+
+[Eager v11](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/11)
+passed 200 tests each on TensorFlow and PyTorch, with two GPU-only tests
+deselected per backend.
+
+#### Coverage-Based Cascade Planning
+
+[Kaggle v66](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/66)
+verified `b633f21`: all 307 tests passed with no skips, including the
+synthetic workflow from automatic cascade planning through training and
+prediction. The large isotropic and anisotropic fixtures reached about
+25.4% low-resolution patch coverage with 2.03x and 2.29x estimated median
+volume reductions, respectively. The anisotropic plan kept the thick-axis
+spacing at 4 mm. The marginal fixture did not qualify, and the single-slice
+fixture received only the 2D plan.
+
+The three-case BraTS plan did not select a cascade. Its full-resolution
+`128 x 128 x 128`, batch-2 fit completed four mixed-precision updates in
+264 s, with exact checkpoint reload on the checked patch.
+
+[Eager v12](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/12)
+passed 205 tests each on TensorFlow and PyTorch, including the synthetic
+cascade workflow. Two GPU-only tests were deselected per backend.
+
+#### Residual Encoder Presets
+
+[Kaggle v67](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/67)
+verified `6f00e85`: all 312 T4 tests passed with no skips, including a
+reduced-width ResEncM train-and-reload test and 2D/3D model serialization.
+For a synthetic `256 x 256 x 256` volume, M planned a `128 x 128 x 128`
+patch and L planned `192 x 192 x 192`, both at batch 2. Those full-size
+residual configurations were planned, not trained on the T4.
+
+[Eager v13](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/13)
+passed all 210 PyTorch tests. TensorFlow passed 207 tests and failed three
+residual checks because the autogenerated block names began with underscores,
+which TensorFlow rejects as root scope names. Both CPU runs deselected two
+GPU-only tests.
+
+[Kaggle v68](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/68)
+verified `70754a6`: 314 tests passed with no skips. The XL planner chose a
+`256 x 224 x 224` batch-2 patch for the synthetic `256 x 256 x 256` volume,
+larger than L's `192 x 192 x 192`. On the three BraTS cases, L and XL both
+chose `128 x 160 x 128` at batch 4. These are plan outputs, not full-size
+memory measurements; the model tests use reduced widths.
+[Eager v14](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/14)
+passed 212 tests each on TensorFlow and PyTorch, including the previously
+failing TensorFlow residual checks and the XL training/reload smoke test.
+Both CPU suites deselected two GPU-only tests.
+
+#### Matched Default And Cubic/Intensity Recipes
+
+[Kaggle v69](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/69)
+passed all 321 pytest checks. The two BraTS fits both completed four updates
+at 1.25 mm target spacing with the same folds, patch geometry, compile
+settings, and initial weights. Both reloaded exactly on the checked patch
+and exported on the source grid. Linear/spatial took 244 s with 5.14 GiB peak
+JAX allocation; cubic/intensity took 248 s with 4.85 GiB. These single smoke
+measurements do not establish relative memory requirements or model quality.
+
+The notebook failed *after* both fits because its already-imported NumPy
+was inconsistent with the installed package during the cache comparison.
+The paired cache assertion and independent evaluation did not complete.
+[Eager v15](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/15)
+passed 219 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
+
+[Kaggle v70](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/70)
+verified `48df2dd`: 326 tests passed with no skips. The fresh-process check
+confirmed identical cached labels and normalization masks, but different
+resampled images, for all three cases. Both fits completed four updates and
+reloaded exactly on the checked patch. An independent calculation matched
+full-volume Dice and IoU for all three regions in each arm on the same holdout.
+Macro Dice was `0.05702` (linear/spatial) and `0.05715` (cubic/intensity).
+Fit time was 261 s and 264 s, with peak JAX allocation of 5.14 GiB and
+4.85 GiB, respectively. These short runs validate the workflow, not quality
+or memory parity, and do not justify changing defaults.
+[Eager v16](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/16)
+passed 224 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
+
+#### Logit-Space Inference
+
+[Kaggle v71](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/71)
+verified `79adb3d`: 358 checks passed without skips on JAX/T4. The one-fold
+BraTS smoke test trained, reloaded, and exported finite source-space
+probabilities from merged logits. The restored shape and affine matched the
+reference, and independent Dice and IoU matched the evaluation report for all
+three regions. This verifies the workflow, not the quality of the short fit.
+[Eager v17](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/17)
+passed 256 checks each on TensorFlow and PyTorch without test skips (two
+GPU-only checks were deselected per backend).
+
+#### Upstream Sliding-Window Placement And Blending
+
+[Kaggle v72](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/72)
+verified `341b881`: all 361 tests passed on JAX/T4. With the new tile policy
+and mirroring enabled on all three spatial axes, `predict()` and `evaluate()`
+produced identical source-space masks and probabilities that agreed at
+`atol=1e-6` on the same held-out BraTS case. The restored source shape and
+affine matched the reference, and independent Dice and IoU matched the report
+for all three regions. This is an inference smoke check, not quality parity.
+[Eager v18](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/18)
+passed 259 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
+
+#### Epoch-Boundary Recovery
+
+[Kaggle v73](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/73)
+verified `8925ce9` on JAX/T4: 367 tests passed without skips.
+[Eager v19](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/19)
+passed 274 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend. All three backends passed the synthetic two-epoch
+training comparison: resumed weights, optimizer state, and validation loss
+matched uninterrupted training within test tolerances, and the CSV retained
+one row per epoch. Separate tests verified that resumed spatial and intensity
+augmentation reproduced the remaining batches without sampling earlier epochs.
+This is not a guarantee of bitwise GPU replay or recovery of custom callbacks.

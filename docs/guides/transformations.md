@@ -44,7 +44,9 @@ for backend-specific compilation limitations and measurements.
 | `Spacing` | `DHWC` | ✓ | ✓ |
 | `NormalizeIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `ScaleIntensityRange` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `ScaleIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `ShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `GaussianNoise` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `SignalFillEmpty` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `Flip` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `Rotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -55,6 +57,11 @@ for backend-specific compilation limitations and measurements.
 | `RandomRotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomRotate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomShiftIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomScaleIntensity` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomContrast` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomGamma` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomGaussianBlur` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `RandomSimulateLowResolution` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomSpatialCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomTranslate` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomScale` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -115,7 +122,11 @@ contexts:
 
 .. autoclass:: medicai.transforms.ScaleIntensityRange
 
+.. autoclass:: medicai.transforms.ScaleIntensity
+
 .. autoclass:: medicai.transforms.ShiftIntensity
+
+.. autoclass:: medicai.transforms.GaussianNoise
 
 .. autoclass:: medicai.transforms.SignalFillEmpty
 ```
@@ -134,6 +145,24 @@ All public random transforms inherit the shared `RandomTransform` seed contract.
 - `None` for ordinary non-deterministic randomness
 - an integer seed for reproducible replay
 - `keras.random.SeedGenerator` for stateful seeded sampling
+
+Use `RandomContrast` for the mean-centered linear adjustment used by
+[nnU-Net's contrast augmentation](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/intensity/contrast.py).
+Use `RandomGamma` when you want a power-law curve instead. The contrast
+augmentations named [`RandAdjustContrast` in MONAI](https://monai-dev.readthedocs.io/en/latest/transforms.html#randadjustcontrast)
+and [`RandomGamma` in TorchIO](https://docs.torchio.org/latest/transforms/augmentation/RandomGamma/)
+are gamma-based, not linear. Both MedicAI transforms accept signed floating-point
+inputs. To protect a label map, leave its key out of the intensity transform.
+
+For multiplicative brightness, `ScaleIntensity` uses a fixed multiplier and
+`RandomScaleIntensity` samples one. They scale about zero rather than the image
+mean. They do not clip or fit an output range, unlike range-based preprocessing.
+
+[`RandomSimulateLowResolution`](#medicai.transforms.RandomSimulateLowResolution)
+follows [nnU-Net's low-resolution augmentation](https://github.com/MIC-DKFZ/batchgeneratorsv2/blob/master/batchgeneratorsv2/transforms/spatial/low_resolution.py):
+nearest-exact downsampling followed by linear interpolation back to the original
+grid. Unlike `Resize`, it preserves the shape and spacing of the sample. Set
+`ignore_axes=(0,)` to degrade only the in-plane axes of a depth-first volume.
 
 ```{eval-rst}
 .. autoclass:: medicai.transforms.RandomFlip
@@ -159,6 +188,16 @@ All public random transforms inherit the shared `RandomTransform` seed contract.
 .. autoclass:: medicai.transforms.RandomCutOut
 
 .. autoclass:: medicai.transforms.RandomShiftIntensity
+
+.. autoclass:: medicai.transforms.RandomScaleIntensity
+
+.. autoclass:: medicai.transforms.RandomContrast
+
+.. autoclass:: medicai.transforms.RandomGamma
+
+.. autoclass:: medicai.transforms.RandomGaussianBlur
+
+.. autoclass:: medicai.transforms.RandomSimulateLowResolution
 
 .. autoclass:: medicai.transforms.RandomChoice
 ```
