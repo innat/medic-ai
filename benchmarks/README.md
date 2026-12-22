@@ -1139,3 +1139,16 @@ for all three regions. This is an inference smoke check, not quality parity.
 [Eager v18](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/18)
 passed 259 tests each on TensorFlow and PyTorch, with two GPU-only checks
 deselected per backend.
+
+#### Epoch-Boundary Recovery
+
+[Kaggle v73](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/73)
+verified `8925ce9` on JAX/T4: 367 tests passed without skips.
+[Eager v19](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/19)
+passed 274 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend. All three backends passed the synthetic two-epoch
+training comparison: resumed weights, optimizer state, and validation loss
+matched uninterrupted training within test tolerances, and the CSV retained
+one row per epoch. Separate tests verified that resumed spatial and intensity
+augmentation reproduced the remaining batches without sampling earlier epochs.
+This is not a guarantee of bitwise GPU replay or recovery of custom callbacks.
