@@ -193,7 +193,11 @@ class nnUNetTrainer:
     def architecture_config(self, network_context: NetworkContext):
         """Return serializable architecture provenance for the network hook."""
         return {
-            "family": "medicai_dynamic_unet",
+            "family": (
+                "medicai_residual_encoder_unet"
+                if network_context.plan_config.encoder_blocks_per_stage is not None
+                else "medicai_dynamic_unet"
+            ),
             "configuration": network_context.configuration,
             "network_config": network_context.plan_config.to_dict(),
         }

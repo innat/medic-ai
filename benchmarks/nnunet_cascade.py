@@ -140,7 +140,7 @@ def _run(dataset_root, work_dir, device, smoke):
     forced = "3d_cascade_fullres" not in plan.configurations
     if forced:
         # Exercise the workflow even if coverage does not justify a cascade here.
-        def smoke_lowres(fingerprint, fullres, _shape, *, gpu_gb, mixed_precision):
+        def smoke_lowres(fingerprint, fullres, _shape, *, gpu_gb, mixed_precision, preset):
             spacing = [step * 2 for step in fullres.target_spacing]
             return planners._plan_unet(
                 fingerprint,
@@ -150,6 +150,7 @@ def _run(dataset_root, work_dir, device, smoke):
                 max_voxels=64**3,
                 gpu_gb=gpu_gb,
                 mixed_precision=mixed_precision,
+                preset=preset,
             )
 
         with patch.object(planners, "_plan_lowres", smoke_lowres):

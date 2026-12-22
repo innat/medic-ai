@@ -266,7 +266,7 @@ print(plan.selected_configuration)
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `planner` | `None` | Optional advanced planner override by registered planner name. When omitted, MedicAI uses its default planner. |
+| `planner` | `None` | Omit for the plain `nnUNetPlanner`, or choose `"nnUNetPlannerResEncM"` or `"nnUNetPlannerResEncL"` for a residual encoder. |
 | `image_resampling` | `"linear"` | Interpolation for normalized input images. Use `"cubic_spline"` to opt into prefiltered order-3 interpolation with edge extension and intensity clipping. |
 
 Official nnU-Net defaults to its standard planner; dataset fingerprint
@@ -276,7 +276,7 @@ preset), but users normally leave it at the default. Planning retains all
 suitable configurations proposed by the planner; not every dataset gets every
 configuration. MedicAI records a recommended configuration; use
 `set_configuration()` to choose a different one before training. The planner
-caps batch size at approximately 5% of estimated dataset voxels per batch,
+caps the plain U-Net batch at approximately 5% of estimated dataset voxels,
 with a minimum batch size of two. Slice-based 2D planning counts the voxels
 across the whole training volumes. Patches aim for a similar physical extent
 along each axis, within conservative voxel ceilings and training image sizes.
@@ -291,6 +291,16 @@ an existing checkpoint. Resource estimation uses built-in assumptions rather
 than detecting the runtime accelerator. Planned patch and batch sizes are
 not a VRAM guarantee: actual peak memory depends on the backend, precision,
 and runtime workspace allocations.
+
+ResEncM and ResEncL use the same residual block schedule (`1, 3, 4, 6, ...`)
+and one convolution per decoder stage after upsampling. M uses an 8 GiB
+planning reference; L uses 24 GiB and permits larger patches. These are
+planning presets, not measured requirements. Both residual presets cap
+dataset coverage at 100% rather than 5%. The saved plan records the chosen
+preset and stage depths so a checkpoint can rebuild the same network. Keep
+each experiment's plan and output directory when comparing presets. The
+patch ceilings and Keras implementations mean plans and weights are not
+interchangeable with upstream nnU-Net.
 
 The plan is saved to `<input_path>/nnunet_plans.json`.
 The spline recipe applies in-plane for slice-wise 2D. For anisotropic 3D with a

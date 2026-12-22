@@ -126,6 +126,8 @@ class NetworkConfig:
     Both follow the planned spatial axis order.
     ``n_modalities`` counts raw image channels; ``cascade_labels`` lists the
     foreground IDs appended as previous-stage channels for a cascade model.
+    ``encoder_blocks_per_stage`` selects a residual encoder, including its
+    highest-resolution stage and bottleneck. Otherwise the encoder is plain.
     """
 
     def __init__(
@@ -146,6 +148,7 @@ class NetworkConfig:
         target_spacing=None,
         conv_kernel_sizes=None,
         cascade_labels=None,
+        encoder_blocks_per_stage: list[int] | None = None,
     ):
         self.spatial_dims = spatial_dims
         self.patch_size = patch_size if patch_size is not None else [128, 128, 128]
@@ -163,6 +166,18 @@ class NetworkConfig:
         self.target_spacing = target_spacing
         self.conv_kernel_sizes = conv_kernel_sizes
         self.cascade_labels = list(cascade_labels or [])
+        self.encoder_blocks_per_stage = (
+            list(encoder_blocks_per_stage) if encoder_blocks_per_stage is not None else None
+        )
+        if self.encoder_blocks_per_stage is not None and (
+            len(self.encoder_blocks_per_stage) != n_pooling + 1
+            or any(type(count) is not int or count < 1 for count in self.encoder_blocks_per_stage)
+            or conv_per_stage != 1
+        ):
+            raise ValueError(
+                "A residual encoder requires one positive block count per stage and "
+                "conv_per_stage=1 for the decoder."
+            )
 
     @property
     def input_channels(self) -> int:
@@ -175,6 +190,8 @@ class NetworkConfig:
             config.pop("conv_kernel_sizes")
         if not self.cascade_labels:
             config.pop("cascade_labels")
+        if self.encoder_blocks_per_stage is None:
+            config.pop("encoder_blocks_per_stage")
         return config
 
 
@@ -314,6 +331,7 @@ class nnUNetPlan:
         separate_coarse_axis: bool = False,
         label_aware_resampling: bool = False,
         image_resampling: str = "linear",
+        planner: str | None = None,
     ):
         self.dataset_name = dataset_name
         self.network_type = network_type
@@ -347,6 +365,7 @@ class nnUNetPlan:
         self.separate_coarse_axis = separate_coarse_axis
         self.label_aware_resampling = label_aware_resampling
         self.image_resampling = _validate_image_resampling(image_resampling)
+        self.planner = planner
 
     def uses_separate_coarse_axis(self, configuration: str) -> bool:
         """Return whether this configuration selects anisotropic resampling."""
@@ -378,6 +397,8 @@ class nnUNetPlan:
 
     def to_dict(self):
         d = vars(self).copy()
+        if self.planner is None:
+            d.pop("planner")
         if self.plan_3d_fullres:
             d["plan_3d_fullres"] = self.plan_3d_fullres.to_dict()
         if self.plan_3d_lowres:

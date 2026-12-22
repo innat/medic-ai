@@ -27,6 +27,9 @@ class ConvNormAct(keras.Layer):
         dilation=1,
         negative_slope=0.01,
         use_norm=True,
+        activate: bool = True,
+        affine_norm: bool = False,
+        use_bias: bool | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -37,6 +40,9 @@ class ConvNormAct(keras.Layer):
         self.dilation = dilation
         self.negative_slope = negative_slope
         self.use_norm = use_norm
+        self.activate = activate
+        self.affine_norm = affine_norm
+        self.use_bias = use_bias
 
         self.conv = get_conv_layer(
             spatial_dims=spatial_dims,
@@ -46,18 +52,19 @@ class ConvNormAct(keras.Layer):
             strides=stride,
             padding="same",
             dilation_rate=dilation,
-            use_bias=not use_norm,  # bias redundant when normalising
+            use_bias=not use_norm if use_bias is None else use_bias,
             kernel_initializer="he_normal",
         )
-        self.norm = get_norm_layer("instance") if use_norm else None
-        self.act = layers.LeakyReLU(negative_slope=negative_slope)
+        self.norm = (
+            get_norm_layer("instance", scale=affine_norm, center=affine_norm) if use_norm else None
+        )
+        self.act = layers.LeakyReLU(negative_slope=negative_slope) if activate else None
 
     def call(self, x, training=None):
         x = self.conv(x)
         if self.norm is not None:
             x = self.norm(x, training=training)
-        x = self.act(x)
-        return x
+        return self.act(x) if self.act is not None else x
 
     def get_config(self):
         config = super().get_config()
@@ -69,6 +76,9 @@ class ConvNormAct(keras.Layer):
             dilation=self.dilation,
             negative_slope=self.negative_slope,
             use_norm=self.use_norm,
+            activate=self.activate,
+            affine_norm=self.affine_norm,
+            use_bias=self.use_bias,
         )
         return config
 
@@ -189,6 +199,7 @@ class UpBlock(keras.Layer):
         up_kernel=2,
         spatial_dims=3,
         negative_slope=0.01,
+        single_conv: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -197,6 +208,7 @@ class UpBlock(keras.Layer):
         self.up_kernel = up_kernel
         self.spatial_dims = spatial_dims
         self.negative_slope = negative_slope
+        self.single_conv = single_conv
         self.up_conv = get_conv_layer(
             spatial_dims=spatial_dims,
             layer_type="conv_transpose",
@@ -207,7 +219,18 @@ class UpBlock(keras.Layer):
             kernel_initializer="he_normal",
         )
         self.concat = layers.Concatenate(axis=-1)
-        self.double_conv = DoubleConvBlock(filters, kernel_size, spatial_dims, negative_slope)
+        self.double_conv = (
+            ConvNormAct(
+                filters,
+                kernel_size,
+                spatial_dims,
+                negative_slope=negative_slope,
+                affine_norm=True,
+                use_bias=True,
+            )
+            if single_conv
+            else DoubleConvBlock(filters, kernel_size, spatial_dims, negative_slope)
+        )
 
     def call(self, x, skip, training=None):
         x = self.up_conv(x)
@@ -223,6 +246,7 @@ class UpBlock(keras.Layer):
             up_kernel=self.up_kernel,
             spatial_dims=self.spatial_dims,
             negative_slope=self.negative_slope,
+            single_conv=self.single_conv,
         )
         return cfg
 

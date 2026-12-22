@@ -1,6 +1,7 @@
 import math
 from collections.abc import Sequence
 from copy import copy
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,32 @@ MIN_FEATURE_MAP_SIZE = 4
 
 # Reference budget in GiB; the high-level pipeline does not probe hardware.
 DEFAULT_GPU_GB = 8.0
+
+
+@dataclass(frozen=True)
+class _PlanningPreset:
+    name: str | None = None
+    reference_gib: float = DEFAULT_GPU_GB
+    residual_reference: tuple[int, int] | None = None  # 2D, then 3D per-patch activations.
+    max_voxels: tuple[int, int] | None = None
+    dataset_coverage: float = 0.05
+
+    def block_counts(self, stages: int) -> list[int] | None:
+        if self.residual_reference is None:
+            return None
+        return ([1, 3, 4] + [6] * max(stages - 3, 0))[:stages]
+
+    def max_filters(self, rank: int) -> int:
+        return 512 if self.residual_reference is not None and rank == 2 else DEFAULT_MAX_FILTERS
+
+
+_PLAIN = _PlanningPreset()
+_RESENC_M = _PlanningPreset(
+    "nnUNetPlannerResEncM", 8.0, (135_000_000, 680_000_000), dataset_coverage=1.0
+)
+_RESENC_L = _PlanningPreset(
+    "nnUNetPlannerResEncL", 24.0, (380_000_000, 2_100_000_000), (768**2, 192**3), 1.0
+)
 
 
 def _patch_topology(
@@ -77,6 +104,7 @@ def _plan_patch_topology(
     *,
     activation_limit: float = math.inf,
     output_channels: int = 1,
+    preset: _PlanningPreset = _PLAIN,
 ) -> tuple[list[int], list[list[int]], list[list[int]]]:
     """Fit a physical patch, then shrink it until two patches fit the budget."""
     patch = list(median_shape)
@@ -101,7 +129,7 @@ def _plan_patch_topology(
         if aligned != patch:
             patch = aligned
             continue
-        if _patch_activation_count(patch, strides, output_channels) <= activation_limit:
+        if _patch_activation_count(patch, strides, output_channels, preset) <= activation_limit:
             return patch, strides, kernels
 
         reducible = [axis for axis, size in enumerate(patch) if size > minimum[axis]]
@@ -117,14 +145,18 @@ def _plan_patch_topology(
 
 
 def _patch_activation_count(
-    patch: Sequence[int], strides: Sequence[Sequence[int]], output_channels: int
+    patch: Sequence[int],
+    strides: Sequence[Sequence[int]],
+    output_channels: int,
+    preset: _PlanningPreset = _PLAIN,
 ) -> int:
     return _count_conv_activations(
         patch,
         strides,
         base_filters=DEFAULT_BASE_FILTERS,
-        max_filters=DEFAULT_MAX_FILTERS,
+        max_filters=preset.max_filters(len(patch)),
         output_channels=output_channels,
+        encoder_blocks_per_stage=preset.block_counts(len(strides) + 1),
     )
 
 
@@ -162,21 +194,30 @@ def _plan_unet(
     max_voxels: int,
     gpu_gb: float,
     mixed_precision: bool,
+    preset: _PlanningPreset = _PLAIN,
 ) -> NetworkConfig:
     """Choose the patch, topology and batch from a common activation estimate."""
 
     median_shape = median_shape[-spatial_dims:]
     patch_spacing = target_spacing[-spatial_dims:]
-    batch_budget = _conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
+    if preset.residual_reference is None:
+        batch_budget = _conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
+        patch_limit = batch_budget / 2
+    else:
+        patch_limit = preset.residual_reference[spatial_dims - 2] * (gpu_gb / preset.reference_gib)
+        if not mixed_precision:
+            patch_limit *= 0.5
+        batch_budget = patch_limit * (12 if spatial_dims == 2 else 2)
     patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
         median_shape,
         patch_spacing,
         max_voxels,
-        activation_limit=batch_budget / 2,
+        activation_limit=patch_limit,
         output_channels=fingerprint.output_channels,
+        preset=preset,
     )
     patch_activations = _patch_activation_count(
-        patch_size, pool_kernels, fingerprint.output_channels
+        patch_size, pool_kernels, fingerprint.output_channels, preset
     )
     batch_size = max(
         2, min(256 if spatial_dims == 2 else 64, round(batch_budget / patch_activations))
@@ -188,11 +229,12 @@ def _plan_unet(
         batch_size=batch_size,
         n_pooling=len(pool_kernels),
         base_filters=DEFAULT_BASE_FILTERS,
-        max_filters=DEFAULT_MAX_FILTERS,
+        max_filters=preset.max_filters(spatial_dims),
         kernel_size=conv_kernels[0],
         pool_op_kernel_sizes=pool_kernels,
         conv_kernel_sizes=conv_kernels,
-        conv_per_stage=2,
+        conv_per_stage=1 if preset.residual_reference is not None else 2,
+        encoder_blocks_per_stage=preset.block_counts(len(pool_kernels) + 1),
         deep_supervision=True,
         n_classes=fingerprint.output_channels,
         n_modalities=len(fingerprint.modalities),
@@ -208,6 +250,7 @@ def _plan_lowres(
     *,
     gpu_gb: float,
     mixed_precision: bool,
+    preset: _PlanningPreset = _PLAIN,
 ) -> NetworkConfig | None:
     """Coarsen spacing until a patch covers enough of the resampled volume."""
     fullres_voxels = math.prod(fullres_shape)
@@ -234,9 +277,10 @@ def _plan_lowres(
             [round(size) for size in estimated_shape],
             spacing,
             spatial_dims=3,
-            max_voxels=MAX_VOXELS_3D,
+            max_voxels=preset.max_voxels[1] if preset.max_voxels is not None else MAX_VOXELS_3D,
             gpu_gb=gpu_gb,
             mixed_precision=mixed_precision,
+            preset=preset,
         )
         if math.prod(candidate.patch_size) / lowres_voxels >= LOWRES_MIN_PATCH_COVERAGE:
             return candidate if fullres_voxels / lowres_voxels >= 2.0 else None
@@ -269,20 +313,25 @@ class nnUNetPlanner:
     Args:
         fingerprint: Cropped spatial shapes and spacing in 2D or 3D.
         gpu_memory_gb: Reference capacity in GiB for the activation proxy.
+            Defaults to the selected planner preset's reference capacity.
             This is not measured from the device or a runtime memory guarantee.
         mixed_precision: Whether to use the mixed-precision proxy calibration.
             This does not set the Keras training precision policy.
         image_resampling: Interpolation recipe stored in the resulting plan.
     """
 
+    _preset = _PLAIN
+
     def __init__(
         self,
         fingerprint: DatasetFingerprint,
-        gpu_memory_gb: float = DEFAULT_GPU_GB,
+        gpu_memory_gb: float | None = None,
         mixed_precision: bool = True,
         *,
         image_resampling: str = "linear",
     ) -> None:
+        if gpu_memory_gb is None:
+            gpu_memory_gb = self._preset.reference_gib
         try:
             gpu_memory_gb = float(gpu_memory_gb)
         except (TypeError, ValueError) as exc:
@@ -339,6 +388,7 @@ class nnUNetPlanner:
         fp.median_spacing = reorder(fp.median_spacing)
         target_spacing = reorder(target_spacing)
         median_shape = _resampled_median_shape(fp, target_spacing)
+        cap_2d, cap_3d = self._preset.max_voxels or (MAX_VOXELS_2D, MAX_VOXELS_3D)
 
         plan_3d_fullres = None
         plan_3d_lowres = None
@@ -350,9 +400,10 @@ class nnUNetPlanner:
                 median_shape,
                 target_spacing,
                 spatial_dims=3,
-                max_voxels=MAX_VOXELS_3D,
+                max_voxels=cap_3d,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
+                preset=self._preset,
             )
             plan_3d_lowres = _plan_lowres(
                 fp,
@@ -360,6 +411,7 @@ class nnUNetPlanner:
                 median_shape,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
+                preset=self._preset,
             )
 
         plan_2d = _plan_unet(
@@ -367,9 +419,10 @@ class nnUNetPlanner:
             median_shape,
             target_spacing,
             spatial_dims=2,
-            max_voxels=MAX_VOXELS_2D,
+            max_voxels=cap_2d,
             gpu_gb=self.gpu_gb,
             mixed_precision=self.mixed_precision,
+            preset=self._preset,
         )
 
         # For slice training, still count all voxels in the source volumes.
@@ -379,7 +432,7 @@ class nnUNetPlanner:
             (plan_3d_lowres, plan_3d_lowres.target_spacing if plan_3d_lowres else target_spacing),
         ):
             if config is not None:
-                _cap_batch_coverage(config, fp, spacing)
+                _cap_batch_coverage(config, fp, spacing, fraction=self._preset.dataset_coverage)
 
         # Normalization schemes
         norm_schemes = _select_normalization_schemes(fp)
@@ -410,6 +463,7 @@ class nnUNetPlanner:
             ignore_class_ids=fp.ignore_class_ids,
             target_class_ids=fp.target_class_ids,
             output_channels=fp.output_channels,
+            planner=self._preset.name,
         )
 
         if output_path is not None:
@@ -419,27 +473,15 @@ class nnUNetPlanner:
 
 
 class nnUNetPlannerResEncM(nnUNetPlanner):
-    """
-    Planner configured for Medium-scale Residual Encoders.
-    Follows nnU-Net official naming convention for scaling up standard configurations.
-    """
+    """Plan the residual encoder using the 8 GiB reference capacity."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # TODO: Implement ResEncM-specific architecture modifications
-        # (e.g., increased base_filters, different max_filters)
+    _preset = _RESENC_M
 
 
 class nnUNetPlannerResEncL(nnUNetPlanner):
-    """
-    Planner configured for Large-scale Residual Encoders.
-    Follows nnU-Net official naming convention for scaling up standard configurations.
-    """
+    """Plan the residual encoder using the 24 GiB reference capacity."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # TODO: Implement ResEncL-specific architecture modifications
-        # (e.g., larger base_filters, more decoder heads)
+    _preset = _RESENC_L
 
 
 # Internal utility
@@ -462,14 +504,18 @@ def _resampled_median_shape(
 
 
 def _cap_batch_coverage(
-    config: NetworkConfig, fingerprint: DatasetFingerprint, target_spacing: list[float]
+    config: NetworkConfig,
+    fingerprint: DatasetFingerprint,
+    target_spacing: list[float],
+    *,
+    fraction: float,
 ) -> None:
-    """Limit a batch to about 5% of the resampled dataset, with a minimum of two."""
+    """Cap how much of the resampled dataset a batch can cover."""
     if fingerprint.n_cases < 1:
         return
     median_shape = _resampled_median_shape(fingerprint, target_spacing)
     dataset_voxels = fingerprint.n_cases * math.prod(median_shape)
-    coverage_limit = round(0.05 * dataset_voxels / math.prod(config.patch_size))
+    coverage_limit = round(fraction * dataset_voxels / math.prod(config.patch_size))
     config.batch_size = max(2, min(config.batch_size, coverage_limit))
 
 

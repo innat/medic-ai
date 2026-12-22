@@ -46,6 +46,7 @@ def build_unet_from_config(cfg):
         conv_kernel_sizes=conv_kernel_sizes,
         deep_supervision=cfg.deep_supervision,
         output_activation=cfg.output_activation,
+        encoder_blocks_per_stage=cfg.encoder_blocks_per_stage,
     )
 
 

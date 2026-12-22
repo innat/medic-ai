@@ -1,5 +1,4 @@
 import keras
-from keras import layers, ops
 
 from .blocks import (
     ConvNormAct,
@@ -8,8 +7,10 @@ from .blocks import (
     SegmentationHead,
     UpBlock,
 )
+from .residual_blocks import _ResidualStage
 
 
+@keras.saving.register_keras_serializable(package="medicai_nnunet")
 class UNet(keras.Model):
     """
     Generic U-Net for 2D or 3D medical image segmentation.
@@ -27,6 +28,8 @@ class UNet(keras.Model):
     conv_kernel_sizes   : per-stage conv kernel sizes; same length as n_pooling+1
                           If None, all stages use 3×3×3 (or 3×3)
     deep_supervision    : return named multi-scale outputs in training and evaluation
+    encoder_blocks_per_stage: optional residual blocks per encoder stage,
+                              from full resolution through the bottleneck
     negative_slope      : LeakyReLU slope
     """
 
@@ -43,6 +46,7 @@ class UNet(keras.Model):
         deep_supervision=True,
         negative_slope=0.01,
         output_activation="softmax",
+        encoder_blocks_per_stage: list[int] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -55,6 +59,9 @@ class UNet(keras.Model):
         self.deep_supervision = deep_supervision
         self.negative_slope = negative_slope
         self.output_activation = output_activation
+        self.encoder_blocks_per_stage = (
+            list(encoder_blocks_per_stage) if encoder_blocks_per_stage is not None else None
+        )
 
         # Default pooling strides
         if pool_op_kernel_sizes is None:
@@ -73,27 +80,67 @@ class UNet(keras.Model):
         filter_schedule = _make_filter_schedule(base_filters, max_filters, n_pooling)
         self._filter_schedule = filter_schedule  # [f0, f1, …, f_n_pooling]
 
-        # Stem (first conv before any downsampling)
-        self.stem = DoubleConvBlock(
-            filters=filter_schedule[0],
-            kernel_size=conv_kernel_sizes[0],
-            spatial_dims=spatial_dims,
-            negative_slope=negative_slope,
-            name="stem",
-        )
-
-        # Encoder
         self.encoder_blocks = []
-        for stage in range(n_pooling):
-            block = DownBlock(
-                filters=filter_schedule[stage + 1],
-                kernel_size=conv_kernel_sizes[min(stage + 1, len(conv_kernel_sizes) - 1)],
-                pool_kernel=pool_op_kernel_sizes[stage],
+        if self.encoder_blocks_per_stage is None:
+            self.stem = DoubleConvBlock(
+                filters=filter_schedule[0],
+                kernel_size=conv_kernel_sizes[0],
                 spatial_dims=spatial_dims,
                 negative_slope=negative_slope,
-                name=f"enc_{stage}",
+                name="stem",
             )
-            self.encoder_blocks.append(block)
+            for stage in range(n_pooling):
+                self.encoder_blocks.append(
+                    DownBlock(
+                        filters=filter_schedule[stage + 1],
+                        kernel_size=conv_kernel_sizes[min(stage + 1, len(conv_kernel_sizes) - 1)],
+                        pool_kernel=pool_op_kernel_sizes[stage],
+                        spatial_dims=spatial_dims,
+                        negative_slope=negative_slope,
+                        name=f"enc_{stage}",
+                    )
+                )
+        else:
+            if len(self.encoder_blocks_per_stage) != n_pooling + 1 or any(
+                type(count) is not int or count < 1 for count in self.encoder_blocks_per_stage
+            ):
+                raise ValueError("A residual encoder needs one positive block count per stage.")
+            self.stem = keras.Sequential(
+                [
+                    ConvNormAct(
+                        filter_schedule[0],
+                        conv_kernel_sizes[0],
+                        spatial_dims,
+                        negative_slope=negative_slope,
+                        affine_norm=True,
+                        use_bias=True,
+                    ),
+                    _ResidualStage(
+                        filter_schedule[0],
+                        filter_schedule[0],
+                        conv_kernel_sizes[0],
+                        (1,) * spatial_dims,
+                        spatial_dims,
+                        negative_slope,
+                        self.encoder_blocks_per_stage[0],
+                        name="residual_stem",
+                    ),
+                ],
+                name="stem",
+            )
+            for stage in range(n_pooling):
+                self.encoder_blocks.append(
+                    _ResidualStage(
+                        filter_schedule[stage],
+                        filter_schedule[stage + 1],
+                        conv_kernel_sizes[stage + 1],
+                        pool_op_kernel_sizes[stage],
+                        spatial_dims,
+                        negative_slope,
+                        self.encoder_blocks_per_stage[stage + 1],
+                        name=f"enc_{stage}",
+                    )
+                )
 
         # Decoder
         self.decoder_blocks = []
@@ -109,6 +156,7 @@ class UNet(keras.Model):
                 up_kernel=up_kernel,
                 spatial_dims=spatial_dims,
                 negative_slope=negative_slope,
+                single_conv=self.encoder_blocks_per_stage is not None,
                 name=f"dec_{stage}",
             )
             self.decoder_blocks.append(block)
@@ -185,6 +233,8 @@ class UNet(keras.Model):
             negative_slope=self.negative_slope,
             output_activation=self.output_activation,
         )
+        if self.encoder_blocks_per_stage is not None:
+            config["encoder_blocks_per_stage"] = self.encoder_blocks_per_stage
         return config
 
 
