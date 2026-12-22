@@ -519,13 +519,14 @@ workflow compatibility; the measured losses do not establish higher quality.
 
 For a combined recipe check, prepare separate work directories with
 `--image-resampling linear` and `--image-resampling cubic_spline`. Pass the
-same `--spacing-scale 1.25` to each preparation step. The explicit spacing
+same `--spacing-scale 1.25 --force-masks` to each preparation step. The explicit spacing
 change exercises interpolation on BraTS even when the raw spacing already
 matches the unmodified plan. Fit the linear cache with `--recipe spatial`
 and the cubic cache with `--recipe intensity`, using `--pipeline-recipe`
 on both runs to bypass the timing probe's matched-transform overrides.
-Compare cached labels and normalization masks as well as the training and
-export reports. This compares the two configurations as a whole; it is not
+Use `python -m benchmarks.nnunet_recipe_comparison --help` to compare cached
+labels and normalization masks and check the fit controls in a fresh process.
+This compares the two configurations as a whole; it is not
 an ablation or a quality benchmark, and it does not change library defaults.
 
 [Kaggle v42](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/42)
@@ -1082,3 +1083,20 @@ memory measurements; the model tests use reduced widths.
 passed 212 tests each on TensorFlow and PyTorch, including the previously
 failing TensorFlow residual checks and the XL training/reload smoke test.
 Both CPU suites deselected two GPU-only tests.
+
+#### Matched Default And Cubic/Intensity Recipes
+
+[Kaggle v69](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/69)
+passed all 321 pytest checks. The two BraTS fits both completed four updates
+at 1.25 mm target spacing with the same folds, patch geometry, compile
+settings, and initial weights. Both reloaded exactly on the checked patch
+and exported on the source grid. Linear/spatial took 244 s with 5.14 GiB peak
+JAX allocation; cubic/intensity took 248 s with 4.85 GiB. These single smoke
+measurements do not establish relative memory requirements or model quality.
+
+The notebook failed *after* both fits because its already-imported NumPy
+was inconsistent with the installed package during the cache comparison.
+The paired cache assertion and independent evaluation did not complete.
+[Eager v15](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/15)
+passed 219 tests each on TensorFlow and PyTorch, with two GPU-only checks
+deselected per backend.
