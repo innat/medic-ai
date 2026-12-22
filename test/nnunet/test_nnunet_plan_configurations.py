@@ -4,6 +4,10 @@ import pytest
 
 from medicai.trainers.nnunet import nnUNetPipeline
 from medicai.trainers.nnunet.planning import planners
+from medicai.trainers.nnunet.planning.activation_budget import (
+    _conv_activation_budget,
+    _count_conv_activations,
+)
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
 
 
@@ -42,8 +46,7 @@ def test_saved_selection_is_restored_by_a_new_pipeline_instance(tmp_path):
 
 @pytest.mark.parametrize("n_cases", [1, 3, 50])
 def test_planner_caps_batch_coverage_by_volume_in_both_configurations(monkeypatch, n_cases):
-    monkeypatch.setattr(planners, "estimate_batch_size", lambda **_: 500)
-    monkeypatch.setattr(planners, "estimate_2d_batch_size", lambda **_: 500)
+    monkeypatch.setattr(planners, "_conv_activation_budget", lambda *_: 1e15)
     shape = [65, 128, 128]
     spacing = [1.0, 1.0, 1.0]
     fingerprint = DatasetFingerprint(
@@ -57,7 +60,7 @@ def test_planner_caps_batch_coverage_by_volume_in_both_configurations(monkeypatc
     assert set(plan.configurations) == {"2d", "3d_fullres"}
     for config in plan.configurations.values():
         cap = round(0.05 * n_cases * math.prod(shape) / math.prod(config.patch_size))
-        assert config.batch_size == max(2, min(500, cap))
+        assert config.batch_size == max(2, min(256 if config.spatial_dims == 2 else 64, cap))
 
 
 def test_planner_serializes_spacing_aware_topology(tmp_path, monkeypatch):
@@ -109,9 +112,7 @@ def test_planner_uses_task_activation_at_both_resolutions(
 
 
 @pytest.mark.parametrize("thick_axis_size, expected", [(18, 2.0), (50, 6.0)])
-def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(
-    thick_axis_size, expected
-):
+def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(thick_axis_size, expected):
     shape = [100, 100, thick_axis_size]
     fingerprint = DatasetFingerprint(
         sizes=[shape] * 3,
@@ -121,3 +122,83 @@ def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(
         is_anisotropic=True,
     )
     assert planners._compute_target_spacing(fingerprint) == [1.0, 1.0, expected]
+
+
+@pytest.mark.parametrize(
+    ("shape", "spacing", "configuration"),
+    [
+        ([384, 384], [1.0, 1.0], "2d"),
+        ([64, 256, 256], [4.0, 1.0, 1.0], "3d_fullres"),
+    ],
+    ids=["2d", "anisotropic-3d"],
+)
+def test_lower_planning_budget_reduces_patch_size(shape, spacing, configuration):
+    fingerprint = DatasetFingerprint(
+        spatial_dims=len(shape),
+        n_cases=1,
+        sizes=[shape],
+        spacings=[spacing],
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    standard = planners.nnUNetPlanner(fingerprint).plan().get_configuration(configuration)
+    budget = planners.nnUNetPlanner(fingerprint, gpu_memory_gb=0.5).plan()
+    compact = budget.get_configuration(configuration)
+
+    assert math.prod(compact.patch_size) < math.prod(standard.patch_size)
+    assert compact.batch_size == 2
+    for size, strides in zip(compact.patch_size, zip(*compact.pool_op_kernel_sizes)):
+        assert size % math.prod(strides) == 0
+    cost = _count_conv_activations(
+        compact.patch_size,
+        compact.pool_op_kernel_sizes,
+        base_filters=compact.base_filters,
+        max_filters=compact.max_filters,
+        output_channels=compact.n_classes,
+    )
+    assert 2 * cost <= _conv_activation_budget(len(shape), 0.5, True)
+
+
+def test_activation_proxy_counts_encoder_decoder_and_supervision_heads():
+    # The spatial grids contain 128, 32 and 16 cells and use 4, 8 and 8 channels.
+    # The encoder contributes 1,792 elements; both decoder stages contribute 2,784.
+    assert (
+        _count_conv_activations(
+            (8, 16), [(2, 2), (1, 2)], base_filters=4, max_filters=8, output_channels=3
+        )
+        == 4576
+    )
+
+
+def test_batch_uses_activation_headroom_when_dataset_coverage_allows_it():
+    shape = [128, 128]
+    spacing = [1.0, 1.0]
+    fingerprint = DatasetFingerprint(
+        spatial_dims=2,
+        n_cases=2000,
+        sizes=[shape] * 2000,
+        spacings=[spacing] * 2000,
+        median_size=shape,
+        median_spacing=spacing,
+    )
+    full = planners.nnUNetPlanner(fingerprint, gpu_memory_gb=1.0).plan().plan_2d
+    reduced = planners.nnUNetPlanner(fingerprint, gpu_memory_gb=0.5).plan().plan_2d
+    fp32 = (
+        planners.nnUNetPlanner(fingerprint, gpu_memory_gb=1.0, mixed_precision=False).plan().plan_2d
+    )
+
+    assert full.patch_size == reduced.patch_size == fp32.patch_size == shape
+    assert full.batch_size > reduced.batch_size == fp32.batch_size > 2
+
+
+def test_planner_rejects_budget_that_cannot_hold_two_minimum_patches():
+    fingerprint = DatasetFingerprint(
+        spatial_dims=2,
+        n_cases=1,
+        sizes=[[8, 8]],
+        spacings=[[1.0, 1.0]],
+        median_size=[8, 8],
+        median_spacing=[1.0, 1.0],
+    )
+    with pytest.raises(ValueError, match="two minimum-sized patches"):
+        planners.nnUNetPlanner(fingerprint, gpu_memory_gb=1e-7).plan()

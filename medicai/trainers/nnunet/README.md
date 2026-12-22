@@ -279,8 +279,12 @@ configuration. MedicAI records a recommended configuration; use
 caps batch size at approximately 5% of estimated dataset voxels per batch,
 with a minimum batch size of two. Slice-based 2D planning counts the voxels
 across the whole training volumes. Patches aim for a similar physical extent
-along each axis, within the voxel budget and training image sizes. The plan
-saves both per-stage strides and convolution kernels. For 3D volumes, it puts
+along each axis, within conservative voxel ceilings and training image sizes.
+The planner estimates convolution activations at every encoder and decoder
+resolution, reduces the patch until the estimate fits two samples, and uses
+the remaining estimated capacity to choose the batch size before the dataset
+coverage cap. The plan saves both per-stage strides and convolution kernels.
+For 3D volumes, it puts
 the coarsest axis first so the 2D configuration works on the finer in-plane
 slices. These settings affect new plans; keep the original plan when loading
 an existing checkpoint. Resource estimation uses built-in assumptions rather

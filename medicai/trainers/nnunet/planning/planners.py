@@ -6,6 +6,10 @@ from pathlib import Path
 import numpy as np
 
 from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
+from medicai.trainers.nnunet.planning.activation_budget import (
+    _conv_activation_budget,
+    _count_conv_activations,
+)
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     NetworkConfig,
@@ -13,120 +17,9 @@ from medicai.trainers.nnunet.utils.config import (
     nnUNetPlan,
 )
 
-# Constants (tunable)
-
-# Bytes per float32 element
-BYTES_PER_FP32 = 4
-BYTES_PER_FP16 = 2
-
-# Empirical factor: ratio of peak memory to raw voxel count × feature maps
-# Accounts for gradients, optimizer states, activations stored for backward
-_MEMORY_FACTOR = 8.0
-
-# Conservative average feature maps across all U-Net levels
-# For base_filters=32, depth=5: 32,64,128,256,320 → avg ~156 but encoder+decoder
-# doubles it at bottleneck; use 100 as sensible default
-_AVG_FEATURE_MAPS = 100
-
-
-# Public API
-
-
-def estimate_batch_size(
-    patch_size: Sequence[int],
-    n_modalities: int = 1,
-    base_filters: int = 32,
-    n_pooling: int = 5,
-    target_gpu_memory_gb: float = 8.0,
-    mixed_precision: bool = True,
-    min_batch_size: int = 2,
-    max_batch_size: int = 64,
-) -> int:
-    """
-    Estimate the largest batch size that fits in the target GPU memory.
-
-    Parameters
-    ----------
-    patch_size            : [D, H, W] or [H, W]
-    n_modalities          : number of input channels
-    base_filters          : starting feature map count in the U-Net
-    n_pooling             : number of pooling stages
-    target_gpu_memory_gb  : VRAM budget (GB)
-    mixed_precision       : use FP16 for activations if True
-    min_batch_size        : never go below this
-    max_batch_size        : hard ceiling
-
-    Returns
-    -------
-    int batch size
-    """
-    target_bytes = target_gpu_memory_gb * (1024**3)
-
-    bytes_per_act = BYTES_PER_FP16 if mixed_precision else BYTES_PER_FP32
-
-    # Voxels per patch (input)
-    n_voxels = 1
-    for d in patch_size:
-        n_voxels *= d
-
-    # Rough peak feature maps averaged across encoder+decoder
-    avg_maps = _average_feature_maps(base_filters, n_pooling)
-
-    # Memory per sample (forward + backward activations)
-    mem_per_sample = (
-        n_voxels * avg_maps * bytes_per_act * _MEMORY_FACTOR
-        + n_voxels * n_modalities * BYTES_PER_FP32  # input data
-    )
-
-    batch = int(target_bytes // mem_per_sample)
-    batch = max(min_batch_size, min(batch, max_batch_size))
-
-    # nnU-Net typically uses batch=2 for 3D and larger for 2D
-    return batch
-
-
-def _average_feature_maps(base_filters: int, n_pooling: int, max_filters: int = 320) -> float:
-    """Rough average feature map count across all U-Net levels (encoder + decoder)."""
-    maps = []
-    f = base_filters
-    for _ in range(n_pooling + 1):
-        maps.append(f)
-        f = min(f * 2, max_filters)
-    # Decoder mirrors encoder
-    maps.extend(reversed(maps[:-1]))
-    return sum(maps) / len(maps)
-
-
-def estimate_2d_batch_size(
-    patch_size: Sequence[int],
-    n_modalities: int = 1,
-    base_filters: int = 32,
-    n_pooling: int = 5,
-    target_gpu_memory_gb: float = 8.0,
-    mixed_precision: bool = True,
-) -> int:
-    """
-    Batch size for 2D U-Net — similar logic but 2D patches are much smaller
-    so we can afford bigger batches.
-
-    2D patches are [H, W]; add a minimum of 12 for 2D training.
-    """
-    bs = estimate_batch_size(
-        patch_size=patch_size,
-        n_modalities=n_modalities,
-        base_filters=base_filters,
-        n_pooling=n_pooling,
-        target_gpu_memory_gb=target_gpu_memory_gb,
-        mixed_precision=mixed_precision,
-        min_batch_size=12,
-        max_batch_size=256,
-    )
-    return bs
-
-
 # nnU-Net heuristic constants
 
-# Maximum number of voxels per 3D patch (≈ GPU memory governor)
+# Conservative voxel ceilings in addition to the activation estimate.
 MAX_VOXELS_3D = 128 * 128 * 128  # 2 097 152
 MAX_VOXELS_3D_LOWRES = 64 * 64 * 64  # 262 144
 
@@ -141,7 +34,7 @@ DEFAULT_BASE_FILTERS = 32
 DEFAULT_MAX_FILTERS = 320
 MIN_FEATURE_MAP_SIZE = 4
 
-# GPU budget (GB) — conservative default; override via plan if known
+# Reference budget in GiB; the high-level pipeline does not probe hardware.
 DEFAULT_GPU_GB = 8.0
 
 
@@ -179,9 +72,14 @@ def _patch_topology(
 
 
 def _plan_patch_topology(
-    median_shape: Sequence[int], spacing: Sequence[float], max_voxels: int
+    median_shape: Sequence[int],
+    spacing: Sequence[float],
+    max_voxels: int,
+    *,
+    activation_limit: float = math.inf,
+    output_channels: int = 1,
 ) -> tuple[list[int], list[list[int]], list[list[int]]]:
-    """Fit a roughly equal physical extent per axis, then make it stride-divisible."""
+    """Fit a physical patch, then shrink it until two patches fit the budget."""
     patch = list(median_shape)
     if math.prod(patch) > max_voxels:
         low, high = 0.0, max(size * step for size, step in zip(patch, spacing, strict=True))
@@ -196,13 +94,39 @@ def _plan_patch_topology(
                 patch, low = candidate, extent
             else:
                 high = extent
+    minimum = [min(size, MIN_FEATURE_MAP_SIZE) for size in patch]
     while True:
         strides, kernels = _patch_topology(patch, spacing)
         factors = [math.prod(axis) for axis in zip(*strides, strict=True)]
         aligned = [size - size % factor for size, factor in zip(patch, factors, strict=True)]
-        if aligned == patch:
+        if aligned != patch:
+            patch = aligned
+            continue
+        if _patch_activation_count(patch, strides, output_channels) <= activation_limit:
             return patch, strides, kernels
-        patch = aligned
+
+        reducible = [axis for axis, size in enumerate(patch) if size > minimum[axis]]
+        if not reducible:
+            raise ValueError("The planning budget cannot fit two minimum-sized patches.")
+        axis = max(reducible, key=lambda i: (patch[i] / median_shape[i], i))
+        # At a pooling boundary a smaller stride product permits intermediate patch sizes.
+        probe = patch.copy()
+        probe[axis] = max(minimum[axis], patch[axis] - factors[axis])
+        probe_strides, _ = _patch_topology(probe, spacing)
+        step = math.prod(stage[axis] for stage in probe_strides)
+        patch[axis] = max(minimum[axis], patch[axis] - step)
+
+
+def _patch_activation_count(
+    patch: Sequence[int], strides: Sequence[Sequence[int]], output_channels: int
+) -> int:
+    return _count_conv_activations(
+        patch,
+        strides,
+        base_filters=DEFAULT_BASE_FILTERS,
+        max_filters=DEFAULT_MAX_FILTERS,
+        output_channels=output_channels,
+    )
 
 
 def _resolve_output_activation(task_type: str) -> str:
@@ -230,40 +154,39 @@ def _compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
     return target.tolist()
 
 
-# 3D network planning
-
-
-def _plan_3d(
+def _plan_unet(
     fingerprint: DatasetFingerprint,
     target_spacing: list[float],
-    max_voxels: int = MAX_VOXELS_3D,
-    gpu_gb: float = DEFAULT_GPU_GB,
-    mixed_precision: bool = True,
-    configuration: str = "3d_fullres",
+    *,
+    spatial_dims: int,
+    max_voxels: int,
+    gpu_gb: float,
+    mixed_precision: bool,
 ) -> NetworkConfig:
-    """Build a NetworkConfig for a 3D U-Net."""
+    """Choose the patch, topology and batch from a common activation estimate."""
 
-    median_shape = _resampled_median_shape(fingerprint, target_spacing)
+    median_shape = _resampled_median_shape(fingerprint, target_spacing)[-spatial_dims:]
+    patch_spacing = target_spacing[-spatial_dims:]
+    batch_budget = _conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
     patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
-        median_shape, target_spacing, max_voxels
+        median_shape,
+        patch_spacing,
+        max_voxels,
+        activation_limit=batch_budget / 2,
+        output_channels=fingerprint.output_channels,
     )
-    n_pooling = len(pool_kernels)
-
-    # Batch size
-    batch_size = estimate_batch_size(
-        patch_size=patch_size,
-        n_modalities=len(fingerprint.modalities),
-        base_filters=DEFAULT_BASE_FILTERS,
-        n_pooling=n_pooling,
-        target_gpu_memory_gb=gpu_gb,
-        mixed_precision=mixed_precision,
+    patch_activations = _patch_activation_count(
+        patch_size, pool_kernels, fingerprint.output_channels
+    )
+    batch_size = max(
+        2, min(256 if spatial_dims == 2 else 64, round(batch_budget / patch_activations))
     )
 
     return NetworkConfig(
-        spatial_dims=3,
+        spatial_dims=spatial_dims,
         patch_size=patch_size,
         batch_size=batch_size,
-        n_pooling=n_pooling,
+        n_pooling=len(pool_kernels),
         base_filters=DEFAULT_BASE_FILTERS,
         max_filters=DEFAULT_MAX_FILTERS,
         kernel_size=conv_kernels[0],
@@ -274,53 +197,7 @@ def _plan_3d(
         n_classes=fingerprint.output_channels,
         n_modalities=len(fingerprint.modalities),
         output_activation=_resolve_output_activation(fingerprint.task_type),
-        target_spacing=list(target_spacing),
-    )
-
-
-# 2D network planning
-
-
-def _plan_2d(
-    fingerprint: DatasetFingerprint,
-    target_spacing: list[float],
-    gpu_gb: float = DEFAULT_GPU_GB,
-    mixed_precision: bool = True,
-) -> NetworkConfig:
-    """Build a NetworkConfig for a 2D U-Net (slices)."""
-
-    median_shape_2d = _resampled_median_shape(fingerprint, target_spacing)[-2:]
-    target_spacing_2d = target_spacing[-2:]
-    patch_2d, pool_kernels, conv_kernels = _plan_patch_topology(
-        median_shape_2d, target_spacing_2d, MAX_VOXELS_2D
-    )
-    n_pooling = len(pool_kernels)
-
-    batch_size = estimate_2d_batch_size(
-        patch_size=patch_2d,
-        n_modalities=len(fingerprint.modalities),
-        base_filters=DEFAULT_BASE_FILTERS,
-        n_pooling=n_pooling,
-        target_gpu_memory_gb=gpu_gb,
-        mixed_precision=mixed_precision,
-    )
-
-    return NetworkConfig(
-        spatial_dims=2,
-        patch_size=patch_2d,
-        batch_size=batch_size,
-        n_pooling=n_pooling,
-        base_filters=DEFAULT_BASE_FILTERS,
-        max_filters=DEFAULT_MAX_FILTERS,
-        kernel_size=conv_kernels[0],
-        pool_op_kernel_sizes=pool_kernels,
-        conv_kernel_sizes=conv_kernels,
-        conv_per_stage=2,
-        deep_supervision=True,
-        n_classes=fingerprint.output_channels,
-        n_modalities=len(fingerprint.modalities),
-        output_activation=_resolve_output_activation(fingerprint.task_type),
-        target_spacing=list(target_spacing_2d),
+        target_spacing=patch_spacing,
     )
 
 
@@ -346,17 +223,15 @@ def _select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
 
 
 class nnUNetPlanner:
-    """
-    Produces a :class:`~nnunet_keras.utils.config.nnUNetPlan` from a
-    :class:`~nnunet_keras.utils.config.DatasetFingerprint`.
+    """Plan a plain U-Net from the dataset fingerprint without building a model.
 
-    Usage
-    -----
-    ::
-
-        planner = nnUNetPlanner(fingerprint)
-        plan = planner.plan()
-        plan.to_json("nnunet_plans.json")
+    Args:
+        fingerprint: Cropped spatial shapes and spacing in 2D or 3D.
+        gpu_memory_gb: Reference capacity in GiB for the activation proxy.
+            This is not measured from the device or a runtime memory guarantee.
+        mixed_precision: Whether to use the mixed-precision proxy calibration.
+            This does not set the Keras training precision policy.
+        image_resampling: Interpolation recipe stored in the resulting plan.
     """
 
     def __init__(
@@ -401,7 +276,11 @@ class nnUNetPlanner:
         self.image_resampling = _validate_image_resampling(image_resampling)
 
     def plan(self, output_path: str | Path | None = None) -> nnUNetPlan:
-        """Run the full planning pipeline."""
+        """Return the planned configurations and optionally save them as JSON.
+
+        Args:
+            output_path: Optional destination for the plan JSON.
+        """
         target_spacing = _compute_target_spacing(self.fp)
         order = list(range(self.fp.spatial_dims))
         if self.fp.spatial_dims == 3:
@@ -421,52 +300,42 @@ class nnUNetPlanner:
 
         plan_3d_fullres = None
         plan_3d_lowres = None
-        plan_2d = None
         use_cascade = False
 
         # Cascade decision
-        if fp.spatial_dims == 2:
-            plan_2d = _plan_2d(
+        if fp.spatial_dims == 3:
+            plan_3d_fullres = _plan_unet(
                 fp,
                 target_spacing,
-                gpu_gb=self.gpu_gb,
-                mixed_precision=self.mixed_precision,
-            )
-            network_type = "2d"
-        else:
-            plan_3d_fullres = _plan_3d(
-                fp,
-                target_spacing,
+                spatial_dims=3,
                 max_voxels=MAX_VOXELS_3D,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
-                configuration="3d_fullres",
             )
             median_shape_3d = _resampled_median_shape(fp, target_spacing)
             resampled_volume = int(np.prod(median_shape_3d))
             use_cascade = resampled_volume > CASCADE_VOLUME_THRESHOLD
 
         # 3D low-res plan  (only if cascade)
-        plan_3d_lowres = None
-        if fp.spatial_dims != 2 and use_cascade:
+        if use_cascade:
             lowres_spacing = [s * 2.0 for s in target_spacing]  # 2× coarser
-            plan_3d_lowres = _plan_3d(
+            plan_3d_lowres = _plan_unet(
                 fp,
                 lowres_spacing,
+                spatial_dims=3,
                 max_voxels=MAX_VOXELS_3D_LOWRES,
                 gpu_gb=self.gpu_gb,
                 mixed_precision=self.mixed_precision,
-                configuration="3d_lowres",
             )
 
-        # 2D plan
-        if fp.spatial_dims != 2:
-            plan_2d = _plan_2d(
-                fp,
-                target_spacing,
-                gpu_gb=self.gpu_gb,
-                mixed_precision=self.mixed_precision,
-            )
+        plan_2d = _plan_unet(
+            fp,
+            target_spacing,
+            spatial_dims=2,
+            max_voxels=MAX_VOXELS_2D,
+            gpu_gb=self.gpu_gb,
+            mixed_precision=self.mixed_precision,
+        )
 
         # For slice training, still count all voxels in the source volumes.
         for config, spacing in (
