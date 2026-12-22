@@ -1007,3 +1007,22 @@ JAX GPU allocation.
 [Eager v10](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/10)
 passed 183 tests each on TensorFlow and PyTorch, including all 28 evaluation,
 selection, and cleanup checks. Two GPU-only tests were deselected per backend.
+
+#### Stage-Aware Patch And Batch Planning
+
+[Kaggle v65](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/65)
+verified `9cf0881`: all 302 tests passed with no skips, including 17 planner
+tests. The BraTS plan used a `160 x 128` patch at batch 23 for slice-wise 2D
+and a `128 x 128 x 128` patch at batch 2 for full-resolution 3D.
+
+Reducing the synthetic planning target from 8 to 0.5 GiB changed the 2D
+patch from `384 x 384` to `320 x 320` and the anisotropic 3D patch from
+`48 x 192 x 192` to `20 x 80 x 64`. Both fit two samples under the activation
+proxy; those targets are not measured GPU memory. The real BraTS 3D fit ran
+four mixed-precision updates in 251 s, with 4.85 GiB peak JAX GPU allocation.
+Sampling and final-checkpoint reload checks passed, and an independent
+full-volume calculation matched the reported per-region Dice and IoU.
+
+[Eager v11](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/11)
+passed 200 tests each on TensorFlow and PyTorch, with two GPU-only tests
+deselected per backend.
