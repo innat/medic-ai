@@ -1114,3 +1114,15 @@ or memory parity, and do not justify changing defaults.
 [Eager v16](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/16)
 passed 224 tests each on TensorFlow and PyTorch, with two GPU-only checks
 deselected per backend.
+
+#### Logit-Space Inference
+
+[Kaggle v71](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/71)
+verified `79adb3d`: 358 checks passed without skips on JAX/T4. The one-fold
+BraTS smoke test trained, reloaded, and exported finite source-space
+probabilities from merged logits. The restored shape and affine matched the
+reference, and independent Dice and IoU matched the evaluation report for all
+three regions. This verifies the workflow, not the quality of the short fit.
+[Eager v17](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/17)
+passed 256 checks each on TensorFlow and PyTorch without test skips (two
+GPU-only checks were deselected per backend).
