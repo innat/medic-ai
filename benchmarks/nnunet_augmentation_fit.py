@@ -78,6 +78,7 @@ def _run(
     *,
     capture_batches: Path | None = None,
     replay_batches: Path | None = None,
+    pipeline_recipe: bool = False,
 ) -> dict:
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"Use a fresh checkpoint directory: {output_dir}.")
@@ -107,6 +108,8 @@ def _run(
         else None
     )
     overrides: dict = {}
+    if not pipeline_recipe:
+        overrides["AugmentationPipeline"] = _matched_augmentor(enabled)
     if replay_batches is not None:
 
         def load_recorded(patch_dataset, *, num_threads, num_epochs=1, **_kwargs):
@@ -124,7 +127,6 @@ def _run(
         _DEFAULT_STEPS_PER_EPOCH=train_batches,
         _DEFAULT_VALIDATION_STEPS=validation_batches,
         _DEFAULT_NUM_THREADS=1,
-        AugmentationPipeline=_matched_augmentor(enabled),
         **overrides,
     ):
         history = pipeline.train(
@@ -161,8 +163,8 @@ def _run(
         raise RuntimeError(f"Expected a single fold's training metadata, found {paths}.")
     provenance = json.loads(paths[0].read_text(encoding="utf-8"))
     metadata = provenance["run_metadata"]
-    recipe = metadata["intensity_augmentation"]
-    if bool(recipe["stages"]) != enabled:
+    recipe = metadata.get("intensity_augmentation")
+    if bool(recipe and recipe["stages"]) != enabled:
         raise RuntimeError(f"The recorded recipe does not match the requested trial: {recipe}.")
 
     # Check that loading the final weights also reproduces the trained model outputs.
@@ -193,6 +195,8 @@ def _run(
     warm_intervals = audit["train_batch_intervals_seconds"][1:]
     return {
         "recipe": "intensity" if enabled else "spatial",
+        "pipeline_recipe": pipeline_recipe,
+        "image_resampling": provenance.get("image_resampling", "linear"),
         "device": device.device_kind,
         "backend": keras.config.backend(),
         "jax_version": jax.__version__,
@@ -223,6 +227,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--recipe", choices=("spatial", "intensity"), required=True)
+    parser.add_argument(
+        "--pipeline-recipe",
+        action="store_true",
+        help="Use the pipeline augmentation directly, without the timing probe's transform overrides.",
+    )
     parser.add_argument("--train-batches", type=int, default=8)
     parser.add_argument("--validation-batches", type=int, default=2)
     input_audit = parser.add_mutually_exclusive_group()
@@ -239,6 +248,7 @@ def main() -> None:
         args.validation_batches,
         capture_batches=args.capture_batches,
         replay_batches=args.replay_batches,
+        pipeline_recipe=args.pipeline_recipe,
     )
     encoded = json.dumps(report, indent=2, allow_nan=False)
     args.report.write_text(encoded + "\n", encoding="utf-8")

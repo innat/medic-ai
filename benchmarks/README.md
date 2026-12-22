@@ -517,6 +517,17 @@ reopens the final checkpoint, checks patch predictions against the in-memory
 model, and exports the held-out case on its original NIfTI grid. This checks
 workflow compatibility; the measured losses do not establish higher quality.
 
+For a combined recipe check, prepare separate work directories with
+`--image-resampling linear` and `--image-resampling cubic_spline`. Pass the
+same `--spacing-scale 1.25` to each preparation step. The explicit spacing
+change exercises interpolation on BraTS even when the raw spacing already
+matches the unmodified plan. Fit the linear cache with `--recipe spatial`
+and the cubic cache with `--recipe intensity`, using `--pipeline-recipe`
+on both runs to bypass the timing probe's matched-transform overrides.
+Compare cached labels and normalization masks as well as the training and
+export reports. This compares the two configurations as a whole; it is not
+an ablation or a quality benchmark, and it does not change library defaults.
+
 [Kaggle v42](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/42)
 passed at `c233d73` on JAX 0.12.1 with mixed float16 on one Tesla T4. Both
 recipes used `128 x 128 x 128` patches, batch size two, and matching initial

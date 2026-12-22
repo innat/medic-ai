@@ -80,7 +80,16 @@ class _CountBatches(keras.callbacks.Callback):
         self.counts[-1]["validation"] += 1
 
 
-def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch, trainer_factory=None):
+def _fixture_pipeline(
+    tmp_path,
+    task_type,
+    configuration,
+    monkeypatch,
+    trainer_factory=None,
+    *,
+    image_resampling="linear",
+    target_spacing=None,
+):
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
     labels = {"background": 0, "object": 1}
@@ -117,8 +126,12 @@ def _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch, trainer_f
 
     pipeline = open_pipeline()
     pipeline.analyze().raise_if_errors()
-    plan = pipeline.plan()
+    plan = pipeline.plan(image_resampling=image_resampling)
     config = plan.configurations[configuration]
+    if target_spacing is not None:
+        config.target_spacing = target_spacing
+        if configuration == "3d_fullres":
+            plan.target_spacing = target_spacing
     # Keep the synthetic network affordable without altering production planning.
     config.batch_size = 2
     config.base_filters = 4
@@ -164,10 +177,30 @@ def test_categorical_training_from_saved_cache(
 
 
 @pytest.mark.integration
-def test_opt_in_intensity_recipe_trains_and_records_provenance(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("configuration", "resampling"),
+    [("2d", "linear"), ("2d", "cubic_spline"), ("3d_fullres", "cubic_spline")],
+    ids=["linear-slices", "cubic-slices", "cubic-volume"],
+)
+def test_opt_in_intensity_recipe_trains_and_records_provenance(
+    tmp_path, monkeypatch, configuration, resampling
+):
     pytest.importorskip("grain")
-    open_pipeline, config, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    spacing = [1.25] * (2 if configuration == "2d" else 3) if resampling == "cubic_spline" else None
+    open_pipeline, config, cv = _fixture_pipeline(
+        tmp_path,
+        "binary",
+        configuration,
+        monkeypatch,
+        image_resampling=resampling,
+        target_spacing=spacing,
+    )
     pipeline = open_pipeline(intensity_augmentation=True)
+    if spacing is not None:
+        expected_grid = (16, 13, 13) if configuration == "2d" else (13, 13, 13)
+        with np.load(pipeline.preprocessed_dir / configuration / "case_00.npz") as cached:
+            assert cached["image"].shape == (*expected_grid, 1)
+            assert set(np.unique(cached["label"])) <= {0, 1}
     pipeline.compile(jit_compile=False)
     preview, targets = next(iter(pipeline.dataset(cross_validation=cv, num_threads=1)))
     assert preview.shape == (config.batch_size, *config.patch_size, 1)
@@ -176,13 +209,23 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(tmp_path, monkeyp
     history = pipeline.train(cross_validation=cv, epochs=1, verbose=0)
     assert np.isfinite(history["loss"]).all() and np.isfinite(history["val_loss"]).all()
     (path,) = pipeline.output_path.rglob("training_run.json")
-    recipe = json.loads(path.read_text())["run_metadata"]["intensity_augmentation"]
+    provenance = json.loads(path.read_text())
+    assert provenance.get("image_resampling", "linear") == resampling
+    recipe = provenance["run_metadata"]["intensity_augmentation"]
     assert recipe["version"] == 1
     assert recipe["jit_compile"] == (keras.config.backend() == "jax")
     assert recipe["seed"] == pipeline_module._DEFAULT_SEED
     assert recipe["stages"][0]["stddev_range"] == [0.0, 0.1]
     assert recipe["stages"][4]["transform"] == "low_resolution"
     assert recipe["stages"][4]["ignore_axes"] == []
+    if spacing is not None:
+        reopened = open_pipeline(intensity_augmentation=True)
+        result = reopened.evaluate(save_probabilities=True)
+        (case,) = result["metric_per_case"]
+        assert np.load(case["prediction_file"]).shape == (16, 16, 16)
+        with np.load(case["probabilities_file"]) as archive:
+            assert archive["probabilities"].shape == (16, 16, 16, 1)
+            assert np.isfinite(archive["probabilities"]).all()
     spatial_only = open_pipeline()
     spatial_only.compile(jit_compile=False)
     with pytest.raises(ValueError, match="training settings differ"):

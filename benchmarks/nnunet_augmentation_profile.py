@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from statistics import median
@@ -33,7 +34,13 @@ _SEED = 12345
 
 
 def _prepare(
-    dataset_root: Path, work_dir: Path, force_masks: bool, *, task_type: str = "region_based"
+    dataset_root: Path,
+    work_dir: Path,
+    force_masks: bool,
+    *,
+    task_type: str = "region_based",
+    image_resampling: str = "linear",
+    spacing_scale: float = 1.0,
 ) -> None:
     root = _case_root(dataset_root)
     pipeline = nnUNetPipeline(work_dir)
@@ -55,7 +62,13 @@ def _prepare(
             nib.save(nib.Nifti1Image(mask, source.affine), label)
         cases.append(CaseRecord(case, [_volume(root, case, m) for m in _MODALITIES], label))
     DatasetManifest(task, cases, name="BraTSAugmentationProfile").to_json(pipeline.manifest_file)
-    pipeline.plan()
+    plan = pipeline.plan(image_resampling=image_resampling)
+    if spacing_scale != 1.0:
+        # Keep the topology fixed while exercising nonidentity resampling in each arm.
+        plan.target_spacing = [step * spacing_scale for step in plan.target_spacing]
+        for config in plan.configurations.values():
+            config.target_spacing = [step * spacing_scale for step in config.target_spacing]
+        plan.to_json(pipeline.plan_path)
     if force_masks:
         fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
         fingerprint.use_mask_for_norm = {name: True for name in fingerprint.modalities}
@@ -154,12 +167,28 @@ def main() -> None:
         "--force-masks", action="store_true", help="Exercise mask restoration for all modalities."
     )
     parser.add_argument("--task", choices=("region_based", "binary"), default="region_based")
+    parser.add_argument("--image-resampling", choices=("linear", "cubic_spline"), default="linear")
+    parser.add_argument(
+        "--spacing-scale",
+        type=float,
+        default=1.0,
+        help="Scale planned spacing in both arms to exercise nonidentity resampling.",
+    )
     parser.add_argument("--recipe", choices=("spatial", "intensity"), default="spatial")
     parser.add_argument("--batches", type=int, default=10)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.dataset_root is not None:
-        _prepare(args.dataset_root, args.work_dir, args.force_masks, task_type=args.task)
+        if not math.isfinite(args.spacing_scale) or args.spacing_scale <= 0:
+            parser.error("--spacing-scale must be finite and positive.")
+        _prepare(
+            args.dataset_root,
+            args.work_dir,
+            args.force_masks,
+            task_type=args.task,
+            image_resampling=args.image_resampling,
+            spacing_scale=args.spacing_scale,
+        )
         return
     if args.output is None or not 2 <= args.batches <= 250:
         parser.error("Profiling requires --output and 2 to 250 batches.")
