@@ -19,13 +19,16 @@ _AUGMENTATION_ARMS = {
     "aug_ready_fold1": 1,
     "aug_substages_fold1": 1,
 }
-_FOLDS = _CROSS_FOLD_ARMS | _LOADER_ARMS | _AUGMENTATION_ARMS
+_CENTER_ARMS = {"seed_fold0": 0, "warp_then_crop_fold1": 1, "center_output_fold1": 1}
+_FOLDS = _CROSS_FOLD_ARMS | _LOADER_ARMS | _AUGMENTATION_ARMS | _CENTER_ARMS
 _STAGING = {
     "loader_async_fold1": "async",
     "loader_sync_fold1": "sync",
     "aug_async_fold1": "aug_async",
     "aug_ready_fold1": "aug_ready",
     "aug_substages_fold1": "aug_substages",
+    "warp_then_crop_fold1": "async",
+    "center_output_fold1": "async",
 }
 _SHARED_FIELDS = (
     "split",
@@ -184,6 +187,8 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
         command += ["--fold", str(_FOLDS[name]), "--trace-jax-fit"]
         if name in _STAGING:
             command += ["--loader-stages", _STAGING[name]]
+        if name == "center_output_fold1":
+            command += ["--center-output"]
     else:
         command += ["--diagnose-jax-steps", "4"]
     print(f"Starting {name}", flush=True)
@@ -327,24 +332,20 @@ def _aligned_slow_producers(arms: dict, threshold: float = 5.0) -> dict:
     }
 
 
-def _run_loader_stages(
-    args: argparse.Namespace, cache: Path, output: Path, *, augmentation: bool = False
-) -> None:
+def _run_loader_stages(args: argparse.Namespace, cache: Path, output: Path, *, mode: str) -> None:
     arms = {}
-    path = output / (
-        "jax_augmentation_readiness_comparison.json"
-        if augmentation
-        else "jax_loader_stage_comparison.json"
-    )
-    report = {
-        "arms": arms,
-        "scope": (
-            "Matched cached fits: asynchronous augmentation vs explicit CPU JAX readiness."
-            if augmentation
-            else "Matched cached fits: normal staging vs diagnostic readiness wait."
+    settings = {
+        "loader_stage": (_LOADER_ARMS, "Normal vs synchronized GPU staging."),
+        "augmentation_readiness": (
+            _AUGMENTATION_ARMS,
+            "Asynchronous vs explicitly synchronized CPU augmentation.",
         ),
+        "center_output_fit": (_CENTER_ARMS, "Warp-then-crop vs center-only output in cached fits."),
     }
-    for name in (_AUGMENTATION_ARMS if augmentation else _LOADER_ARMS):
+    arm_names, scope = settings[mode]
+    report = {"arms": arms, "scope": scope}
+    path = output / f"jax_{mode}_comparison.json"
+    for name in arm_names:
         arms[name] = _run_arm(name, args=args, cache=cache, output=output)
         path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if any(arm["returncode"] for arm in arms.values()):
@@ -377,7 +378,7 @@ def _run_loader_stages(
             if name != "seed_fold0"
         },
     }
-    if augmentation:
+    if mode == "augmentation_readiness":
         report["aligned_slow_producers"] = _aligned_slow_producers(arms)
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if (
@@ -389,6 +390,27 @@ def _run_loader_stages(
         or not all(checks["training_executable_hits"].values())
     ):
         raise RuntimeError(f"The loader-stage control checks did not pass; see {path}.")
+    if mode == "center_output_fit":
+        if arms["center_output_fold1"]["fit"].get("center_output_prototype") is not True:
+            raise RuntimeError("The center-output arm did not enable the prototype.")
+        audit = output / "center_output_batch_parity.json"
+        env = _arm_env(os.environ, "center_output_fold1", cache)
+        env["JAX_PLATFORMS"] = "cpu"
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "benchmarks.nnunet_center_fit",
+                "--work-dir",
+                str(args.work_dir / "warp_then_crop_fold1" / "medicai"),
+                "--report",
+                str(audit),
+            ],
+            check=True,
+            env=env,
+        )
+        report["batch_parity"] = _read_json(audit)
+        path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -401,6 +423,7 @@ def main() -> None:
     mode.add_argument("--cross-fold", action="store_true")
     mode.add_argument("--loader-stages", action="store_true")
     mode.add_argument("--augmentation-readiness", action="store_true")
+    mode.add_argument("--center-output-fit", action="store_true")
     args = parser.parse_args()
     args.work_dir = args.work_dir.resolve()
     args.work_dir.mkdir(parents=True, mode=0o700)
@@ -412,9 +435,14 @@ def main() -> None:
     if args.cross_fold:
         _run_cross_fold(args, cache, output)
         return
-    if args.loader_stages or args.augmentation_readiness:
-        _run_loader_stages(args, cache, output, augmentation=args.augmentation_readiness)
-        return
+    for flag, name in (
+        (args.loader_stages, "loader_stage"),
+        (args.augmentation_readiness, "augmentation_readiness"),
+        (args.center_output_fit, "center_output_fit"),
+    ):
+        if flag:
+            _run_loader_stages(args, cache, output, mode=name)
+            return
     report = {
         "arms": {},
         "scope": "Matched JAX-only compiler diagnosis on one T4, not quality parity.",

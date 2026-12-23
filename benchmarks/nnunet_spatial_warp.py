@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from benchmarks.nnunet_center_fit import _center_window, _sample_center
 from benchmarks.nnunet_paired_brats import _find_cases, _folds, _prepare_medicai, _write_json
 
 
@@ -62,22 +63,11 @@ def _kernels(affine, keys: tuple[str, ...]) -> dict:
     return kernels
 
 
-def _center_window(source: tuple[int, ...], target: tuple[int, ...]) -> tuple[slice, ...]:
-    if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
-        raise ValueError("The output patch must fit the source grid and have the same rank.")
-    starts = [(size - out) // 2 for size, out in zip(source, target)]
-    return tuple(slice(start, start + size) for start, size in zip(starts, target))
-
-
 def _center_kernels(
     affine, keys: tuple[str, ...], source: tuple[int, ...], target: tuple[int, ...]
 ) -> tuple[dict, dict]:
     """Build matched full-grid and output-window kernels for the nonseparable 3D path."""
     import jax
-    from keras import ops
-
-    from medicai.trainers.nnunet.data.augmentation.spatial import _warp_categorical_patch
-    from medicai.transforms.random.affine import _sample_batched_coordinates
 
     if len(source) != 3 or affine._is_hw_separable():
         raise ValueError("The center-output benchmark only covers the full 3D affine path.")
@@ -89,30 +79,7 @@ def _center_kernels(
         spatial_keys["normalization_mask"] = "normalization_mask_nearest"
 
     def sample(value, key, matrix):
-        if key in affine._categorical_ids:
-            return _warp_categorical_patch(
-                value[..., 0],
-                matrix[0],
-                affine._categorical_ids[key],
-                int(affine.fill_value[key]),
-                output_window=window,
-            )[..., None]
-        # Coordinates are the original full-grid indices, not a recentered affine.
-        axes = [ops.cast(ops.arange(axis.start, axis.stop), matrix.dtype) for axis in window]
-        grid = ops.stack(ops.meshgrid(*axes, indexing="ij"), axis=-1)
-        grid = ops.broadcast_to(grid, (1, *target, 3))
-        homogeneous = ops.concatenate((grid, ops.ones_like(grid[..., :1])), axis=-1)
-        coordinates = ops.einsum("bij,bdhwj->bdhwi", matrix, homogeneous)[..., :3]
-        return ops.cast(
-            _sample_batched_coordinates(
-                ops.cast(value[None], "float32"),
-                coordinates,
-                affine.interpolation[key],
-                affine.fill_mode[key],
-                affine.fill_value[key],
-            )[0],
-            value.dtype,
-        )
+        return _sample_center(affine, value, key, matrix, window=window)
 
     def one(key):
         return jax.jit(lambda inputs, matrix: sample(inputs[key], key, matrix))

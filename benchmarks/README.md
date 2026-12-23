@@ -1582,3 +1582,21 @@ choice and loader queue. Next, compare the integrated output window
 against the existing loader on a matched cached fit, including the
 same sampled inputs, categorical targets, and held-out evaluation,
 before changing defaults.
+
+#### Center-Output Matched Fit
+
+Use `--center-output-fit` with the JAX compile comparison command and
+a fresh work directory. Fold 0 seeds the cache; two fresh fold 1
+processes run warp-then-crop and center-output with identical split,
+initial parameters, schedule and augmentation draws. The center-output
+arm replaces only the full-3D spatial branch within the benchmark's
+augmentor. Intensity transforms, mirroring, target encoding, and GPU
+staging are unchanged. The diagnostic rejects other spatial paths rather
+than falling back silently.
+
+The comparison records exact training executable reuse, ordered sampler
+keys, fit wall time, input waits, and source-space holdout scores.
+An untimed CPU pass compares all image voxels within floating-point
+tolerance and all deep-supervision target voxels exactly on eight seeded
+training batches. This validation does not change trainer defaults or
+establish parity on other datasets or rank configurations.
