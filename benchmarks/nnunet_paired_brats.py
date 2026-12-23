@@ -318,7 +318,7 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     with _profile_fit(report):
         timings.start("before_first_epoch")
         timings.start("model_setup")
-        trainer = get_trainer_from_args(_DATASET, _CONFIG, 0, device=torch.device("cuda"))
+        trainer = get_trainer_from_args(_DATASET, _CONFIG, args.fold, device=torch.device("cuda"))
         trainer.num_epochs, trainer.num_iterations_per_epoch = args.epochs, args.train_steps
         trainer.num_val_iterations_per_epoch = args.val_steps
         trainer.initialize()
@@ -326,7 +326,7 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
         training, validation = trainer.do_split()
         if (
             trainer.batch_size != args.batch_size
-            or {"train": sorted(training), "val": sorted(validation)} != splits[0]
+            or {"train": sorted(training), "val": sorted(validation)} != splits[args.fold]
         ):
             raise RuntimeError("The upstream trainer did not load the paired batch size and split.")
         if (
@@ -390,8 +390,8 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     prediction_dir.mkdir()
     predictor = nnUNetPredictor(use_mirroring=False, device=torch.device("cuda"))
     start = perf_counter()
-    predictor.initialize_from_trained_model_folder(model_dir, (0,))
-    holdouts = splits[0]["val"]
+    predictor.initialize_from_trained_model_folder(model_dir, (args.fold,))
+    holdouts = splits[args.fold]["val"]
     raw_images = work / "raw" / _DATASET / "imagesTr"
     predictor.predict_from_files_sequential(
         [
@@ -688,22 +688,43 @@ def _score_case(reference_path: str, prediction_path: Path, *, upstream: bool) -
     for name, ids in _REGIONS.items():
         target, output = np.isin(truth, ids), np.isin(predicted, ids)
         overlap = int(np.count_nonzero(target & output))
-        mass = int(np.count_nonzero(target)) + int(np.count_nonzero(output))
+        reference_voxels = int(np.count_nonzero(target))
+        predicted_voxels = int(np.count_nonzero(output))
+        mass = reference_voxels + predicted_voxels
         scores[name] = {
             "Dice": 2 * overlap / mass if mass else None,
             "IoU": overlap / (mass - overlap) if mass else None,
+            "reference_voxels": reference_voxels,
+            "predicted_voxels": predicted_voxels,
+            "intersection_voxels": overlap,
         }
     return scores
 
 
-def _compare(work: Path, cases: dict, split: dict) -> dict:
+def _score_means(scores: dict) -> tuple[dict, dict]:
+    regional = {region: {} for region in _REGIONS}
+    foreground = {}
+    for metric in ("Dice", "IoU"):
+        for region in regional:
+            values = [
+                case[region][metric] for case in scores.values() if case[region][metric] is not None
+            ]
+            regional[region][metric] = float(np.mean(values)) if values else None
+        means = [region[metric] for region in regional.values() if region[metric] is not None]
+        foreground[metric] = float(np.mean(means)) if means else None
+    return regional, foreground
+
+
+def _compare(work: Path, cases: dict, split: dict, *, fold: int = 0) -> dict:
     arms = {name: _read_json(work / name / "fit.json") for name in ("upstream", "medicai")}
     one, two = arms.values()
     for key in (*_CONTROLS, "precision", "mirroring"):
         if one[key] != two[key]:
             raise ValueError(f"The comparison arms do not share {key}.")
-    if one["split"] != split or any(
-        one["gpu"][key] != two["gpu"][key] for key in ("name", "total_bytes")
+    if (
+        one["fold"] != fold
+        or one["split"] != split
+        or any(one["gpu"][key] != two["gpu"][key] for key in ("name", "total_bytes"))
     ):
         raise ValueError("The arms must use the designated holdout and the same GPU model.")
     if one.get("requested_patch_size") != two.get("requested_patch_size"):
@@ -742,20 +763,7 @@ def _compare(work: Path, cases: dict, split: dict) -> dict:
             for case in split["val"]
         }
         arm["source_scores"] = scores
-        regional_mean = {region: {} for region in _REGIONS}
-        for region in _REGIONS:
-            for metric in ("Dice", "IoU"):
-                values = [
-                    s[region][metric] for s in scores.values() if s[region][metric] is not None
-                ]
-                regional_mean[region][metric] = float(np.mean(values)) if values else None
-        arm["regional_mean"] = regional_mean
-        arm["foreground_mean"] = {}
-        for metric in ("Dice", "IoU"):
-            values = [
-                scores[metric] for scores in regional_mean.values() if scores[metric] is not None
-            ]
-            arm["foreground_mean"][metric] = float(np.mean(values)) if values else None
+        arm["regional_mean"], arm["foreground_mean"] = _score_means(scores)
     return {
         "arms": arms,
         "same_optimizer_updates": one["optimizer_updates"] == two["optimizer_updates"],
@@ -764,10 +772,117 @@ def _compare(work: Path, cases: dict, split: dict) -> dict:
     }
 
 
+def _summarize_study(folds: dict) -> dict:
+    """Score each unique holdout once and report the paired per-case Dice delta."""
+    by_arm = {"upstream": {}, "medicai": {}}
+    for comparison in folds.values():
+        arms = comparison["arms"]
+        if set(arms["upstream"]["source_scores"]) != set(arms["medicai"]["source_scores"]):
+            raise ValueError("A fold's implementations must score the same cases.")
+        for name, scores in by_arm.items():
+            additions = arms[name]["source_scores"]
+            if scores.keys() & additions.keys():
+                raise ValueError("Paired study holdouts must be disjoint.")
+            scores.update(additions)
+
+    summary = {}
+    for name, scores in by_arm.items():
+        regions, foreground = _score_means(scores)
+        summary[name] = {"regional_mean": regions, "foreground_mean": foreground}
+    deltas = {}
+    for case, reference in by_arm["upstream"].items():
+        target = by_arm["medicai"][case]
+        deltas[case] = {
+            region: (
+                target[region]["Dice"] - reference[region]["Dice"]
+                if target[region]["Dice"] is not None and reference[region]["Dice"] is not None
+                else None
+            )
+            for region in _REGIONS
+        }
+    return {
+        "case_ids": sorted(by_arm["upstream"]),
+        "arms": summary,
+        "medicai_minus_upstream_dice_by_case": deltas,
+        "same_optimizer_updates_on_all_folds": all(
+            comparison["same_optimizer_updates"] for comparison in folds.values()
+        ),
+    }
+
+
+def _run_study(args: argparse.Namespace, root: Path, cases: dict, splits: list[dict]) -> None:
+    import sys
+
+    root.mkdir(parents=True)
+    cache = root / "jax-cache"
+    cache.mkdir(mode=0o700)
+    output = args.output or root / "paired_brats_study.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    folds = {}
+    result = {
+        "folds": folds,
+        "scope": "Short, matched-geometry comparison, not matched research recipes or convergence.",
+    }
+    for fold in args.study_folds:
+        work = root / f"fold_{fold}"
+        for name in ("upstream", "medicai"):
+            env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
+            if name == "medicai":
+                env.update(
+                    KERAS_BACKEND="jax",
+                    XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                    JAX_ENABLE_COMPILATION_CACHE="true",
+                    JAX_COMPILATION_CACHE_DIR=str(cache),
+                    JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS="1",
+                )
+            command = [
+                sys.executable,
+                "-m",
+                "benchmarks.nnunet_paired_brats",
+                name,
+                "--dataset-root",
+                str(args.dataset_root),
+                "--work-dir",
+                str(work),
+                "--fold",
+                str(fold),
+                "--cases",
+                str(args.cases),
+                "--epochs",
+                str(args.epochs),
+                "--train-steps",
+                str(args.train_steps),
+                "--val-steps",
+                str(args.val_steps),
+                "--batch-size",
+                str(args.batch_size),
+                "--seed",
+                str(args.seed),
+                "--patch-size",
+                *map(str, args.patch_size),
+            ]
+            if name == "medicai":
+                command += ["--diagnose-jax-steps", "4"]
+            log = output.parent / f"paired_fold_{fold}_{name}.log"
+            print(f"Starting fold {fold}: {name}; see {log}", flush=True)
+            with log.open("w", encoding="utf-8") as stream:
+                subprocess.run(
+                    command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True
+                )
+        comparison = _compare(work, cases, splits[fold], fold=fold)
+        if not all(
+            arm["architecture_audit"]["matches_model_count"] for arm in comparison["arms"].values()
+        ):
+            raise RuntimeError(f"Architecture audit did not match the model count in fold {fold}.")
+        folds[str(fold)] = comparison
+        result["summary"] = _summarize_study(folds)
+        _write_json(output, result)
+
+
 def main() -> None:
     """Run each arm in a fresh GPU process, then compare their source-space outputs."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("upstream", "medicai", "compare"))
+    parser.add_argument("stage", choices=("upstream", "medicai", "compare", "study"))
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
@@ -779,6 +894,7 @@ def main() -> None:
     parser.add_argument("--val-steps", type=int, default=4)
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
+    parser.add_argument("--study-folds", nargs="+", type=int, choices=range(4), default=[0, 1])
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     parser.add_argument("--trace-jax-fit", action="store_true")
     parser.add_argument("--full-grid-reference", action="store_true")
@@ -793,8 +909,12 @@ def main() -> None:
         parser.error("--diagnose-jax-steps must be nonnegative.")
     if args.loader_stages:
         args.trace_jax_fit = True
-    if (args.fold or args.trace_jax_fit or args.full_grid_reference) and args.stage != "medicai":
-        parser.error("Fold selection, JAX traces, and the full-grid reference require MedicAI.")
+    if (args.trace_jax_fit or args.full_grid_reference) and args.stage != "medicai":
+        parser.error("JAX traces and the full-grid reference require MedicAI.")
+    if args.stage == "study" and (
+        args.patch_size is None or len(args.study_folds) != len(set(args.study_folds))
+    ):
+        parser.error("A study requires explicit matched geometry and distinct folds.")
     if args.trace_jax_fit:
         args.diagnose_jax_steps = args.epochs * args.train_steps
     random.seed(args.seed)
@@ -803,7 +923,13 @@ def main() -> None:
     splits = _folds(list(cases))
     root = args.work_dir.resolve()
     if args.stage == "compare":
-        _write_json(args.output or root / "paired_brats.json", _compare(root, cases, splits[0]))
+        _write_json(
+            args.output or root / "paired_brats.json",
+            _compare(root, cases, splits[args.fold], fold=args.fold),
+        )
+        return
+    if args.stage == "study":
+        _run_study(args, root, cases, splits)
         return
     work = root / args.stage
     work.mkdir(parents=True)

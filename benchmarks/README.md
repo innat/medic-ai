@@ -1626,3 +1626,32 @@ for the center-output arm and explicitly disables the optimization only
 for the full-grid reference. It verifies the actual path reported by
 each fit and repeats the seeded audit against those same production
 loader settings.
+
+[Kaggle v87](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/87)
+verified `402e42d`: all 45 tests passed. The production center-output
+loader reduced matched cached fit time from 264.85 s to 124.48 s and
+blocking training input wait from 123.07 s to 5.17 s. Both arms reused the
+same executable and completed 64 updates. All five target heads agreed
+exactly across eight audited batches (maximum image error `1.55e-5`).
+Source-space foreground Dice was 0.56179 versus 0.56165. With the input
+stall mostly removed, the next comparison revisits the upstream quality
+gap instead of tuning loader threads.
+
+#### Paired BraTS Quality Study
+
+```bash
+python -m benchmarks.nnunet_paired_brats study \
+  --dataset-root /data/brats2020 --work-dir /scratch/brats-study \
+  --patch-size 128 128 128 --study-folds 0 1 --epochs 6 --train-steps 32
+```
+
+Each implementation trains on the same split and budget per fold and
+exports its final checkpoint's predictions with mirroring disabled. The
+same scorer compares source-space masks, pooling disjoint held-out
+cases rather than averaging fold means. The report includes per-case
+Dice differences and reference, predicted, and intersection voxel
+counts to distinguish missed foreground from false positives. Actual
+optimizer update counts are reported separately from the scheduled
+budget. The network topology and data recipes are still independently
+chosen; this study tests whether the short-run gap repeats, not what
+causes it or whether it persists after convergence.

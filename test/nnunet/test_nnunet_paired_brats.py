@@ -1,7 +1,11 @@
+import json
+from types import SimpleNamespace
+
 import nibabel as nib
 import numpy as np
 import pytest
 
+from benchmarks import nnunet_paired_brats as paired
 from benchmarks.nnunet_paired_brats import (
     _audit_plain_unet,
     _compare,
@@ -10,6 +14,7 @@ from benchmarks.nnunet_paired_brats import (
     _FitTimings,
     _folds,
     _score_case,
+    _summarize_study,
     _write_json,
 )
 
@@ -52,9 +57,17 @@ def test_paired_scorer_handles_brats_label_mapping_and_spatial_geometry(tmp_path
     medicai = _volume(tmp_path / "medicai.nii.gz", [0, 1, 2, 0, 0])
     expected = _score_case(str(truth), medicai, upstream=False)
     assert _score_case(str(truth), upstream, upstream=True) == expected
-    assert expected["whole_tumor"] == {"Dice": 0.8, "IoU": 2 / 3}
-    assert expected["tumor_core"] == {"Dice": 2 / 3, "IoU": 0.5}
-    assert expected["enhancing_tumor"] == {"Dice": 0, "IoU": 0}
+    assert expected["whole_tumor"] == {
+        "Dice": 0.8,
+        "IoU": 2 / 3,
+        "reference_voxels": 3,
+        "predicted_voxels": 2,
+        "intersection_voxels": 2,
+    }
+    assert expected["tumor_core"]["Dice"] == 2 / 3
+    assert expected["tumor_core"]["IoU"] == 0.5
+    assert expected["enhancing_tumor"]["Dice"] == 0
+    assert expected["enhancing_tumor"]["predicted_voxels"] == 0
     _volume(upstream, [0, 2, 1, 0, 0], np.diag([2, 1, 1, 1]))
     with pytest.raises(ValueError, match="geometry differs"):
         _score_case(str(truth), upstream, upstream=True)
@@ -87,9 +100,85 @@ def test_paired_comparison_detects_unmatched_budget_and_reports_skipped_updates(
     for arm in result["arms"].values():
         assert arm["regional_mean"]["whole_tumor"] == {"Dice": 1, "IoU": 1}
         assert arm["regional_mean"]["enhancing_tumor"] == {"Dice": None, "IoU": None}
+    with pytest.raises(ValueError, match="designated holdout"):
+        _compare(tmp_path, cases, split, fold=1)
     _write_json(tmp_path / "medicai" / "fit.json", {**report, "batch_size": 3})
     with pytest.raises(ValueError, match="do not share batch_size"):
         _compare(tmp_path, cases, split)
+
+
+def test_study_aggregates_unique_cases_not_fold_means_and_keeps_undefined_deltas():
+    def case(score):
+        return {
+            "whole_tumor": {"Dice": score, "IoU": score},
+            "tumor_core": {"Dice": score, "IoU": score},
+            "enhancing_tumor": {"Dice": None, "IoU": None},
+        }
+
+    first = {
+        "same_optimizer_updates": True,
+        "arms": {
+            "upstream": {"source_scores": {"a": case(1)}},
+            "medicai": {"source_scores": {"a": case(0.5)}},
+        },
+    }
+    second = {
+        "same_optimizer_updates": False,
+        "arms": {
+            "upstream": {"source_scores": {"b": case(0), "c": case(0)}},
+            "medicai": {"source_scores": {"b": case(0), "c": case(0)}},
+        },
+    }
+    summary = _summarize_study({"0": first, "1": second})
+    assert summary["case_ids"] == ["a", "b", "c"]
+    assert summary["arms"]["upstream"]["foreground_mean"]["Dice"] == pytest.approx(1 / 3)
+    assert summary["medicai_minus_upstream_dice_by_case"]["a"]["tumor_core"] == -0.5
+    assert summary["medicai_minus_upstream_dice_by_case"]["a"]["enhancing_tumor"] is None
+    assert not summary["same_optimizer_updates_on_all_folds"]
+    with pytest.raises(ValueError, match="disjoint"):
+        _summarize_study({"0": first, "1": first})
+
+
+def test_study_routes_both_implementations_to_each_fold(tmp_path, monkeypatch):
+    args = SimpleNamespace(
+        output=tmp_path / "results" / "paired.json",
+        study_folds=[0, 1],
+        dataset_root=tmp_path / "source",
+        cases=12,
+        epochs=6,
+        train_steps=32,
+        val_steps=4,
+        batch_size=2,
+        seed=19,
+        patch_size=[128, 128, 128],
+    )
+    root = tmp_path / "work"
+    calls = []
+
+    def run(command, *, env, stdout, stderr, check):
+        name = command[3]
+        fold = command[command.index("--fold") + 1]
+        assert command[command.index("--work-dir") + 1] == str(root / f"fold_{fold}")
+        assert command[command.index("--epochs") + 1] == "6"
+        if name == "medicai":
+            assert env["JAX_COMPILATION_CACHE_DIR"] == str(root / "jax-cache")
+        calls.append((fold, name))
+
+    def compare(work, cases, split, *, fold):
+        assert work.name == f"fold_{fold}"
+        scores = {
+            case: {region: {"Dice": 1, "IoU": 1} for region in paired._REGIONS}
+            for case in split["val"]
+        }
+        arm = {"source_scores": scores, "architecture_audit": {"matches_model_count": True}}
+        return {"arms": {"upstream": arm, "medicai": arm}, "same_optimizer_updates": True}
+
+    monkeypatch.setattr(paired.subprocess, "run", run)
+    monkeypatch.setattr(paired, "_compare", compare)
+    paired._run_study(args, root, {}, [{"val": ["a"]}, {"val": ["b"]}])
+    assert calls == [("0", "upstream"), ("0", "medicai"), ("1", "upstream"), ("1", "medicai")]
+    report = json.loads(args.output.read_text())
+    assert report["summary"]["case_ids"] == ["a", "b"]
 
 
 def test_matched_geometry_checks_planned_strides():
