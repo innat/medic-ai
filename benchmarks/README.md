@@ -1731,3 +1731,34 @@ training steps still differ in topology, loss, optimizer, metrics, and
 scalar logging; the timings isolate the device-side workload, not the
 framework alone. Do not subtract forward-only latency from the full
 step to estimate backward cost because the compiled graphs differ.
+
+[Kaggle v90](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/90)
+verified `806be37`: all 18 tests passed, and both arms applied all 16
+timed updates on matching inputs and geometry.
+
+| Device-resident timing on T4 | Upstream | MedicAI |
+| --- | ---: | ---: |
+| Median warm forward-only call | 0.220 s | 0.220 s |
+| Median warm training step | 0.672 s | 1.077 s |
+| First training call (includes cold JAX compilation) | 2.33 s | 185.49 s |
+
+The steady-state gap survives input staging, but forward-only time is
+nearly identical. The device-resident result isolates the native
+training step as a whole, not its loss, gradients, metrics, or optimizer
+individually.
+
+#### Resident Gradient Controls
+
+Add `--decompose-training` to all stages and run an additional
+`medicai_no_metrics` process before `compare`. The gradient probes return
+parameter gradients without applying updates. One runs the native
+deep-supervision loss and loss scaling. The other uses a shared
+FP32 mean-square objective on the unactivated full-resolution logits,
+with no auxiliary loss or optimizer work. Native network topology
+and backend are not matched by this control.
+
+The separate MedicAI ablation omits foreground training metrics but
+keeps the default optimizer and loss, including Keras loss tracking.
+The comparison checks its starting weights and input digests against
+the MedicAI control. These are independently timed workloads, not
+additive components of the compiled training step.

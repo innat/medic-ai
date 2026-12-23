@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import keras
 import numpy as np
 import pytest
@@ -6,6 +8,7 @@ from benchmarks.nnunet_paired_brats import _write_json
 from benchmarks.nnunet_resident_step import (
     _compare,
     _jax_calls,
+    _jax_gradient_probes,
     _make_torch_targets,
     _measure,
     _read_batches,
@@ -67,11 +70,41 @@ def test_keras_resident_step_updates_native_jax_state():
         batches = jax.device_put([(image, target), (image * 2, target)])
         model = keras.Sequential([keras.Input((3,)), keras.layers.Dense(1)])
         model.compile(optimizer="sgd", loss="mse", jit_compile=True)
-        train, ready, updates, forward = _jax_calls(model, batches)
+        train, ready, updates, forward, _ = _jax_calls(model, batches)
         result = _measure(train, ready, batches=2, warmup=1, steps=2, updates=updates)
         result_forward = _measure(forward, jax.block_until_ready, batches=2, warmup=1, steps=2)
     assert updates() == 3 and result["timed_optimizer_updates"] == 2
     assert len(result_forward["samples_seconds"]) == 2
+
+
+def test_jax_gradient_probes_do_not_apply_optimizer_updates():
+    if keras.config.backend() != "jax":
+        pytest.skip("The resident benchmark uses JAX gradients.")
+    import jax
+
+    class LogitModel(keras.Model):
+        def __init__(self):
+            super().__init__()
+            self.head = keras.layers.Dense(1)
+
+        def call(self, image, training=False, return_logits=False):
+            logits = self.head(image)
+            return logits if return_logits else keras.ops.sigmoid(logits)
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        image = np.ones((2, 3), dtype=np.float32)
+        targets = np.zeros((2, 1), dtype=np.float32)
+        batches = jax.device_put([(image, targets)])
+        model = LogitModel()
+        model(batches[0][0])
+        model.compile(loss="binary_crossentropy", optimizer="sgd", jit_compile=True)
+        train, ready, updates, _, state = _jax_calls(model, batches)
+        ready(train(0))
+        result = _jax_gradient_probes(model, batches, state(), SimpleNamespace(warmup=1, steps=2))
+
+    assert updates() == 1
+    assert set(result) == {"native_loss_gradient", "common_logits_gradient"}
+    assert all(row["gradient_tensors"] == 2 and row["timed_calls"] == 2 for row in result.values())
 
 
 def test_upstream_targets_keep_region_channels_and_use_nearest_exact_centers():

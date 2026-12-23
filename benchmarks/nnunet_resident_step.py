@@ -106,6 +106,7 @@ def _jax_calls(model, batches):
         train_ready,
         lambda: int(state[2][iteration]),
         lambda i: forward(state[0], state[1], batches[i][0]),
+        lambda: state,
     )
 
 
@@ -156,6 +157,88 @@ def _prepare(args, cases, root: Path) -> None:
     _write_json(root / "prepared.json", report)
 
 
+def _gradient_measure(call, ready, args, count: int) -> dict:
+    result = _measure(call, ready, batches=count, warmup=args.warmup, steps=args.steps)
+    objective, gradients = call(0)
+    ready((objective, gradients))
+    result["checked_loss"] = float(objective)
+    result["gradient_tensors"] = sum(value is not None for value in gradients)
+    if not np.isfinite(result["checked_loss"]) or not result["gradient_tensors"]:
+        raise RuntimeError("The gradient probe did not return a finite objective and gradients.")
+    return result
+
+
+def _jax_gradient_probes(model, batches, state, args) -> dict:
+    import jax
+    import jax.numpy as jnp
+
+    weights, variables, optimizer, metrics = state
+
+    def native_loss(params, other, opt, metric_state, batch):
+        x, y = batch
+        loss, aux = model.compute_loss_and_updates(
+            params, other, metric_state, x, y, None, training=True, optimizer_variables=opt
+        )
+        return loss, aux[0]
+
+    def common_loss(params, other, image):
+        logits, _ = model.stateless_call(params, other, image, training=True, return_logits=True)
+        return 128.0 * jnp.mean(jnp.square(logits.astype(jnp.float32)))
+
+    native = jax.jit(jax.value_and_grad(native_loss, has_aux=True))
+    common = jax.jit(jax.value_and_grad(common_loss))
+
+    def with_native_loss(index):
+        (_, unscaled), grads = native(weights, variables, optimizer, metrics, batches[index])
+        return unscaled, grads
+
+    return {
+        "native_loss_gradient": _gradient_measure(
+            with_native_loss, jax.block_until_ready, args, len(batches)
+        ),
+        "common_logits_gradient": _gradient_measure(
+            lambda i: common(weights, variables, batches[i][0]),
+            jax.block_until_ready,
+            args,
+            len(batches),
+        ),
+    }
+
+
+def _torch_gradient_probes(trainer, batches, device, args) -> dict:
+    import torch
+
+    params = tuple(trainer.network.parameters())
+
+    def with_native_loss(index):
+        batch = batches[index]
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = trainer.loss(trainer.network(batch["data"]), batch["target"])
+        scaled = trainer.grad_scaler.scale(loss) if trainer.grad_scaler is not None else loss
+        return loss.detach(), torch.autograd.grad(scaled, params, allow_unused=True)
+
+    def with_common_loss(index):
+        with torch.autocast("cuda", dtype=torch.float16):
+            logits = trainer.network(batches[index]["data"])
+        loss = 128.0 * logits.float().square().mean()
+        return loss.detach(), torch.autograd.grad(loss, params, allow_unused=True)
+
+    def ready(_):
+        torch.cuda.synchronize(device)
+
+    result = {
+        "native_loss_gradient": _gradient_measure(with_native_loss, ready, args, len(batches))
+    }
+    trainer.set_deep_supervision_enabled(False)
+    try:
+        result["common_logits_gradient"] = _gradient_measure(
+            with_common_loss, ready, args, len(batches)
+        )
+    finally:
+        trainer.set_deep_supervision_enabled(True)
+    return result
+
+
 def _medicai(args, root: Path, batches: list, report: dict) -> None:
     import jax
     import keras
@@ -170,10 +253,11 @@ def _medicai(args, root: Path, batches: list, report: dict) -> None:
     start = perf_counter()
     pipeline = nnUNetPipeline(root / "source", intensity_augmentation=True)
     pipeline.set_configuration(_CONFIG)
-    pipeline.compile(jit_compile=True)
+    disable_metrics = args.stage == "medicai_no_metrics"
+    pipeline.compile(jit_compile=True, **({"metrics": []} if disable_metrics else {}))
     model = pipeline._compiled_trainer.model
     resident = jax.device_put(batches, device)
-    train, ready, updates, forward = _jax_calls(model, resident)
+    train, ready, updates, forward, state = _jax_calls(model, resident)
     report.update(
         backend=f"jax {jax.__version__}",
         model_parameters=model.count_params(),
@@ -181,6 +265,15 @@ def _medicai(args, root: Path, batches: list, report: dict) -> None:
         target_shapes={name: value.shape for name, value in resident[0][1].items()},
         setup_seconds=perf_counter() - start,
     )
+    if args.decompose_training:
+        report["initial_weights"] = [_array_digest(value) for value in model.get_weights()]
+        configured = pipeline._compiled_trainer.metrics
+        metrics = (
+            [item for group in configured.values() for item in group]
+            if isinstance(configured, dict)
+            else configured
+        )
+        report["training_metrics"] = [item.name for item in metrics]
     with _profile_fit(report):
         report["training_step"] = _measure(
             train,
@@ -197,6 +290,8 @@ def _medicai(args, root: Path, batches: list, report: dict) -> None:
             warmup=args.warmup,
             steps=args.steps,
         )
+        if args.decompose_training and not disable_metrics:
+            report.update(_jax_gradient_probes(model, resident, state(), args))
 
 
 def _upstream(args, root: Path, cases: dict, batches: list, report: dict) -> None:
@@ -270,11 +365,13 @@ def _upstream(args, root: Path, cases: dict, batches: list, report: dict) -> Non
                 warmup=args.warmup,
                 steps=args.steps,
             )
+            if args.decompose_training:
+                report.update(_torch_gradient_probes(trainer, resident, device, args))
     finally:
         hook.remove()
 
 
-def _compare(root: Path) -> dict:
+def _compare(root: Path, *, decompose: bool = False) -> dict:
     arms = {name: _read_json(root / f"{name}.json") for name in ("upstream", "medicai")}
     one, two = arms.values()
     for key in ("inputs", "effective_geometry", "precision", "fold"):
@@ -286,6 +383,30 @@ def _compare(root: Path) -> dict:
         for key in ("timed_calls", "warmup_calls"):
             if one[stage][key] != two[stage][key]:
                 raise ValueError(f"The resident-step arms use different {key}.")
+    if decompose:
+        ablation = _read_json(root / "medicai_no_metrics.json")
+        for key in (
+            "inputs",
+            "effective_geometry",
+            "precision",
+            "fold",
+            "initial_weights",
+            "model_parameters",
+        ):
+            if ablation[key] != two[key]:
+                raise ValueError(f"Removing metrics unexpectedly changed {key}.")
+        if any(ablation["gpu"][key] != two["gpu"][key] for key in ("name", "total_bytes")):
+            raise ValueError("The metric ablation used a different GPU model.")
+        if not two["training_metrics"] or ablation["training_metrics"]:
+            raise ValueError(
+                "The metric ablation did not remove only the configured training metrics."
+            )
+        for stage in ("native_loss_gradient", "common_logits_gradient", "training_step"):
+            control = ablation if stage == "training_step" else one
+            for key in ("timed_calls", "warmup_calls"):
+                if control[stage][key] != two[stage][key]:
+                    raise ValueError(f"Mismatched budget for {stage}.")
+        arms["medicai_no_metrics"] = ablation
     return {
         "arms": arms,
         "scope": "Same GPU and resident patches; native topology, loss, metrics, and optimizer.",
@@ -295,7 +416,9 @@ def _compare(root: Path) -> dict:
 def main() -> None:
     """Prepare patches on CPU, then measure each implementation in a fresh GPU process."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare", "medicai", "upstream", "compare"))
+    parser.add_argument(
+        "stage", choices=("prepare", "medicai", "medicai_no_metrics", "upstream", "compare")
+    )
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
@@ -305,13 +428,17 @@ def main() -> None:
     parser.add_argument("--batches", type=int, default=2)
     parser.add_argument("--warmup", type=int, default=4)
     parser.add_argument("--steps", type=int, default=16)
+    parser.add_argument("--decompose-training", action="store_true")
     args = parser.parse_args()
     if args.cases < 4 or min(args.batches, args.warmup, args.steps, *args.patch_size) < 1:
         parser.error("Use at least four cases and positive batch, warmup, step, and patch sizes.")
     args.seed, args.batch_size = 19, 2
     root = args.work_dir.resolve()
     if args.stage == "compare":
-        _write_json(args.output or root / "resident_steps.json", _compare(root))
+        _write_json(
+            args.output or root / "resident_steps.json",
+            _compare(root, decompose=args.decompose_training),
+        )
         return
     if args.stage == "prepare":
         _prepare(args, _find_cases(args.dataset_root.resolve(), args.cases), root)
@@ -321,7 +448,7 @@ def main() -> None:
     if prepared["inputs"] != digests or prepared["fold"] != args.fold:
         raise ValueError("The prepared input audit or fold differs from the requested run.")
     report = {"inputs": digests, "fold": args.fold, "precision": "mixed_float16"}
-    if args.stage == "medicai":
+    if args.stage in ("medicai", "medicai_no_metrics"):
         _medicai(args, root, batches, report)
     else:
         _upstream(args, root, _find_cases(args.dataset_root.resolve(), args.cases), batches, report)
