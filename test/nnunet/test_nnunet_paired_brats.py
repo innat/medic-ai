@@ -2,7 +2,15 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_paired_brats import _compare, _find_cases, _folds, _score_case, _write_json
+from benchmarks.nnunet_paired_brats import (
+    _compare,
+    _effective_patch,
+    _find_cases,
+    _FitTimings,
+    _folds,
+    _score_case,
+    _write_json,
+)
 
 
 def _volume(path, labels, affine=None):
@@ -74,9 +82,75 @@ def test_paired_comparison_detects_unmatched_budget_and_reports_skipped_updates(
         _write_json(out.parent / "fit.json", {**report, "optimizer_updates": updates})
     result = _compare(tmp_path, cases, split)
     assert not result["same_optimizer_updates"]
+    assert result["same_effective_geometry"] is None
     for arm in result["arms"].values():
         assert arm["regional_mean"]["whole_tumor"] == {"Dice": 1, "IoU": 1}
         assert arm["regional_mean"]["enhancing_tumor"] == {"Dice": None, "IoU": None}
     _write_json(tmp_path / "medicai" / "fit.json", {**report, "batch_size": 3})
     with pytest.raises(ValueError, match="do not share batch_size"):
         _compare(tmp_path, cases, split)
+
+
+def test_matched_geometry_checks_planned_strides():
+    native = [128, 160, 112]
+    strides = [(1, 1, 1), (2, 2, 2), (2, 2, 1)]
+    assert _effective_patch(native, strides, None) == native
+    assert _effective_patch(native, strides, [128, 128, 128]) == [128, 128, 128]
+    with pytest.raises(ValueError, match="not divisible by planned strides"):
+        _effective_patch(native, strides, [127, 128, 128])
+
+
+def test_paired_comparison_requires_effective_geometry_when_requested(tmp_path):
+    split = {"train": ["train"], "val": ["held"]}
+    report = {
+        "split": split,
+        "fold": 0,
+        "configuration": "3d_fullres",
+        "batch_size": 2,
+        "epochs": 2,
+        "train_steps": 2,
+        "val_steps": 1,
+        "seed": 19,
+        "optimizer_updates": 4,
+        "precision": "mixed_float16",
+        "mirroring": False,
+        "requested_patch_size": [128] * 3,
+        "gpu": {"name": "Tesla T4", "total_bytes": 16 * 2**30},
+    }
+    for arm, spacing in (("upstream", [1, 1, 1]), ("medicai", [1.25, 1, 1])):
+        _write_json(
+            tmp_path / arm / "fit.json",
+            {**report, "effective_geometry": {"patch_size": [128] * 3, "spacing": spacing}},
+        )
+    with pytest.raises(ValueError, match="same effective patch and spacing"):
+        _compare(tmp_path, {}, split)
+
+
+def test_fit_timing_keeps_cold_batch_separate_and_ignores_validation_between_epochs():
+    now = 0
+    timers = _FitTimings(clock=lambda: now)
+    timers.start("before_first_epoch")
+    now = 10
+    timers.train_epoch_start()
+    now = 20
+    timers.next_batch("training_batch_interval")
+    now = 22
+    timers.next_batch("training_batch_interval")
+    timers.validation_start()
+    now = 34
+    timers.next_batch("validation_batch_interval")
+    timers.stop("validation_epoch")
+    now = 50
+    timers.train_epoch_start()
+    now = 53
+    timers.next_batch("training_batch_interval")
+
+    report = timers.summary()
+    assert report["before_first_epoch"]["first_seconds"] == 10
+    assert report["training_batch_interval"] == {
+        "count": 3,
+        "total_seconds": 15,
+        "first_seconds": 10,
+        "median_after_first_seconds": 2.5,
+    }
+    assert report["validation_epoch"]["total_seconds"] == 12

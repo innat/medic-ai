@@ -1220,3 +1220,15 @@ comparison; these logs do not isolate compilation from other startup work.
 With different native plans, recipes, and execution modes on one short fold,
 the measured gaps do not establish which component explains them or how they
 will change with longer training.
+
+For a tighter comparison, pass `--patch-size 128 128 128` to both arms and
+`compare`. The benchmark checks that the patch is compatible with each
+network's planned strides and rejects mismatched effective patches or
+spacings. Model topology and preprocessing/augmentation recipes are still
+selected independently; this is a matched-geometry workflow comparison.
+
+`fit_phases` reports wall time before epoch zero, model and data setup,
+training and patch-validation batch intervals, validation epochs, and model
+checkpoint saves. Phase timings overlap and should not be summed. In
+particular, the first batch interval can include input preparation, tracing,
+compilation, and execution. No GPU synchronization is added per batch.

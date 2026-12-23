@@ -8,8 +8,11 @@ import random
 import shutil
 import subprocess
 from contextlib import contextmanager
+from functools import wraps
 from importlib.metadata import version
+from math import prod
 from pathlib import Path
+from statistics import median
 from threading import Event, Thread
 from time import perf_counter
 from unittest.mock import patch
@@ -75,6 +78,77 @@ def _find_cases(root: Path, count: int) -> dict:
                 raise FileNotFoundError(f"No NIfTI file found for {stem}.")
         cases[case_id] = {"image": files[:-1], "label": files[-1]}
     return cases
+
+
+class _FitTimings:
+    """Collect host-visible timings without inserting GPU synchronization per batch."""
+
+    def __init__(self, clock=perf_counter):
+        self.clock = clock
+        self.started = {}
+        self.samples = {}
+
+    def start(self, name: str) -> None:
+        self.started[name] = self.clock()
+
+    def stop(self, name: str) -> None:
+        self.samples.setdefault(name, []).append(self.clock() - self.started.pop(name))
+
+    def next_batch(self, name: str) -> None:
+        now = self.clock()
+        self.samples.setdefault(name, []).append(now - self.started[name])
+        self.started[name] = now
+
+    def train_epoch_start(self) -> None:
+        if "before_first_epoch" in self.started:
+            self.stop("before_first_epoch")
+        self.start("training_batch_interval")
+
+    def validation_start(self) -> None:
+        self.start("validation_epoch")
+        self.start("validation_batch_interval")
+
+    def wrap(self, name, fn):
+        @wraps(fn)
+        def timed(*args, **kwargs):
+            self.start(name)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                self.stop(name)
+
+        return timed
+
+    def after(self, fn, callback):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            callback()
+            return result
+
+        return wrapped
+
+    def summary(self) -> dict:
+        return {
+            name: {
+                "count": len(values),
+                "total_seconds": sum(values),
+                "first_seconds": values[0],
+                "median_after_first_seconds": median(values[1:]) if len(values) > 1 else None,
+            }
+            for name, values in self.samples.items()
+        }
+
+
+def _effective_patch(native: list[int], strides: list, requested: list[int] | None) -> list[int]:
+    if requested is None:
+        return list(native)
+    factors = [prod(axis) for axis in zip(*strides, strict=True)] if strides else [1] * len(native)
+    if len(requested) != len(factors) or any(
+        size < 1 or size % factor for size, factor in zip(requested, factors, strict=True)
+    ):
+        raise ValueError(f"Patch {requested} is not divisible by planned strides {factors}.")
+    return list(requested)
 
 
 @contextmanager
@@ -158,7 +232,6 @@ def _prepare_upstream(work: Path, cases: dict, splits: list[dict]):
     for command in (
         ["nnUNetv2_extract_fingerprint", "-d", "901", "-np", "2", "--verify_dataset_integrity"],
         ["nnUNetv2_plan_experiment", "-d", "901"],
-        ["nnUNetv2_preprocess", "-d", "901", "-c", _CONFIG, "-np", "2"],
     ):
         subprocess.run(command, check=True)
 
@@ -185,27 +258,64 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     plan = _read_json(plan_file)
     config = plan["configurations"][_CONFIG]
     report["native_plan"] = {key: config[key] for key in ("batch_size", "patch_size", "spacing")}
+    config["patch_size"] = _effective_patch(
+        config["patch_size"], config["architecture"]["arch_kwargs"]["strides"], args.patch_size
+    )
     config["batch_size"] = args.batch_size
+    report["effective_geometry"] = {key: config[key] for key in ("patch_size", "spacing")}
     _write_json(plan_file, plan)
+    subprocess.run(["nnUNetv2_preprocess", "-d", "901", "-c", _CONFIG, "-np", "2"], check=True)
     _write_json(preprocessed / "splits_final.json", splits)
     report["preparation_seconds"] = perf_counter() - start
 
+    timings = _FitTimings()
     with _profile_fit(report):
+        timings.start("before_first_epoch")
+        timings.start("model_setup")
         trainer = get_trainer_from_args(_DATASET, _CONFIG, 0, device=torch.device("cuda"))
         trainer.num_epochs, trainer.num_iterations_per_epoch = args.epochs, args.train_steps
         trainer.num_val_iterations_per_epoch = args.val_steps
         trainer.initialize()
+        timings.stop("model_setup")
         training, validation = trainer.do_split()
         if (
             trainer.batch_size != args.batch_size
             or {"train": sorted(training), "val": sorted(validation)} != splits[0]
         ):
             raise RuntimeError("The upstream trainer did not load the paired batch size and split.")
+        if (
+            list(trainer.configuration_manager.patch_size)
+            != report["effective_geometry"]["patch_size"]
+        ):
+            raise RuntimeError("The upstream trainer did not use the planned patch size.")
         updates = []
         hook = trainer.optimizer.register_step_post_hook(lambda *_: updates.append(None))
-        trainer.run_training()
-        hook.remove()
+        try:
+            with patch.multiple(
+                trainer,
+                get_dataloaders=timings.wrap("data_setup", trainer.get_dataloaders),
+                on_train_epoch_start=timings.after(
+                    trainer.on_train_epoch_start, timings.train_epoch_start
+                ),
+                train_step=timings.after(
+                    trainer.train_step, lambda: timings.next_batch("training_batch_interval")
+                ),
+                on_validation_epoch_start=timings.after(
+                    trainer.on_validation_epoch_start, timings.validation_start
+                ),
+                validation_step=timings.after(
+                    trainer.validation_step, lambda: timings.next_batch("validation_batch_interval")
+                ),
+                on_validation_epoch_end=timings.after(
+                    trainer.on_validation_epoch_end, lambda: timings.stop("validation_epoch")
+                ),
+                save_checkpoint=timings.wrap("checkpoint_save", trainer.save_checkpoint),
+            ):
+                trainer.run_training()
+        finally:
+            hook.remove()
         torch.cuda.synchronize()
+    report["fit_phases"] = timings.summary()
     report.update(
         optimizer_updates=len(updates),
         implementation_version=version("nnunetv2"),
@@ -273,21 +383,41 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         "patch_size": config.patch_size,
         "spacing": config.target_spacing or plan.target_spacing,
     }
+    config.patch_size = _effective_patch(
+        config.patch_size, config.pool_op_kernel_sizes, args.patch_size
+    )
+    report["effective_geometry"] = {
+        "patch_size": config.patch_size,
+        "spacing": config.target_spacing or plan.target_spacing,
+    }
     config.batch_size = args.batch_size
     plan.to_json(pipeline.plan_path)
     pipeline.set_configuration(_CONFIG)
     pipeline.preprocess(configurations=_CONFIG, num_workers=1)
     report["preparation_seconds"] = perf_counter() - start
 
+    timings = _FitTimings()
+
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             report.update(training_batches=0, validation_batches=0)
 
+        def on_epoch_begin(self, epoch, logs=None):
+            timings.train_epoch_start()
+
         def on_train_batch_end(self, batch, logs=None):
+            timings.next_batch("training_batch_interval")
             report["training_batches"] += 1
 
+        def on_test_begin(self, logs=None):
+            timings.validation_start()
+
         def on_test_batch_end(self, batch, logs=None):
+            timings.next_batch("validation_batch_interval")
             report["validation_batches"] += 1
+
+        def on_test_end(self, logs=None):
+            timings.stop("validation_epoch")
 
         def on_train_end(self, logs=None):
             report["optimizer_updates"] = int(
@@ -295,7 +425,17 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
             )
             report["model_parameters"] = self.model.count_params()
 
-    with _profile_fit(report):
+    with (
+        _profile_fit(report),
+        patch.object(pipeline, "compile", timings.wrap("model_setup", pipeline.compile)),
+        patch.object(
+            pipeline, "_build_datasets", timings.wrap("data_setup", pipeline._build_datasets)
+        ),
+        patch.object(
+            keras.Model, "save_weights", timings.wrap("checkpoint_save", keras.Model.save_weights)
+        ),
+    ):
+        timings.start("before_first_epoch")
         pipeline.compile(jit_compile=True)
         with patch.multiple(
             pipeline_module,
@@ -309,6 +449,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                 verbose=2,
                 callbacks=[PerFoldFactory(Audit)],
             )
+    report["fit_phases"] = timings.summary()
     if len(history["loss"]) != args.epochs or not np.isfinite(history["loss"]).all():
         raise RuntimeError("The MedicAI arm did not complete the scheduled finite training epochs.")
     if (report["training_batches"], report["validation_batches"]) != (
@@ -317,13 +458,16 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     ):
         raise RuntimeError("The MedicAI arm did not consume the scheduled batch counts.")
     (run_path,) = pipeline.output_path.rglob("training_run.json")
-    metadata = _read_json(run_path)["run_metadata"]
+    run = _read_json(run_path)
+    metadata = run["run_metadata"]
     if (
         metadata["batch_size"] != args.batch_size
         or {"train": metadata["fold_train_cases"], "val": metadata["fold_validation_cases"]}
         != splits[0]
     ):
         raise RuntimeError("The MedicAI trainer did not load the paired batch size and split.")
+    if run["network_config"]["patch_size"] != report["effective_geometry"]["patch_size"]:
+        raise RuntimeError("The MedicAI trainer did not use the planned patch size.")
     report.update(
         implementation_version=version("medicai"),
         backend_version=jax.__version__,
@@ -375,9 +519,33 @@ def _compare(work: Path, cases: dict, split: dict) -> dict:
         one["gpu"][key] != two["gpu"][key] for key in ("name", "total_bytes")
     ):
         raise ValueError("The arms must use the designated holdout and the same GPU model.")
+    if one.get("requested_patch_size") != two.get("requested_patch_size"):
+        raise ValueError("The comparison arms do not share the requested patch size.")
+    requested = one.get("requested_patch_size")
+    geometry = one.get("effective_geometry")
+    same_geometry = None if geometry is None else geometry == two.get("effective_geometry")
+    if requested is not None and (
+        not same_geometry or geometry.get("patch_size") != requested or not geometry.get("spacing")
+    ):
+        raise ValueError(
+            "The requested matched geometry requires the same effective patch and spacing."
+        )
     for name, arm in arms.items():
         if not 0 < arm["optimizer_updates"] <= arm["epochs"] * arm["train_steps"]:
             raise ValueError(f"Unexpected optimizer update count for {name}.")
+        if "fit_phases" in arm:
+            expected_counts = {
+                "before_first_epoch": 1,
+                "training_batch_interval": arm["epochs"] * arm["train_steps"],
+                "validation_batch_interval": arm["epochs"] * arm["val_steps"],
+                "validation_epoch": arm["epochs"],
+            }
+            phases = arm["fit_phases"]
+            if any(
+                phases.get(phase, {}).get("count") != count
+                for phase, count in expected_counts.items()
+            ) or not phases.get("checkpoint_save"):
+                raise ValueError(f"Incomplete fit timings for {name}.")
         scores = {
             case: _score_case(
                 cases[case]["label"],
@@ -404,7 +572,8 @@ def _compare(work: Path, cases: dict, split: dict) -> dict:
     return {
         "arms": arms,
         "same_optimizer_updates": one["optimizer_updates"] == two["optimizer_updates"],
-        "scope": "One bounded native-planner pilot, not evidence of quality or memory parity.",
+        "same_effective_geometry": same_geometry,
+        "scope": "One bounded pilot, not evidence of quality or memory parity.",
     }
 
 
@@ -418,6 +587,7 @@ def main() -> None:
     parser.add_argument("--cases", type=int, default=12)
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--patch-size", type=int, nargs=3, metavar=("D", "H", "W"))
     parser.add_argument("--train-steps", type=int, default=32)
     parser.add_argument("--val-steps", type=int, default=4)
     parser.add_argument("--seed", type=int, default=19)
@@ -440,6 +610,7 @@ def main() -> None:
         "configuration": _CONFIG,
         "precision": "mixed_float16",
         "mirroring": False,
+        "requested_patch_size": args.patch_size,
         **{key: getattr(args, key) for key in _CONTROLS[3:]},
     }
     run = _run_upstream if args.stage == "upstream" else _run_medicai
