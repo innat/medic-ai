@@ -282,7 +282,7 @@ def _prepare_upstream(work: Path, cases: dict, splits: list[dict]):
         subprocess.run(command, check=True)
 
 
-def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+def _set_upstream_paths(work: Path) -> None:
     os.environ.update(
         nnUNet_raw=str(work / "raw"),
         nnUNet_preprocessed=str(work / "cache"),
@@ -290,14 +290,9 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
         nnUNet_n_proc_DA="4",
         nnUNet_compile="false",
     )
-    import torch
-    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
-    from nnunetv2.run.run_training import get_trainer_from_args
 
-    if torch.cuda.device_count() != 1:
-        raise RuntimeError("The paired comparison requires exactly one visible CUDA GPU.")
-    torch.manual_seed(args.seed)
-    start = perf_counter()
+
+def _prepare_upstream_plan(args, work: Path, cases: dict, splits: list[dict], report: dict):
     _prepare_upstream(work, cases, splits)
     preprocessed = work / "cache" / _DATASET
     plan_file = preprocessed / "nnUNetPlans.json"
@@ -310,6 +305,20 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     config["batch_size"] = args.batch_size
     report["effective_geometry"] = {key: config[key] for key in ("patch_size", "spacing")}
     _write_json(plan_file, plan)
+    return config, preprocessed
+
+
+def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+    _set_upstream_paths(work)
+    import torch
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+    from nnunetv2.run.run_training import get_trainer_from_args
+
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError("The paired comparison requires exactly one visible CUDA GPU.")
+    torch.manual_seed(args.seed)
+    start = perf_counter()
+    config, preprocessed = _prepare_upstream_plan(args, work, cases, splits, report)
     subprocess.run(["nnUNetv2_preprocess", "-d", "901", "-c", _CONFIG, "-np", "2"], check=True)
     _write_json(preprocessed / "splits_final.json", splits)
     report["preparation_seconds"] = perf_counter() - start

@@ -1710,3 +1710,24 @@ versus 177.33 s upstream. Median later batch intervals were 1.10 s
 and 0.78 s. The next performance comparison should separate device
 step cost from input and startup using already-prepared batches,
 without changing the training objective based on these short fits.
+
+#### Paired Device-Resident Steps
+
+`benchmarks.nnunet_resident_step` runs four stages: `prepare` on JAX CPU,
+then `upstream` and `medicai` in separate single-GPU processes, then
+`compare`. Pass the same `--dataset-root` and fresh `--work-dir` to all
+four. Defaults match the v89 fold 3 plans: 24 cases, 128-cubed patches,
+batch size 2. Two prepared BraTS batches are cycled after copying them
+to the GPU. The comparison checks image and final-target digests before
+reporting timings. Auxiliary targets follow each implementation's
+native network scales and can differ in shape.
+
+Both implementations time a synchronized forward-only call and their
+native training step, with four untimed warmup calls and 16 timed calls
+per phase. The first call is recorded separately and may include
+compilation. The timed loop excludes case reads, preprocessing,
+augmentation, input transfer, validation and checkpointing. Native
+training steps still differ in topology, loss, optimizer, metrics, and
+scalar logging; the timings isolate the device-side workload, not the
+framework alone. Do not subtract forward-only latency from the full
+step to estimate backward cost because the compiled graphs differ.
