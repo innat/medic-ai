@@ -1429,3 +1429,28 @@ lists batches blocked for at least five seconds. A Keras step can be
 waiting for an upcoming prefetched batch, not the one it will use.
 Producer durations can overlap across reader threads or with model work;
 they cannot be added to consumer wait to explain total fit time.
+
+[Kaggle v82](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/82)
+verified `fbbcfe7` on one T4. All 35 tests passed. The two cached fits
+staged the same ordered sampler keys, hit the same executable, completed
+64 updates each, and produced nearly identical source-space foreground
+Dice (0.56196 and 0.56195).
+
+| Fold 1 training measurement | Normal staging | Explicit device readiness |
+| --- | ---: | ---: |
+| Fit wall time | 262.91 s | 261.78 s |
+| Total input wait | 126.91 s | 130.59 s |
+| Blocking Grain adapter reads | 125.73 s | 126.27 s |
+| Device staging submission | 0.79 s | 0.71 s |
+| Explicit device readiness wait | Not measured | 2.81 s |
+| Steps waiting at least 5 s for input | 10 | 10 |
+
+The slow step positions matched across both arms. For the 11 producer
+batches read during those 10 slow steps in the normal arm, 183.75 of
+223.45 summed producer seconds fell after the augmentation call
+returned, compared with 12.97 s for case loading and 5.35 s for cropping
+and padding. These are overlapping producer times, not fit wall time.
+The post-augmentation timer includes pending JAX work, NumPy conversion,
+and label cleanup. The next probe should time explicit augmentation
+readiness and NumPy conversion separately from region and padding
+cleanup before changing the augmentation recipe or prefetch settings.
