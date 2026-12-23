@@ -1232,3 +1232,26 @@ training and patch-validation batch intervals, validation epochs, and model
 checkpoint saves. Phase timings overlap and should not be summed. In
 particular, the first batch interval can include input preparation, tracing,
 compilation, and execution. No GPU synchronization is added per batch.
+
+[Kaggle v77](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/77)
+verified `d1516e5` on one T4. All seven notebook tests passed, and both arms
+completed 64 updates using 128 x 128 x 128 patches at 1 mm isotropic spacing.
+
+| Metric | Upstream PyTorch | MedicAI JAX |
+| --- | ---: | ---: |
+| Before first epoch | 5.44 s | 85.88 s |
+| First training batch interval | 5.93 s | 241.27 s |
+| Median remaining training batch interval | 0.73 s | 1.11 s |
+| Checkpoint saves, total | 0.82 s | 0.99 s |
+| Fit wall time | 63.50 s | 405.42 s |
+| Peak sampled device memory | 7.02 GiB | 9.58 GiB |
+| Foreground mean Dice | 0.352 | 0.252 |
+| Whole tumor Dice | 0.567 | 0.601 |
+| Tumor core Dice | 0.490 | 0.111 |
+| Enhancing tumor Dice | 0.000 | 0.046 |
+
+Startup and the first training batch accounted for about 316 s of the 342 s
+fit-time difference. This localizes the gap to those phases without attributing
+it to compilation alone. Matching patch geometry did not remove the tumor-core
+Dice gap in this short fold. Model topology, data recipes, and execution modes
+still differ, so this does not establish a cause or predict convergence.
