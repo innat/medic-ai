@@ -8,16 +8,36 @@ from time import perf_counter
 from weakref import ref
 
 
+class _SamplerNumpy:
+    """Wrap just the sampler's NumPy binding, not the shared NumPy module."""
+
+    def __init__(self, module, asarray, where):
+        self._module = module
+        self.asarray = asarray
+        self.where = where
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+
 class LoaderStageProbe:
     """Observe Grain producers and Keras staging on their respective threads."""
 
     def __init__(
-        self, *, device_ready: Callable | None = None, clock: Callable[[], float] = perf_counter
+        self,
+        *,
+        device_ready: Callable | None = None,
+        augmentation_ready: Callable | None = None,
+        split_augmentation: bool = False,
+        clock: Callable[[], float] = perf_counter,
     ) -> None:
         self._clock = clock
         self._device_ready = device_ready
+        self._augmentation_ready = augmentation_ready
+        self._split_augmentation = split_augmentation
         self._batch = ContextVar("producer", default=None)
         self._read = ContextVar("consumer", default=None)
+        self._augmentor = ContextVar("augmentor", default=None)
         self._produced = {}
 
     @contextmanager
@@ -74,6 +94,7 @@ class LoaderStageProbe:
             patch = fn(*args, **kwargs)
             end = self._clock()
             after_augmentation = row.pop("_augmentation_returned", None)
+            row.pop("_conversion_ids", None)
             row["patch_seconds"] = end - start
             if after_augmentation is not None:
                 # Includes the sampler's NumPy materialization, region encoding and cleanup.
@@ -86,7 +107,7 @@ class LoaderStageProbe:
         @wraps(fn)
         def wrapped(*args, **kwargs):
             batch = self._batch.get()
-            if batch is None:
+            if batch is None or (patch and not batch["patches"]):
                 return fn(*args, **kwargs)
             row = batch["patches"][-1] if patch else batch
             start = self._clock()
@@ -96,6 +117,75 @@ class LoaderStageProbe:
             if name == "augmentation_call_seconds":
                 row["_augmentation_returned"] = end
             return value
+
+        return wrapped
+
+    def _augmentation(self, fn):
+        timed = self._producer_stage("augmentation_call_seconds", fn)
+
+        @wraps(fn)
+        def wrapped(augmentor, *args, **kwargs):
+            batch = self._batch.get()
+            if batch is None:
+                return fn(augmentor, *args, **kwargs)
+            row = batch["patches"][-1]
+            token = self._augmentor.set(augmentor)
+            try:
+                value = timed(augmentor, *args, **kwargs)
+            finally:
+                self._augmentor.reset(token)
+            if self._augmentation_ready is not None:
+                start = self._clock()
+                self._augmentation_ready(value)
+                row["augmentation_readiness_seconds"] = self._clock() - start
+            row["_conversion_ids"] = {id(array) for array in value}
+            return value
+
+        return wrapped
+
+    def _compose(self, fn):
+        @wraps(fn)
+        def wrapped(compose, *args, **kwargs):
+            augmentor = self._augmentor.get()
+            if augmentor is None:
+                return fn(compose, *args, **kwargs)
+            if compose is augmentor.transform:
+                stage = "spatial_chain"
+            elif compose is augmentor.patch_transform:
+                stage = "image_and_flip_chain"
+            else:
+                return fn(compose, *args, **kwargs)
+            row = self._batch.get()["patches"][-1]
+            start = self._clock()
+            result = fn(compose, *args, **kwargs)
+            returned = self._clock()
+            row[f"{stage}_call_seconds"] = returned - start
+            if self._split_augmentation:
+                self._augmentation_ready(result.data)
+                row[f"{stage}_readiness_seconds"] = self._clock() - returned
+            return result
+
+        return wrapped
+
+    def _materialize(self, fn):
+        @wraps(fn)
+        def wrapped(array, *args, **kwargs):
+            batch = self._batch.get()
+            if batch is None:
+                return fn(array, *args, **kwargs)
+            row = batch["patches"][-1]
+            pending = row.get("_conversion_ids")
+            key = id(array)
+            if pending is None or key not in pending:
+                return fn(array, *args, **kwargs)
+            pending.remove(key)
+            start = self._clock()
+            result = fn(array, *args, **kwargs)
+            row["numpy_conversion_seconds"] = row.get("numpy_conversion_seconds", 0.0) + (
+                self._clock() - start
+            )
+            row["numpy_conversion_calls"] = row.get("numpy_conversion_calls", 0) + 1
+            return result
 
         return wrapped
 
@@ -154,7 +244,9 @@ class LoaderStageProbe:
         from keras.src.trainers.data_adapters.grain_dataset_adapter import GrainDatasetAdapter
 
         from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
+        from medicai.trainers.nnunet.data.sampling import dataset as sampling
         from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+        from medicai.transforms import Compose
 
         with ExitStack() as hooks:
             hooks.enter_context(
@@ -184,9 +276,26 @@ class LoaderStageProbe:
                 patch.object(
                     AugmentationPipeline,
                     "__call__",
-                    self._producer_stage(
-                        "augmentation_call_seconds", AugmentationPipeline.__call__
+                    self._augmentation(AugmentationPipeline.__call__),
+                )
+            )
+            hooks.enter_context(patch.object(Compose, "__call__", self._compose(Compose.__call__)))
+            hooks.enter_context(
+                patch.object(
+                    sampling,
+                    "np",
+                    _SamplerNumpy(
+                        sampling.np,
+                        self._materialize(sampling.np.asarray),
+                        self._producer_stage("padding_cleanup_seconds", sampling.np.where),
                     ),
+                )
+            )
+            hooks.enter_context(
+                patch.object(
+                    sampling,
+                    "_encode_regions",
+                    self._producer_stage("region_encoding_seconds", sampling._encode_regions),
                 )
             )
             hooks.enter_context(
@@ -212,11 +321,9 @@ def summarize_loader_steps(steps: list[dict]) -> dict:
     adapters = [event for read in reads for event in read["adapter_reads"]]
     staging = [event for read in reads for event in read["device_staging_calls"]]
     producers = [event["producer"] for event in adapters if "producer" in event]
-    patches = [patch for batch in producers for patch in batch["patches"]]
     return {
         "step_reads": len(reads),
         "adapter_reads": len(adapters),
-        "matched_producers": len(producers),
         "staging_calls": len(staging),
         "adapter_next_seconds": sum(event["adapter_next_seconds"] for event in adapters),
         "device_submission_seconds": sum(event["submission_seconds"] for event in staging),
@@ -225,7 +332,19 @@ def summarize_loader_steps(steps: list[dict]) -> dict:
             if staging and all("readiness_wait_seconds" in event for event in staging)
             else None
         ),
+        **summarize_producers(producers),
+    }
+
+
+def summarize_producers(producers: list[dict]) -> dict:
+    """Aggregate producer work for a selected set of sampler batches."""
+    patches = [patch for batch in producers for patch in batch["patches"]]
+    augmented = [patch for patch in patches if "after_augmentation_seconds" in patch]
+    return {
+        "matched_producers": len(producers),
         "producer_seconds": sum(batch["producer_seconds"] for batch in producers),
+        "augmented_patches": len(augmented),
+        "numpy_conversion_calls": sum(patch.get("numpy_conversion_calls", 0) for patch in patches),
         "batch_assembly_seconds": sum(batch["batch_assembly_seconds"] for batch in producers),
         "target_pyramid_seconds": sum(
             batch.get("target_pyramid_seconds", 0) for batch in producers
@@ -237,6 +356,23 @@ def summarize_loader_steps(steps: list[dict]) -> dict:
                 "crop_and_pad_seconds",
                 "augmentation_call_seconds",
                 "after_augmentation_seconds",
+                "numpy_conversion_seconds",
+                "padding_cleanup_seconds",
+                "region_encoding_seconds",
+                "spatial_chain_call_seconds",
+                "image_and_flip_chain_call_seconds",
+            )
+        },
+        **{
+            name: (
+                sum(patch[name] for patch in augmented if name in patch)
+                if any(name in patch for patch in augmented)
+                else None
+            )
+            for name in (
+                "augmentation_readiness_seconds",
+                "spatial_chain_readiness_seconds",
+                "image_and_flip_chain_readiness_seconds",
             )
         },
     }

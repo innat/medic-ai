@@ -8,13 +8,25 @@ import subprocess
 import sys
 from pathlib import Path
 
-from benchmarks.nnunet_loader_stages import summarize_loader_steps
+from benchmarks.nnunet_loader_stages import summarize_loader_steps, summarize_producers
 
 _ARMS = ("cold", "warm_cache", "cold_no_autotune")
 _CROSS_FOLD_ARMS = {"seed_fold0": 0, "cached_fold1": 1, "cold_fold1": 1}
 _LOADER_ARMS = {"seed_fold0": 0, "loader_async_fold1": 1, "loader_sync_fold1": 1}
-_FOLDS = _CROSS_FOLD_ARMS | _LOADER_ARMS
-_STAGING = {"loader_async_fold1": "async", "loader_sync_fold1": "sync"}
+_AUGMENTATION_ARMS = {
+    "seed_fold0": 0,
+    "aug_async_fold1": 1,
+    "aug_ready_fold1": 1,
+    "aug_substages_fold1": 1,
+}
+_FOLDS = _CROSS_FOLD_ARMS | _LOADER_ARMS | _AUGMENTATION_ARMS
+_STAGING = {
+    "loader_async_fold1": "async",
+    "loader_sync_fold1": "sync",
+    "aug_async_fold1": "aug_async",
+    "aug_ready_fold1": "aug_ready",
+    "aug_substages_fold1": "aug_substages",
+}
 _SHARED_FIELDS = (
     "split",
     "fold",
@@ -273,50 +285,106 @@ def _loader_stalls(steps: list[dict], *, threshold: float = 5.0) -> dict:
     }
 
 
-def _staged_batch_keys(fit: dict, phase: str) -> list[tuple[int, int]]:
+def _producer_key(producer: dict) -> tuple[int, int]:
+    return producer["seed"], producer["batch_index"]
+
+
+def _staged_producers(steps: list[dict]) -> list[dict]:
     return [
-        (event["producer"]["seed"], event["producer"]["batch_index"])
-        for step in fit[f"jax_{phase}_step_probe"]
+        event["producer"]
+        for step in steps
         for read in step["loader_reads"]
         for event in read["adapter_reads"]
     ]
 
 
-def _run_loader_stages(args: argparse.Namespace, cache: Path, output: Path) -> None:
+def _staged_batch_keys(fit: dict, phase: str) -> list[tuple[int, int]]:
+    return [_producer_key(row) for row in _staged_producers(fit[f"jax_{phase}_step_probe"])]
+
+
+def _aligned_slow_producers(arms: dict, threshold: float = 5.0) -> dict:
+    normal = arms["aug_async_fold1"]["fit"]["jax_training_step_probe"]
+    selected = set(
+        _producer_key(row)
+        for row in _staged_producers(
+            [step for step in normal if step["input_wait_seconds"] >= threshold]
+        )
+    )
+    return {
+        "baseline_input_wait_threshold_seconds": threshold,
+        "baseline_producer_keys": sorted(selected),
+        "arms": {
+            name: summarize_producers(
+                [
+                    row
+                    for row in _staged_producers(arm["fit"]["jax_training_step_probe"])
+                    if _producer_key(row) in selected
+                ]
+            )
+            for name, arm in arms.items()
+            if name != "seed_fold0"
+        },
+    }
+
+
+def _run_loader_stages(
+    args: argparse.Namespace, cache: Path, output: Path, *, augmentation: bool = False
+) -> None:
     arms = {}
-    path = output / "jax_loader_stage_comparison.json"
+    path = output / (
+        "jax_augmentation_readiness_comparison.json"
+        if augmentation
+        else "jax_loader_stage_comparison.json"
+    )
     report = {
         "arms": arms,
-        "scope": "Matched cached fits: normal staging vs diagnostic readiness wait.",
+        "scope": (
+            "Matched cached fits: asynchronous augmentation vs explicit CPU JAX readiness."
+            if augmentation
+            else "Matched cached fits: normal staging vs diagnostic readiness wait."
+        ),
     }
-    for name in _LOADER_ARMS:
+    for name in (_AUGMENTATION_ARMS if augmentation else _LOADER_ARMS):
         arms[name] = _run_arm(name, args=args, cache=cache, output=output)
         path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if any(arm["returncode"] for arm in arms.values()):
         raise RuntimeError(f"A loader-stage arm failed; see {path}.")
-    seed, normal, sync = arms.values()
+    seed, normal, *diagnostics = arms.values()
     checks = report["checks"] = {
         "distinct_seed_holdouts": _distinct_holdouts(seed["fit"], normal["fit"]),
         "seed_control_differences": _compare_controls(
             seed["fit"], normal["fit"], different_folds=True
         ),
-        "fold1_control_differences": _compare_controls(normal["fit"], sync["fit"]),
-        "fold1_same_optimizer_updates": normal["fit"]["optimizer_updates"]
-        == sync["fit"]["optimizer_updates"],
+        "fold1_control_differences": sorted(
+            {
+                difference
+                for arm in diagnostics
+                for difference in _compare_controls(normal["fit"], arm["fit"])
+            }
+        ),
+        "fold1_same_optimizer_updates": all(
+            normal["fit"]["optimizer_updates"] == arm["fit"]["optimizer_updates"]
+            for arm in diagnostics
+        ),
         "fold1_same_staged_batch_keys": all(
-            _staged_batch_keys(normal["fit"], phase) == _staged_batch_keys(sync["fit"], phase)
+            _staged_batch_keys(normal["fit"], phase) == _staged_batch_keys(arm["fit"], phase)
+            for arm in diagnostics
             for phase in ("training", "validation")
         ),
         "training_executable_hits": {
-            name: _reused_executable(seed["train_step_log"], arms[name]["train_step_log"])
-            for name in _STAGING
+            name: _reused_executable(seed["train_step_log"], arm["train_step_log"])
+            for name, arm in arms.items()
+            if name != "seed_fold0"
         },
     }
+    if augmentation:
+        report["aligned_slow_producers"] = _aligned_slow_producers(arms)
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if (
         not checks["distinct_seed_holdouts"]
         or checks["seed_control_differences"]
         or checks["fold1_control_differences"]
+        or not checks["fold1_same_optimizer_updates"]
         or not checks["fold1_same_staged_batch_keys"]
         or not all(checks["training_executable_hits"].values())
     ):
@@ -332,6 +400,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cross-fold", action="store_true")
     mode.add_argument("--loader-stages", action="store_true")
+    mode.add_argument("--augmentation-readiness", action="store_true")
     args = parser.parse_args()
     args.work_dir = args.work_dir.resolve()
     args.work_dir.mkdir(parents=True, mode=0o700)
@@ -343,8 +412,8 @@ def main() -> None:
     if args.cross_fold:
         _run_cross_fold(args, cache, output)
         return
-    if args.loader_stages:
-        _run_loader_stages(args, cache, output)
+    if args.loader_stages or args.augmentation_readiness:
+        _run_loader_stages(args, cache, output, augmentation=args.augmentation_readiness)
         return
     report = {
         "arms": {},

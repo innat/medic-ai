@@ -1,5 +1,6 @@
 import gc
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from weakref import ref
 
 import numpy as np
@@ -104,3 +105,73 @@ def test_unused_keras_probe_batch_does_not_retain_a_host_array():
     gc.collect()
     assert weak_image() is None
     assert not probe._produced
+
+
+@pytest.mark.parametrize("mode", ["async", "aug-ready", "substage-ready"])
+def test_augmentation_readiness_conversion_and_cleanup_are_separate(mode):
+    now = 0
+    sync_calls = []
+    point = SimpleNamespace(transform=object(), patch_transform=object())
+
+    def ready(value):
+        nonlocal now
+        sync_calls.append(value)
+        now += 7
+
+    probe = LoaderStageProbe(
+        augmentation_ready=ready if mode != "async" else None,
+        split_augmentation=mode == "substage-ready",
+        clock=lambda: now,
+    )
+
+    def chain(compose):
+        nonlocal now
+        now += 3 if compose is point.transform else 5
+        return SimpleNamespace(data={"image": compose})
+
+    traced_chain = probe._compose(chain)
+    image, label = object(), object()
+
+    def augment(obj):
+        traced_chain(obj.transform)
+        traced_chain(obj.patch_transform)
+        return image, label
+
+    def asarray(value):
+        nonlocal now
+        now += 2
+        return value
+
+    def cleanup():
+        nonlocal now
+        now += 4
+
+    traced_augment = probe._augmentation(augment)
+    traced_conversion = probe._materialize(asarray)
+    traced_cleanup = probe._producer_stage("padding_cleanup_seconds", cleanup)
+
+    def sample_patch():
+        traced_augment(point)
+        stray = object()
+        assert traced_conversion(stray) is stray
+        assert traced_conversion(image) is image
+        assert traced_conversion(label) is label
+        traced_cleanup()
+
+    row = {"patches": []}
+    token = probe._batch.set(row)
+    try:
+        probe._patch(sample_patch)()
+    finally:
+        probe._batch.reset(token)
+    patch = row["patches"][0]
+    assert patch["numpy_conversion_calls"] == 2
+    assert patch["numpy_conversion_seconds"] == 4
+    assert patch["padding_cleanup_seconds"] == 4
+    assert patch["spatial_chain_call_seconds"] == 3
+    assert patch["image_and_flip_chain_call_seconds"] == 5
+    assert patch["after_augmentation_seconds"] == (10 if mode == "async" else 17)
+    assert patch.get("augmentation_readiness_seconds") == (None if mode == "async" else 7)
+    assert patch.get("spatial_chain_readiness_seconds") == (7 if mode == "substage-ready" else None)
+    assert len(sync_calls) == {"async": 0, "aug-ready": 1, "substage-ready": 3}[mode]
+    assert "_conversion_ids" not in patch

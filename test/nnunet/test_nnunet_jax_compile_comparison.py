@@ -9,6 +9,7 @@ import pytest
 from benchmarks import nnunet_jax_compile_comparison as compile_comparison
 from benchmarks.nnunet_jax_compile_comparison import (
     _SHARED_FIELDS,
+    _aligned_slow_producers,
     _arm_env,
     _compare_controls,
     _cross_fold_checks,
@@ -130,6 +131,33 @@ def test_trace_reports_per_epoch_input_waits_and_not_just_first_batch():
     assert second["slowest_steps"][0]["batch"] == 2
     assert second["input_wait_seconds"] == 12
     assert second["outside_step_seconds"] == 2
+
+
+def test_slow_producers_align_by_sampler_key_even_when_stall_positions_move():
+    def step(index, wait, producer_seconds):
+        producer = {
+            "seed": 19,
+            "batch_index": index,
+            "producer_seconds": producer_seconds,
+            "batch_assembly_seconds": producer_seconds,
+            "patches": [],
+        }
+        return {
+            "input_wait_seconds": wait,
+            "loader_reads": [{"adapter_reads": [{"producer": producer}]}],
+        }
+
+    normal, diagnostic = [step(0, 0, 1), step(1, 8, 9)], [step(0, 9, 10), step(1, 0, 3)]
+    result = _aligned_slow_producers(
+        {
+            "seed_fold0": {},
+            "aug_async_fold1": {"fit": {"jax_training_step_probe": normal}},
+            "aug_ready_fold1": {"fit": {"jax_training_step_probe": diagnostic}},
+        }
+    )
+    assert result["baseline_producer_keys"] == [(19, 1)]
+    assert result["arms"]["aug_async_fold1"]["producer_seconds"] == 9
+    assert result["arms"]["aug_ready_fold1"]["producer_seconds"] == 3
 
 
 def test_cross_fold_cold_control_gets_an_empty_independent_cache(tmp_path, monkeypatch):

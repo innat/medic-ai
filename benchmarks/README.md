@@ -1454,3 +1454,22 @@ The post-augmentation timer includes pending JAX work, NumPy conversion,
 and label cleanup. The next probe should time explicit augmentation
 readiness and NumPy conversion separately from region and padding
 cleanup before changing the augmentation recipe or prefetch settings.
+
+#### Augmentation Readiness
+
+Use `--augmentation-readiness` with a fresh work directory. Fold 0 seeds
+the cache. Three fold 1 processes then use the same sampler keys: normal
+asynchronous augmentation, a readiness wait only at augmentation exit,
+and a wait at the output of each spatial and intensity-plus-mirroring
+chain as well as at augmentation exit. GPU batch staging stays
+asynchronous in all three. In the normal arm NumPy conversion can wait
+for queued JAX work; in the exit-wait arm it measures conversion after
+the outputs are ready.
+
+`jax_augmentation_readiness_comparison.json` records conversion and label
+cleanup separately and compares producer costs for the same sampler keys
+that stalled the asynchronous arm, even if a diagnostic run stalls at
+different positions. A chain's call time can include tracing and any
+blocking that happens before its output is returned. The explicit
+readiness arms change scheduling and are attribution probes, not
+throughput baselines.

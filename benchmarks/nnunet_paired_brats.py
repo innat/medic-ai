@@ -459,7 +459,13 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     timings = _FitTimings()
     loader_probe = (
         LoaderStageProbe(
-            device_ready=jax.block_until_ready if args.loader_stages == "sync" else None
+            device_ready=jax.block_until_ready if args.loader_stages == "sync" else None,
+            augmentation_ready=(
+                jax.block_until_ready
+                if args.loader_stages in ("aug_ready", "aug_substages")
+                else None
+            ),
+            split_augmentation=args.loader_stages == "aug_substages",
         )
         if args.loader_stages
         else None
@@ -604,6 +610,15 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                     or not summary["adapter_reads"]
                 ):
                     raise RuntimeError(f"The {phase} loader trace did not match sampled batches.")
+                if args.loader_stages.startswith("aug_") and phase == "training":
+                    expected_patches = summary["matched_producers"] * args.batch_size
+                    if (
+                        summary["augmented_patches"] != expected_patches
+                        or summary["numpy_conversion_calls"] != 2 * expected_patches
+                    ):
+                        raise RuntimeError(
+                            "The loader trace did not match augmented patch outputs."
+                        )
     (run_path,) = pipeline.output_path.rglob("training_run.json")
     run = _read_json(run_path)
     metadata = run["run_metadata"]
@@ -756,7 +771,9 @@ def main() -> None:
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     parser.add_argument("--trace-jax-fit", action="store_true")
-    parser.add_argument("--loader-stages", choices=("async", "sync"))
+    parser.add_argument(
+        "--loader-stages", choices=("async", "sync", "aug_async", "aug_ready", "aug_substages")
+    )
     parser.add_argument("--audit-initial-weights", action="store_true")
     args = parser.parse_args()
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
