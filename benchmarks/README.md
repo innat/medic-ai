@@ -1600,3 +1600,24 @@ An untimed CPU pass compares all image voxels within floating-point
 tolerance and all deep-supervision target voxels exactly on eight seeded
 training batches. This validation does not change trainer defaults or
 establish parity on other datasets or rank configurations.
+
+[Kaggle v86](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/86)
+verified `62c3590` on one T4: all 38 tests passed. Both cached fold 1
+fits reused the same training executable, had identical ordered
+sampler keys, and completed 64 optimizer updates. The untimed audit
+matched all five target heads exactly on all eight sampled batches.
+Maximum absolute image error was `1.55e-5`, within the audit tolerance.
+
+| Cached fold 1 | Warp then crop | Center output |
+| --- | ---: | ---: |
+| Fit wall time | 270.10 s | 125.44 s |
+| Blocking training input wait | 134.12 s | 4.99 s |
+| Steps waiting at least 5 s for input | 12 | 0 |
+| Median training batch interval after the first | 1.16 s | 1.12 s |
+| Source-space foreground Dice | 0.56162 | 0.56160 |
+
+The center-output arm cut fit wall time by about 54% on this workload.
+Most of the gain came from removing input stalls, not making the
+compiled model step faster. This supports integrating the full-3D path
+for JAX first, with unsupported layouts and other backends retaining
+the existing warp path. The benchmark itself does not change defaults.
