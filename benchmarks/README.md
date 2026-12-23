@@ -1655,3 +1655,27 @@ optimizer update counts are reported separately from the scheduled
 budget. The network topology and data recipes are still independently
 chosen; this study tests whether the short-run gap repeats, not what
 causes it or whether it persists after convergence.
+
+[Kaggle v88](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/88)
+verified `4b8b50f` on one T4: all 25 tests passed. Each fit was
+scheduled for 192 updates. Both upstream fits and MedicAI fold 0
+completed 192; MedicAI fold 1 completed 191.
+
+| Source-space Dice across six held-out cases | Upstream | MedicAI |
+| --- | ---: | ---: |
+| Foreground mean | 0.677 | 0.711 |
+| Whole tumor | 0.682 | 0.724 |
+| Tumor core | 0.668 | 0.710 |
+| Enhancing tumor | 0.682 | 0.700 |
+
+The earlier tumor-core deficit did not repeat: MedicAI was higher on
+both fold means and on five of six cases. Across the six cases, it had
+94,019 versus 111,090 missed core voxels, but 11,157 versus 8,485 false
+positive core voxels. These pooled counts describe the tradeoff; the
+Dice table averages cases, not voxels.
+
+MedicAI was still slower: the cached fold 1 fit took 277.50 s versus
+165.40 s, with median later batch intervals of 1.03 s versus 0.71 s.
+Fold 0 was cold (470.84 s versus 163.55 s), including 203.55 s of JAX
+compilation. The study supports repeating on more cases, not changing
+the loss or claiming superiority from six holdouts.
