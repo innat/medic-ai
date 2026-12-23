@@ -1686,3 +1686,27 @@ from v88's six, but remains a BraTS20 study, not external validation.
 The JSON reports higher/lower/tied case counts and median paired Dice
 differences, plus pooled precision and recall separately from mean
 per-case Dice. Undefined Dice and empty denominators remain undefined.
+
+[Kaggle v89](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/89)
+verified `3241d34` on one T4: all 25 tests passed, the 12 holdouts
+were disjoint from v88, and all four fits completed 192 updates.
+
+| Source-space Dice across 12 new holdouts | Upstream | MedicAI |
+| --- | ---: | ---: |
+| Foreground mean | 0.709 | 0.733 |
+| Whole tumor | 0.753 | 0.786 |
+| Tumor core | 0.694 | 0.724 |
+| Enhancing tumor | 0.681 | 0.688 |
+
+MedicAI's tumor-core mean was higher on both folds and its per-case
+score was higher on 7 of 12 cases. Pooled core recall increased from
+0.474 to 0.566, while precision fell from 0.869 to 0.831. This
+replicates v88's fewer misses/more false positives tradeoff within
+BraTS20; it does not establish general quality parity or identify a
+causal recipe difference.
+
+On fold 3, MedicAI reused the training executable but took 292.27 s
+versus 177.33 s upstream. Median later batch intervals were 1.10 s
+and 0.78 s. The next performance comparison should separate device
+step cost from input and startup using already-prepared batches,
+without changing the training objective based on these short fits.
