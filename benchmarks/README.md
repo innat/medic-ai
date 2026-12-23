@@ -1174,3 +1174,27 @@ verified its four source modalities and label before scoring, and mirrored
 passed 280 tests each on TensorFlow and PyTorch (two GPU-only checks were
 deselected per backend). The regressions cover changed images, labels and
 geometry, and reject configuration comparisons with different recorded images.
+
+#### Paired Upstream And MedicAI BraTS Pilot
+
+`benchmarks.nnunet_paired_brats` runs upstream nnU-Net v2.8.1 and MedicAI
+in separate processes on the same single GPU, then scores both against the
+original NIfTI masks with one scorer. The default pilot uses BraTS20 training
+cases 001-012 with cases 001, 005, and 009 held out. It matches fold, batch
+size (2), planned training steps (2 epochs x 32), patch-validation steps
+(4 per epoch), and no test-time mirroring. The shared seed does not imply
+identical model initialization or augmentation randomness.
+
+Each arm keeps its native planned patch size and spacing, and reports those
+alongside observed optimizer updates. Upstream uses its stock preprocessing
+and augmentation with eager PyTorch; MedicAI uses cubic-spline preprocessing,
+intensity augmentation, and JAX JIT. Both use mixed-float16 training. Reported
+memory is total device usage sampled by NVML during fit (including backend
+reservations), not an allocator counter or an isolated tensor requirement.
+Output includes fit wall time and per-case source-space Dice and IoU by
+region. A two-epoch, single-fold pilot is not a quality or memory parity study.
+
+Run `upstream`, `medicai`, then `compare` as separate invocations of
+`python -m benchmarks.nnunet_paired_brats`, using the same `--dataset-root`
+and fresh `--work-dir` each time. Select one CUDA device; the MedicAI arm
+requires `KERAS_BACKEND=jax` and `XLA_PYTHON_CLIENT_PREALLOCATE=false`.

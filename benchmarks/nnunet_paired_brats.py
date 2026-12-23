@@ -1,0 +1,451 @@
+"""Run a bounded paired comparison of upstream and MedicAI nnU-Net on BraTS20."""
+
+import argparse
+import gzip
+import json
+import os
+import random
+import shutil
+import subprocess
+from contextlib import contextmanager
+from importlib.metadata import version
+from pathlib import Path
+from threading import Event, Thread
+from time import perf_counter
+from unittest.mock import patch
+
+import nibabel as nib
+import numpy as np
+
+_DATASET = "Dataset901_BraTS2020Paired"
+_CONFIG = "3d_fullres"
+_MODALITIES = ("t1", "t1ce", "t2", "flair")
+_REGIONS = {"whole_tumor": [1, 2, 4], "tumor_core": [1, 4], "enhancing_tumor": [4]}
+_FROM_UPSTREAM = np.array([0, 2, 1, 4], dtype=np.uint8)
+_CONTROLS = (
+    "fold",
+    "split",
+    "configuration",
+    "batch_size",
+    "epochs",
+    "train_steps",
+    "val_steps",
+    "seed",
+)
+
+
+def _folds(case_ids: list[str]) -> list[dict]:
+    if len(case_ids) < 4 or len(set(case_ids)) != len(case_ids):
+        raise ValueError("The paired run needs at least four distinct BraTS cases.")
+    return [
+        {"train": sorted(set(case_ids) - set(case_ids[i::4])), "val": case_ids[i::4]}
+        for i in range(4)
+    ]
+
+
+def _read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _find_cases(root: Path, count: int) -> dict:
+    ids = [f"BraTS20_Training_{i:03d}" for i in range(1, count + 1)]
+    candidates = [path.parent for path in root.rglob(ids[0]) if path.is_dir()]
+    if (root / ids[0]).is_dir():
+        candidates.append(root)
+    matches = {parent.resolve() for parent in candidates if all((parent / i).is_dir() for i in ids)}
+    if len(matches) != 1:
+        raise ValueError(f"Expected one BraTS20 training root for {count} cases, found {matches}.")
+    folder = matches.pop()
+    cases = {}
+    for case_id in ids:
+        files = []
+        for suffix in (*_MODALITIES, "seg"):
+            stem = f"{case_id}_{suffix}"
+            for extension in (".nii.gz", ".nii"):
+                path = folder / case_id / (stem + extension)
+                if path.is_file():
+                    files.append(str(path))
+                    break
+            else:
+                raise FileNotFoundError(f"No NIfTI file found for {stem}.")
+        cases[case_id] = {"image": files[:-1], "label": files[-1]}
+    return cases
+
+
+@contextmanager
+def _profile_fit(report: dict):
+    # Compare sampled total device usage, not framework-specific allocator counters.
+    import pynvml as nvml
+
+    nvml.nvmlInit()
+    try:
+        handle = nvml.nvmlDeviceGetHandleByIndex(0)
+        name = nvml.nvmlDeviceGetName(handle)
+        first = nvml.nvmlDeviceGetMemoryInfo(handle)
+        samples = [int(first.used)]
+        stop = Event()
+
+        def sample():
+            while not stop.wait(0.2):
+                samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+
+        monitor = Thread(target=sample, daemon=True)
+        monitor.start()
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            report["fit_seconds"] = perf_counter() - start
+            stop.set()
+            monitor.join()
+        samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+        report["gpu"] = {
+            "name": name.decode() if isinstance(name, bytes) else name,
+            "total_bytes": int(first.total),
+            "baseline_device_bytes": samples[0],
+            "peak_sampled_device_bytes": max(samples),
+            "memory_samples": len(samples),
+            "sample_interval_seconds": 0.2,
+        }
+    finally:
+        nvml.nvmlShutdown()
+
+
+def _prepare_upstream(work: Path, cases: dict, splits: list[dict]):
+    from nnunetv2.dataset_conversion.Dataset137_BraTS21 import (
+        copy_BraTS_segmentation_and_convert_labels_to_nnUNet,
+    )
+
+    raw = work / "raw" / _DATASET
+    images, labels = raw / "imagesTr", raw / "labelsTr"
+    images.mkdir(parents=True)
+    labels.mkdir()
+    for case_id, case in cases.items():
+        for index, source in enumerate(case["image"]):
+            output = images / f"{case_id}_{index:04d}.nii.gz"
+            if source.endswith(".nii.gz"):
+                shutil.copyfile(source, output)
+            else:
+                with (
+                    Path(source).open("rb") as stream,
+                    gzip.open(output, "wb", compresslevel=1) as gz,
+                ):
+                    shutil.copyfileobj(stream, gz)
+        copy_BraTS_segmentation_and_convert_labels_to_nnUNet(
+            case["label"], str(labels / f"{case_id}.nii.gz")
+        )
+    _write_json(
+        raw / "dataset.json",
+        {
+            "channel_names": dict(enumerate(_MODALITIES)),
+            "labels": {
+                "background": 0,
+                "whole_tumor": [1, 2, 3],
+                "tumor_core": [2, 3],
+                "enhancing_tumor": [3],
+            },
+            "numTraining": len(cases),
+            "file_ending": ".nii.gz",
+            "regions_class_order": [1, 2, 3],
+        },
+    )
+    _write_json(raw / "splits_final.json", splits)
+    for command in (
+        ["nnUNetv2_extract_fingerprint", "-d", "901", "-np", "2", "--verify_dataset_integrity"],
+        ["nnUNetv2_plan_experiment", "-d", "901"],
+        ["nnUNetv2_preprocess", "-d", "901", "-c", _CONFIG, "-np", "2"],
+    ):
+        subprocess.run(command, check=True)
+
+
+def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+    os.environ.update(
+        nnUNet_raw=str(work / "raw"),
+        nnUNet_preprocessed=str(work / "cache"),
+        nnUNet_results=str(work / "models"),
+        nnUNet_n_proc_DA="4",
+        nnUNet_compile="false",
+    )
+    import torch
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+    from nnunetv2.run.run_training import get_trainer_from_args
+
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError("The paired comparison requires exactly one visible CUDA GPU.")
+    torch.manual_seed(args.seed)
+    start = perf_counter()
+    _prepare_upstream(work, cases, splits)
+    preprocessed = work / "cache" / _DATASET
+    plan_file = preprocessed / "nnUNetPlans.json"
+    plan = _read_json(plan_file)
+    config = plan["configurations"][_CONFIG]
+    report["native_plan"] = {key: config[key] for key in ("batch_size", "patch_size", "spacing")}
+    config["batch_size"] = args.batch_size
+    _write_json(plan_file, plan)
+    _write_json(preprocessed / "splits_final.json", splits)
+    report["preparation_seconds"] = perf_counter() - start
+
+    with _profile_fit(report):
+        trainer = get_trainer_from_args(_DATASET, _CONFIG, 0, device=torch.device("cuda"))
+        trainer.num_epochs, trainer.num_iterations_per_epoch = args.epochs, args.train_steps
+        trainer.num_val_iterations_per_epoch = args.val_steps
+        trainer.initialize()
+        training, validation = trainer.do_split()
+        if (
+            trainer.batch_size != args.batch_size
+            or {"train": sorted(training), "val": sorted(validation)} != splits[0]
+        ):
+            raise RuntimeError("The upstream trainer did not load the paired batch size and split.")
+        updates = []
+        hook = trainer.optimizer.register_step_post_hook(lambda *_: updates.append(None))
+        trainer.run_training()
+        hook.remove()
+        torch.cuda.synchronize()
+    report.update(
+        optimizer_updates=len(updates),
+        implementation_version=version("nnunetv2"),
+        backend_version=torch.__version__,
+        jit_compile=False,
+        model_parameters=sum(p.numel() for p in trainer.network.parameters()),
+    )
+    _write_json(work / "fit.json", report)
+    model_dir = str(Path(trainer.output_folder).parent)
+    del trainer
+    torch.cuda.empty_cache()
+    prediction_dir = work / "predictions"
+    prediction_dir.mkdir()
+    predictor = nnUNetPredictor(use_mirroring=False, device=torch.device("cuda"))
+    start = perf_counter()
+    predictor.initialize_from_trained_model_folder(model_dir, (0,))
+    holdouts = splits[0]["val"]
+    raw_images = work / "raw" / _DATASET / "imagesTr"
+    predictor.predict_from_files_sequential(
+        [
+            [str(raw_images / f"{case}_{index:04d}.nii.gz") for index in range(4)]
+            for case in holdouts
+        ],
+        [str(prediction_dir / case) for case in holdouts],
+    )
+    report["prediction_seconds"] = perf_counter() - start
+
+
+def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+    import jax
+    import keras
+
+    from medicai.trainers.nnunet import (
+        CaseRecord,
+        CrossValidationConfig,
+        DatasetManifest,
+        PerFoldFactory,
+        TaskSpec,
+        nnUNetPipeline,
+    )
+    from medicai.trainers.nnunet import pipeline as pipeline_module
+
+    if keras.config.backend() != "jax" or len(jax.devices("gpu")) != 1:
+        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax with one GPU.")
+    keras.utils.set_random_seed(args.seed)
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    pipeline = nnUNetPipeline(work, intensity_augmentation=True)
+    DatasetManifest(
+        TaskSpec(
+            "region_based",
+            list(_MODALITIES),
+            {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
+            regions=_REGIONS,
+            regions_class_order=[2, 1, 4],
+        ),
+        [CaseRecord(case_id, **case) for case_id, case in cases.items()],
+        name="BraTS2020Paired",
+    ).to_json(pipeline.manifest_file)
+    start = perf_counter()
+    pipeline.analyze().raise_if_errors()
+    plan = pipeline.plan(image_resampling="cubic_spline")
+    config = plan.configurations[_CONFIG]
+    report["native_plan"] = {
+        "batch_size": config.batch_size,
+        "patch_size": config.patch_size,
+        "spacing": config.target_spacing or plan.target_spacing,
+    }
+    config.batch_size = args.batch_size
+    plan.to_json(pipeline.plan_path)
+    pipeline.set_configuration(_CONFIG)
+    pipeline.preprocess(configurations=_CONFIG, num_workers=1)
+    report["preparation_seconds"] = perf_counter() - start
+
+    class Audit(keras.callbacks.Callback):
+        def on_train_begin(self, logs=None):
+            report.update(training_batches=0, validation_batches=0)
+
+        def on_train_batch_end(self, batch, logs=None):
+            report["training_batches"] += 1
+
+        def on_test_batch_end(self, batch, logs=None):
+            report["validation_batches"] += 1
+
+        def on_train_end(self, logs=None):
+            report["optimizer_updates"] = int(
+                keras.ops.convert_to_numpy(self.model.optimizer.iterations)
+            )
+            report["model_parameters"] = self.model.count_params()
+
+    with _profile_fit(report):
+        pipeline.compile(jit_compile=True)
+        with patch.multiple(
+            pipeline_module,
+            _DEFAULT_STEPS_PER_EPOCH=args.train_steps,
+            _DEFAULT_VALIDATION_STEPS=args.val_steps,
+            _DEFAULT_SEED=args.seed,
+        ):
+            history = pipeline.train(
+                cross_validation=CrossValidationConfig(splits=splits),
+                epochs=args.epochs,
+                verbose=2,
+                callbacks=[PerFoldFactory(Audit)],
+            )
+    if len(history["loss"]) != args.epochs or not np.isfinite(history["loss"]).all():
+        raise RuntimeError("The MedicAI arm did not complete the scheduled finite training epochs.")
+    if (report["training_batches"], report["validation_batches"]) != (
+        args.epochs * args.train_steps,
+        args.epochs * args.val_steps,
+    ):
+        raise RuntimeError("The MedicAI arm did not consume the scheduled batch counts.")
+    (run_path,) = pipeline.output_path.rglob("training_run.json")
+    metadata = _read_json(run_path)["run_metadata"]
+    if (
+        metadata["batch_size"] != args.batch_size
+        or {"train": metadata["fold_train_cases"], "val": metadata["fold_validation_cases"]}
+        != splits[0]
+    ):
+        raise RuntimeError("The MedicAI trainer did not load the paired batch size and split.")
+    report.update(
+        implementation_version=version("medicai"),
+        backend_version=jax.__version__,
+        keras_version=keras.__version__,
+        jit_compile=True,
+    )
+    _write_json(work / "fit.json", report)
+    start = perf_counter()
+    result = pipeline.evaluate(output_path=work / "predictions")
+    if result["source_provenance"] != "verified":
+        raise RuntimeError("The MedicAI holdout source verification did not complete.")
+    report["prediction_seconds"] = perf_counter() - start
+
+
+def _score_case(reference_path: str, prediction_path: Path, *, upstream: bool) -> dict:
+    reference, prediction = nib.load(reference_path), nib.load(prediction_path)
+    if reference.shape != prediction.shape or not np.allclose(
+        reference.affine, prediction.affine, atol=1e-4
+    ):
+        raise ValueError(f"Prediction geometry differs from the source: {prediction_path}.")
+    truth, predicted = np.asanyarray(reference.dataobj), np.asanyarray(prediction.dataobj)
+    allowed = [0, 1, 2, 4]
+    if (
+        not np.isin(truth, allowed).all()
+        or not np.isin(predicted, range(4) if upstream else allowed).all()
+    ):
+        raise ValueError(f"Unexpected BraTS label IDs in {reference_path} or {prediction_path}.")
+    if upstream:
+        predicted = _FROM_UPSTREAM[predicted.astype(np.intp)]
+    scores = {}
+    for name, ids in _REGIONS.items():
+        target, output = np.isin(truth, ids), np.isin(predicted, ids)
+        overlap = int(np.count_nonzero(target & output))
+        mass = int(np.count_nonzero(target)) + int(np.count_nonzero(output))
+        scores[name] = {
+            "Dice": 2 * overlap / mass if mass else None,
+            "IoU": overlap / (mass - overlap) if mass else None,
+        }
+    return scores
+
+
+def _compare(work: Path, cases: dict, split: dict) -> dict:
+    arms = {name: _read_json(work / name / "fit.json") for name in ("upstream", "medicai")}
+    one, two = arms.values()
+    for key in (*_CONTROLS, "precision", "mirroring"):
+        if one[key] != two[key]:
+            raise ValueError(f"The comparison arms do not share {key}.")
+    if one["split"] != split or any(
+        one["gpu"][key] != two["gpu"][key] for key in ("name", "total_bytes")
+    ):
+        raise ValueError("The arms must use the designated holdout and the same GPU model.")
+    for name, arm in arms.items():
+        if not 0 < arm["optimizer_updates"] <= arm["epochs"] * arm["train_steps"]:
+            raise ValueError(f"Unexpected optimizer update count for {name}.")
+        scores = {
+            case: _score_case(
+                cases[case]["label"],
+                work / name / "predictions" / f"{case}.nii.gz",
+                upstream=name == "upstream",
+            )
+            for case in split["val"]
+        }
+        arm["source_scores"] = scores
+        regional_mean = {region: {} for region in _REGIONS}
+        for region in _REGIONS:
+            for metric in ("Dice", "IoU"):
+                values = [
+                    s[region][metric] for s in scores.values() if s[region][metric] is not None
+                ]
+                regional_mean[region][metric] = float(np.mean(values)) if values else None
+        arm["regional_mean"] = regional_mean
+        arm["foreground_mean"] = {}
+        for metric in ("Dice", "IoU"):
+            values = [
+                scores[metric] for scores in regional_mean.values() if scores[metric] is not None
+            ]
+            arm["foreground_mean"][metric] = float(np.mean(values)) if values else None
+    return {
+        "arms": arms,
+        "same_optimizer_updates": one["optimizer_updates"] == two["optimizer_updates"],
+        "scope": "One bounded native-planner pilot, not evidence of quality or memory parity.",
+    }
+
+
+def main() -> None:
+    """Run each arm in a fresh GPU process, then compare their source-space outputs."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("upstream", "medicai", "compare"))
+    parser.add_argument("--dataset-root", type=Path, required=True)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--cases", type=int, default=12)
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--train-steps", type=int, default=32)
+    parser.add_argument("--val-steps", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=19)
+    args = parser.parse_args()
+    if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
+        parser.error("Use at least four cases and a positive training budget.")
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    cases = _find_cases(args.dataset_root.resolve(), args.cases)
+    splits = _folds(list(cases))
+    root = args.work_dir.resolve()
+    if args.stage == "compare":
+        _write_json(args.output or root / "paired_brats.json", _compare(root, cases, splits[0]))
+        return
+    work = root / args.stage
+    work.mkdir(parents=True)
+    report = {
+        "fold": 0,
+        "split": splits[0],
+        "configuration": _CONFIG,
+        "precision": "mixed_float16",
+        "mirroring": False,
+        **{key: getattr(args, key) for key in _CONTROLS[3:]},
+    }
+    run = _run_upstream if args.stage == "upstream" else _run_medicai
+    run(args, work, cases, splits, report)
+    _write_json(work / "fit.json", report)
+
+
+if __name__ == "__main__":
+    main()
