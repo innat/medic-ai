@@ -1562,3 +1562,23 @@ callers. Each crop requires exact agreement for categorical labels
 and any normalization mask, and floating-point agreement for images.
 This probe is limited to the full 3D affine path; it does not integrate
 with the augmentation pipeline or change training defaults.
+
+[Kaggle v85](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/85)
+verified `a2c2ba4`: all 69 tests passed, and all three real BraTS crops
+matched warp-then-crop exactly for labels. The maximum absolute image
+difference was `9.54e-7`. These BraTS crops did not use a normalization
+mask; the synthetic regression covered mask parity.
+
+| Median warm JAX CPU time | Warp then crop | Center output |
+| --- | ---: | ---: |
+| Image, one caller | 0.66 s | 0.096 s |
+| Categorical voting, one caller | 3.93 s | 0.51 s |
+| Joint warp, one caller | 4.41 s | 0.54 s |
+| Joint warp, four-call group | 16.97 s | 2.13 s |
+
+The joint kernel was about 8x faster at both caller counts. This does
+not measure fit speedup: the prototype bypasses the production random
+choice and loader queue. Next, compare the integrated output window
+against the existing loader on a matched cached fit, including the
+same sampled inputs, categorical targets, and held-out evaluation,
+before changing defaults.
