@@ -1386,3 +1386,26 @@ batches, blocking input wait, and the portion of callback intervals outside
 the timed step, which can include adapter and callback work. Full tracing
 adds synchronization, so use it to locate stalls, not as a throughput result
 directly comparable to v80.
+
+[Kaggle v81](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/81)
+verified `0e23f14` on one T4. All 32 tests passed, all three fits completed
+64 updates, and both fold 1 fits matched their controls. The cached fold 1
+process hit the exact training and validation keys written by fold 0. The
+isolated cold fold 1 process missed both of those keys.
+
+| Fold 1 measurement | Empty cache | Fold 0 cache |
+| --- | ---: | ---: |
+| XLA training step compile or load | 213.64 s | 0.23 s |
+| XLA validation step compile or load | 2.11 s | 0.07 s |
+| First training step | 236.57 s | 18.36 s |
+| Total blocking training input wait | 16.97 s | 126.48 s |
+| Fit wall time | 366.88 s | 263.07 s |
+| Source-space foreground Dice | 0.56199 | 0.56162 |
+
+The cache saved 103.81 s of fit time. The cached run had 11 training batches
+that waited more than 5 s for input, including four in the second epoch.
+Less than 1 s of its summed training batch intervals fell outside the timed
+step. Cold compilation may give prefetch more time to prepare batches, but
+this trace does not identify the cause of the stalls. Profile case reads,
+patch preparation and augmentation, and host-to-device staging separately
+before changing prefetch settings or enabling a cache by default.
