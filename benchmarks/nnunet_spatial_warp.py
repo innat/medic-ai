@@ -24,10 +24,7 @@ def _capture_patch(dataset, batch_index: int, seed: int, slot: int) -> dict:
             if normalization_mask is not None:
                 captured["normalization_mask"] = normalization_mask
         current_slot += 1
-        crop = tuple(
-            slice((source - target) // 2, (source - target) // 2 + target)
-            for source, target in zip(label.shape, patch_size, strict=True)
-        )
+        crop = _center_window(label.shape, patch_size)
         return image[crop], label[crop]
 
     with patch.object(dataset, "augmentor", capture):
@@ -63,6 +60,102 @@ def _kernels(affine, keys: tuple[str, ...]) -> dict:
     if "normalization_mask" in keys:
         kernels["normalization_mask_nearest"] = per_key("normalization_mask")
     return kernels
+
+
+def _center_window(source: tuple[int, ...], target: tuple[int, ...]) -> tuple[slice, ...]:
+    if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
+        raise ValueError("The output patch must fit the source grid and have the same rank.")
+    starts = [(size - out) // 2 for size, out in zip(source, target)]
+    return tuple(slice(start, start + size) for start, size in zip(starts, target))
+
+
+def _center_kernels(
+    affine, keys: tuple[str, ...], source: tuple[int, ...], target: tuple[int, ...]
+) -> tuple[dict, dict]:
+    """Build matched full-grid and output-window kernels for the nonseparable 3D path."""
+    import jax
+    from keras import ops
+
+    from medicai.trainers.nnunet.data.augmentation.spatial import _warp_categorical_patch
+    from medicai.transforms.random.affine import _sample_batched_coordinates
+
+    if len(source) != 3 or affine._is_hw_separable():
+        raise ValueError("The center-output benchmark only covers the full 3D affine path.")
+    if set(keys) - {"image", "label", "normalization_mask"}:
+        raise ValueError("The center-output benchmark does not profile cascade inputs.")
+    window = _center_window(source, target)
+    spatial_keys = {"image": "image_trilinear", "label": "categorical_vote"}
+    if "normalization_mask" in keys:
+        spatial_keys["normalization_mask"] = "normalization_mask_nearest"
+
+    def sample(value, key, matrix):
+        if key in affine._categorical_ids:
+            return _warp_categorical_patch(
+                value[..., 0],
+                matrix[0],
+                affine._categorical_ids[key],
+                int(affine.fill_value[key]),
+                output_window=window,
+            )[..., None]
+        # Coordinates are the original full-grid indices, not a recentered affine.
+        axes = [ops.cast(ops.arange(axis.start, axis.stop), matrix.dtype) for axis in window]
+        grid = ops.stack(ops.meshgrid(*axes, indexing="ij"), axis=-1)
+        grid = ops.broadcast_to(grid, (1, *target, 3))
+        homogeneous = ops.concatenate((grid, ops.ones_like(grid[..., :1])), axis=-1)
+        coordinates = ops.einsum("bij,bdhwj->bdhwi", matrix, homogeneous)[..., :3]
+        return ops.cast(
+            _sample_batched_coordinates(
+                ops.cast(value[None], "float32"),
+                coordinates,
+                affine.interpolation[key],
+                affine.fill_mode[key],
+                affine.fill_value[key],
+            )[0],
+            value.dtype,
+        )
+
+    def one(key):
+        return jax.jit(lambda inputs, matrix: sample(inputs[key], key, matrix))
+
+    def joint(inputs, matrix):
+        return {key: sample(inputs[key], key, matrix) for key in keys}
+
+    @jax.jit
+    def crop(result):
+        return jax.tree_util.tree_map(lambda value: value[window], result)
+
+    def warp_then_crop(kernel):
+        # Separate dispatch preserves the full output, as in the current loader.
+        return lambda inputs, matrix: crop(kernel(inputs, matrix))
+
+    full = _kernels(affine, keys)
+    cropped = {name: warp_then_crop(full[name]) for name in (*spatial_keys.values(), "joint")}
+    direct = {name: one(key) for key, name in spatial_keys.items()}
+    direct["joint"] = jax.jit(joint)
+    return cropped, direct
+
+
+def _verify_center(cropped: dict, direct: dict, inputs: dict, matrix) -> dict:
+    expected, actual = cropped["joint"](inputs, matrix), direct["joint"](inputs, matrix)
+    errors = {}
+    for key in expected:
+        reference, output = np.asarray(expected[key]), np.asarray(actual[key])
+        if key == "image":
+            np.testing.assert_allclose(output, reference, rtol=2e-5, atol=2e-5)
+        else:
+            np.testing.assert_array_equal(output, reference)
+        errors[key] = float(np.max(np.abs(output - reference)))
+    for name, kernel in direct.items():
+        if name == "joint":
+            continue
+        reference, output = np.asarray(cropped[name](inputs, matrix)), np.asarray(
+            kernel(inputs, matrix)
+        )
+        if name == "image_trilinear":
+            np.testing.assert_allclose(output, reference, rtol=2e-5, atol=2e-5)
+        else:
+            np.testing.assert_array_equal(output, reference)
+    return {"matches_warp_then_crop": True, "max_absolute_errors": errors}
 
 
 def _verify(kernels: dict, inputs: dict, matrix, label_ids: tuple[int, ...]) -> dict:
@@ -133,6 +226,7 @@ def main() -> None:
     parser.add_argument("--workers", nargs="+", type=int, default=[1, 4])
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--patch-size", nargs=3, type=int, default=[128, 128, 128])
+    parser.add_argument("--center-output", action="store_true")
     args = parser.parse_args()
     if (
         args.cases < 4
@@ -176,7 +270,17 @@ def main() -> None:
         raise RuntimeError("Expected the production rotation-plus-scale branch.")
     keys = tuple(affine.keys)
     label_ids = affine._categorical_ids["label"]
-    kernels = _kernels(affine, keys)
+    if args.center_output:
+        cropped, direct = _center_kernels(
+            affine, keys, tuple(augmentor.initial_patch_size), tuple(config.patch_size)
+        )
+        report.update(
+            output_window_prototype=True,
+            full_grid_voxels=int(np.prod(augmentor.initial_patch_size)),
+            center_grid_voxels=int(np.prod(config.patch_size)),
+        )
+    else:
+        kernels = _kernels(affine, keys)
     report.update(
         initial_patch_size=list(augmentor.initial_patch_size),
         keys=keys,
@@ -200,8 +304,15 @@ def main() -> None:
         jax.block_until_ready((inputs, matrix))
         if tuple(config.patch_size) != tuple(args.patch_size):
             raise RuntimeError("The planner did not use the requested final patch size.")
-        timings = _profile(kernels, inputs, matrix, args.workers, args.repeats)
-        correctness = _verify(kernels, inputs, matrix, label_ids)
+        if args.center_output:
+            timings = {
+                "warp_then_crop": _profile(cropped, inputs, matrix, args.workers, args.repeats),
+                "center_only": _profile(direct, inputs, matrix, args.workers, args.repeats),
+            }
+            correctness = _verify_center(cropped, direct, inputs, matrix)
+        else:
+            timings = _profile(kernels, inputs, matrix, args.workers, args.repeats)
+            correctness = _verify(kernels, inputs, matrix, label_ids)
         row = {
             "batch_index": index,
             "matrix": np.asarray(matrix)[0].tolist(),

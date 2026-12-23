@@ -10,14 +10,21 @@ from medicai.transforms.random.random_affine import _rotation_2d, _rotation_3d
 
 
 def _warp_categorical_patch(
-    labels: Any, matrix: Any, class_ids: tuple[int, ...], fill_id: int
+    labels: Any,
+    matrix: Any,
+    class_ids: tuple[int, ...],
+    fill_id: int,
+    *,
+    output_window: tuple[slice, ...] | None = None,
 ) -> Any:
-    """Warp label memberships, then select the winning ID at each voxel."""
+    """Warp label memberships on the full grid or a window in that grid."""
     rank = len(labels.shape)
-    grid = ops.stack(
-        ops.meshgrid(*(ops.arange(size, dtype="float32") for size in labels.shape), indexing="ij"),
-        axis=-1,
+    axes = (
+        [ops.arange(size, dtype="float32") for size in labels.shape]
+        if output_window is None
+        else [ops.arange(window.start, window.stop, dtype="float32") for window in output_window]
     )
+    grid = ops.stack(ops.meshgrid(*axes, indexing="ij"), axis=-1)
     coordinates = ops.einsum("...j,ij->...i", grid, matrix[:rank, :rank]) + matrix[:rank, rank]
     coordinates = ops.moveaxis(coordinates, -1, 0)
     values = ops.convert_to_tensor(class_ids, dtype=ops.dtype(labels))

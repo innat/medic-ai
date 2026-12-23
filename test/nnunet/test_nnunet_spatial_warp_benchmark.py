@@ -4,7 +4,15 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_spatial_warp import _capture_patch, _kernels, _profile, _verify
+from benchmarks.nnunet_spatial_warp import (
+    _capture_patch,
+    _center_kernels,
+    _center_window,
+    _kernels,
+    _profile,
+    _verify,
+    _verify_center,
+)
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -76,3 +84,51 @@ def test_spatial_probe_checks_separate_kernels_against_the_joint_warp():
     }
     for timing in timings.values():
         assert timing["warm"]["2"]["warps_per_second"] > 0
+
+
+@pytest.mark.parametrize("matrix_type", ["sampled", "half_voxel_boundary"], ids=["affine", "tie"])
+def test_center_output_preserves_full_grid_votes_and_image_coordinates(matrix_type):
+    if keras.config.backend() != "jax":
+        pytest.skip("The timing probe requires JAX.")
+    import jax
+
+    source, target = (9, 10, 11), (6, 7, 8)
+    window = _center_window(source, target)
+    assert [(axis.start, axis.stop) for axis in window] == [(1, 7), (1, 8), (1, 9)]
+    with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
+        augmentor = AugmentationPipeline(
+            AugmentationConfig(intensity_augmentation=True, label_fill_value=-1),
+            patch_size=target,
+            spacing=(1, 1, 1),
+            seed=19,
+            label_ids=(0, 1, 2, 4),
+            normalization_mask_channels=(0,),
+        )
+        affine = augmentor.transform.transforms[0].transforms[-1]
+        rng = np.random.default_rng(19)
+        inputs = {
+            "image": jax.device_put(rng.normal(size=(*source, 4)).astype(np.float32)),
+            "label": jax.device_put(
+                rng.choice([-1, 0, 1, 2, 4], size=(*source, 1)).astype(np.float32)
+            ),
+            "normalization_mask": jax.device_put(
+                rng.integers(2, size=(*source, 1)).astype(np.float32)
+            ),
+        }
+        if matrix_type == "sampled":
+            with augmentor._patch_random_state((19, 6, 1)):
+                _, matrix, _ = affine._matrices(source, 1)
+        else:
+            transform = np.eye(4, dtype=np.float32)
+            transform[:3, 3] = [-2.5, 1.5, 0.5]
+            matrix = jax.device_put(transform[None])
+        cropped, direct = _center_kernels(affine, tuple(affine.keys), source, target)
+        result = _verify_center(cropped, direct, inputs, matrix)
+        actual = direct["joint"](inputs, matrix)
+    assert result["matches_warp_then_crop"]
+    assert result["max_absolute_errors"]["label"] == 0
+    assert result["max_absolute_errors"]["normalization_mask"] == 0
+    assert actual["image"].shape == (*target, 4)
+    if matrix_type == "half_voxel_boundary":
+        assert np.all(np.asarray(actual["image"])[0] == 0.0)
+        assert np.all(np.asarray(actual["label"])[0] == -1)

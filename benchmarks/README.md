@@ -1546,3 +1546,19 @@ next benchmark should keep the full source crop but sample only the
 center output coordinates, preserving interpolation, label votes,
 padding, and coordinate origin. Compare against warp-then-crop before
 considering any change to training.
+
+#### Center-Output Affine Prototype
+
+Add `--center-output` to the spatial warp command with a fresh work
+directory. The baseline materializes the full affine output before
+dispatching a separate crop. The prototype queries only that crop's
+output coordinates, in the original full-grid index space, against
+the full enlarged source. Both arms use the same affine matrix,
+interpolation and padding. The categorical path reuses the existing
+membership vote and tie-break rules.
+
+Reports compare image, categorical and joint kernels with one and four
+callers. Each crop requires exact agreement for categorical labels
+and any normalization mask, and floating-point agreement for images.
+This probe is limited to the full 3D affine path; it does not integrate
+with the augmentation pipeline or change training defaults.
