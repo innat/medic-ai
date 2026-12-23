@@ -149,6 +149,33 @@ def _fixture_pipeline(
 
 
 @pytest.mark.integration
+def test_jax_fullres_loader_enables_center_output_and_matches_reference(tmp_path, monkeypatch):
+    if keras.config.backend() != "jax":
+        pytest.skip("The optimized full-resolution path is JAX-only.")
+    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "multi_class", "3d_fullres", monkeypatch)
+    pipeline = open_pipeline(intensity_augmentation=True)
+    original = pipeline_module.AugmentationPipeline
+
+    def full_grid(*args, **kwargs):
+        return original(*args, **{**kwargs, "center_output": False})
+
+    with monkeypatch.context() as scope:
+        scope.setattr(pipeline_module, "build_pygrain_dataset", lambda dataset, **_: dataset)
+        candidate = pipeline.dataset(cross_validation=cv, seed=19)
+        scope.setattr(pipeline_module, "AugmentationPipeline", full_grid)
+        reference = pipeline.dataset(cross_validation=cv, seed=19)
+
+    assert candidate.augmentor._uses_center_output
+    assert not reference.augmentor._uses_center_output
+    image, targets = candidate._sample_batch(6, seed=19)
+    expected_image, expected_targets = reference._sample_batch(6, seed=19)
+    np.testing.assert_allclose(image, expected_image, rtol=2e-5, atol=2e-5)
+    assert targets.keys() == expected_targets.keys()
+    for key in targets:
+        np.testing.assert_array_equal(targets[key], expected_targets[key])
+
+
+@pytest.mark.integration
 @pytest.mark.filterwarnings("error:.*shuffle=True.*grain dataset:UserWarning")
 @pytest.mark.parametrize("configuration", ["2d", "3d_fullres"])
 @pytest.mark.parametrize("task_type, channels", [("binary", 1), ("multi_class", 3)])

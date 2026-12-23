@@ -1589,10 +1589,9 @@ Use `--center-output-fit` with the JAX compile comparison command and
 a fresh work directory. Fold 0 seeds the cache; two fresh fold 1
 processes run warp-then-crop and center-output with identical split,
 initial parameters, schedule and augmentation draws. The center-output
-arm replaces only the full-3D spatial branch within the benchmark's
-augmentor. Intensity transforms, mirroring, target encoding, and GPU
-staging are unchanged. The diagnostic rejects other spatial paths rather
-than falling back silently.
+arm changes only the full-3D spatial pass. Intensity transforms,
+mirroring, target encoding, and GPU staging are unchanged. The
+comparison fails if the production arm does not select center output.
 
 The comparison records exact training executable reuse, ordered sampler
 keys, fit wall time, input waits, and source-space holdout scores.
@@ -1621,3 +1620,9 @@ Most of the gain came from removing input stalls, not making the
 compiled model step faster. This supports integrating the full-3D path
 for JAX first, with unsupported layouts and other backends retaining
 the existing warp path. The benchmark itself does not change defaults.
+
+After integration, the same comparison uses the unmodified JAX loader
+for the center-output arm and explicitly disables the optimization only
+for the full-grid reference. It verifies the actual path reported by
+each fit and repeats the seeded audit against those same production
+loader settings.

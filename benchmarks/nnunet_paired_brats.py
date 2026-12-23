@@ -471,13 +471,17 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     )
     loader_context = loader_probe.input_read if loader_probe else nullcontext
     center_context = nullcontext()
-    if args.center_output:
-        from benchmarks.nnunet_center_fit import center_output_augmentor
+    if args.full_grid_reference:
+        from benchmarks.nnunet_center_fit import full_grid_augmentor
 
-        center_context = patch.object(
-            pipeline_module, "AugmentationPipeline", center_output_augmentor
-        )
-        report["center_output_prototype"] = True
+        center_context = patch.object(pipeline_module, "AugmentationPipeline", full_grid_augmentor)
+
+    build_datasets = pipeline._build_datasets
+
+    def audited_datasets(*args, **kwargs):
+        result = build_datasets(*args, **kwargs)
+        report["center_output_enabled"] = result[3]._uses_center_output
+        return result
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
@@ -557,9 +561,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         center_context,
         patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
         patch.object(pipeline, "compile", timings.wrap("model_setup", pipeline.compile)),
-        patch.object(
-            pipeline, "_build_datasets", timings.wrap("data_setup", pipeline._build_datasets)
-        ),
+        patch.object(pipeline, "_build_datasets", timings.wrap("data_setup", audited_datasets)),
         patch.object(
             keras.Model, "save_weights", timings.wrap("checkpoint_save", keras.Model.save_weights)
         ),
@@ -779,7 +781,7 @@ def main() -> None:
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     parser.add_argument("--trace-jax-fit", action="store_true")
-    parser.add_argument("--center-output", action="store_true")
+    parser.add_argument("--full-grid-reference", action="store_true")
     parser.add_argument(
         "--loader-stages", choices=("async", "sync", "aug_async", "aug_ready", "aug_substages")
     )
@@ -791,8 +793,8 @@ def main() -> None:
         parser.error("--diagnose-jax-steps must be nonnegative.")
     if args.loader_stages:
         args.trace_jax_fit = True
-    if (args.fold or args.trace_jax_fit or args.center_output) and args.stage != "medicai":
-        parser.error("Fold selection, JAX traces, and center output require the MedicAI stage.")
+    if (args.fold or args.trace_jax_fit or args.full_grid_reference) and args.stage != "medicai":
+        parser.error("Fold selection, JAX traces, and the full-grid reference require MedicAI.")
     if args.trace_jax_fit:
         args.diagnose_jax_steps = args.epochs * args.train_steps
     random.seed(args.seed)

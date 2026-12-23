@@ -736,6 +736,14 @@ selected, one resampling pass applies the combined operation. If neither is
 selected, only flips and the final crop run. TensorFlow augmentation stays
 eager while the RandomAffine XLA path is not validated on released versions.
 
+When JAX JIT and intensity augmentation are enabled for a supported
+`3d_fullres` plan, the spatial affine samples only the final patch's
+output coordinates from the full enlarged source crop. It keeps the
+same interpolation and categorical voting. TensorFlow, Torch, 2D,
+dummy-2D, cascades, and spatial-only recipes still use the original
+path. The active output path is tracked in run metadata; resume an
+interrupted run with the same augmentation recipe.
+
 Binary and sparse multiclass targets are `int32` batches with one trailing
 channel: `(B, H, W, 1)` or `(B, D, H, W, 1)`. Multiclass predictions still
 have one channel per class. Region targets have one channel per region, plus

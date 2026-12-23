@@ -1,119 +1,17 @@
 """Validate the experimental center-output path on actual nnU-Net loader batches."""
 
 import argparse
-from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
 
-def _center_window(source: tuple[int, ...], target: tuple[int, ...]) -> tuple[slice, ...]:
-    if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
-        raise ValueError("The output patch must fit the source grid and have the same rank.")
-    starts = [(size - out) // 2 for size, out in zip(source, target)]
-    return tuple(slice(start, start + size) for start, size in zip(starts, target))
-
-
-def _sample_center(affine, value, key, matrix, *, window):
-    from keras import ops
-
-    from medicai.trainers.nnunet.data.augmentation.spatial import _warp_categorical_patch
-    from medicai.transforms.random.affine import _sample_batched_coordinates
-
-    if key in affine._categorical_ids:
-        return _warp_categorical_patch(
-            value[..., 0],
-            matrix[0],
-            affine._categorical_ids[key],
-            int(affine.fill_value[key]),
-            output_window=window,
-        )[..., None]
-    # Use full-grid indices and the existing sampler's homogeneous coordinate math.
-    axes = [ops.cast(ops.arange(axis.start, axis.stop), matrix.dtype) for axis in window]
-    grid = ops.stack(ops.meshgrid(*axes, indexing="ij"), axis=-1)[None]
-    homogeneous = ops.concatenate((grid, ops.ones_like(grid[..., :1])), axis=-1)
-    coordinates = ops.einsum("bij,bdhwj->bdhwi", matrix, homogeneous)[..., :3]
-    return ops.cast(
-        _sample_batched_coordinates(
-            ops.cast(value[None], "float32"),
-            coordinates,
-            affine.interpolation[key],
-            affine.fill_mode[key],
-            affine.fill_value[key],
-        )[0],
-        value.dtype,
-    )
-
-
-def _window_choice(choice, bundle, *, should_apply, window):
-    from keras import ops
-
-    from medicai.transforms.base import _collect_seed_variables
-
-    keys = tuple(bundle.data)
-    permutation = choice._sample_permutation_graph()
-    count = choice._sample_num_choices()
-    variables = _collect_seed_variables(choice.transforms)
-    values = tuple(variable.value for variable in variables)
-    inputs = tuple(bundle.data[key] for key in keys)
-
-    def apply():
-        return choice._apply_graph_step(
-            inputs, 0, permutation, keys, bundle.meta, variables, values
-        )
-
-    def skip():
-        return tuple(value[window] for value in inputs), values
-
-    outputs, seeds = ops.cond(ops.logical_and(should_apply, count > 0), apply, skip)
-    for variable, seed in zip(variables, seeds, strict=True):
-        variable.assign(seed)
-    bundle.data = dict(zip(keys, outputs, strict=True))
-    return bundle
-
-
-def _configure_center_output(augmentor):
-    """Modify only a fresh full-3D JAX benchmark augmentor, not shared transforms."""
-    from keras import config
-
-    from medicai.trainers.nnunet.data.augmentation.spatial import _LabelAwareAffine
-    from medicai.transforms import RandomChoice
-
-    transforms = augmentor.transform.transforms
-    if (
-        config.backend() != "jax"
-        or not augmentor.transform.jit_compile
-        or len(augmentor.patch_size) != 3
-        or augmentor.patch_transform is None
-        or len(transforms) != 1
-        or not isinstance(transforms[0], RandomChoice)
-    ):
-        raise ValueError("Center-output timing requires a fresh JAX full-3D spatial choice.")
-    (choice,) = transforms
-    if (
-        choice.min_choices != 1
-        or choice.max_choices != 1
-        or any(
-            not isinstance(affine, _LabelAwareAffine)
-            or affine._is_hw_separable()
-            or set(affine.keys) - {"image", "label", "normalization_mask"}
-            for affine in choice.transforms
-        )
-    ):
-        raise ValueError("Expected one nonseparable affine per patch, with no cascade inputs.")
-    window = _center_window(augmentor.initial_patch_size, augmentor.patch_size)
-    for affine in choice.transforms:
-        affine._apply_tensor = partial(_sample_center, affine, window=window)
-    choice._apply_graph_choice = partial(_window_choice, choice, window=window)
-    return augmentor
-
-
-def center_output_augmentor(*args, **kwargs):
-    """Create the opt-in augmentor used only by the matched benchmark."""
+def full_grid_augmentor(*args, **kwargs):
+    """Keep the original grid for the reference benchmark arm."""
     from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
 
-    return _configure_center_output(AugmentationPipeline(*args, **kwargs))
+    return AugmentationPipeline(*args, **{**kwargs, "center_output": False})
 
 
 def _compare_batches(reference, candidate) -> dict:
@@ -152,9 +50,11 @@ def main() -> None:
     folds = CrossValidationConfig(splits=_folds([case.id for case in manifest.cases]))
     datasets = []
     with patch.object(pipeline_module, "build_pygrain_dataset", lambda dataset, **_: dataset):
-        datasets.append(pipeline.dataset(fold=1, cross_validation=folds, seed=19))
-        with patch.object(pipeline_module, "AugmentationPipeline", center_output_augmentor):
+        with patch.object(pipeline_module, "AugmentationPipeline", full_grid_augmentor):
             datasets.append(pipeline.dataset(fold=1, cross_validation=folds, seed=19))
+        datasets.append(pipeline.dataset(fold=1, cross_validation=folds, seed=19))
+    if datasets[0].augmentor._uses_center_output or not datasets[1].augmentor._uses_center_output:
+        raise RuntimeError("Expected a full-grid reference and integrated center-output loader.")
 
     report = {"fold": 1, "seed": 19, "batches": []}
     for index in args.indices:

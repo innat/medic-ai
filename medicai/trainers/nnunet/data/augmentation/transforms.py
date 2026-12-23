@@ -14,7 +14,7 @@ from medicai.transforms.utils import _validate_nonnegative_range
 from .cascade import _RandomCascadeMorphology
 from .cascade_components import _RandomCascadeComponentRemoval
 from .intensity import _image_transforms
-from .spatial import _LabelAwareAffine, _SynchronizedScaleAffine
+from .spatial import _CenterAffineChoice, _LabelAwareAffine, _SynchronizedScaleAffine
 
 
 def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
@@ -73,6 +73,8 @@ class AugmentationPipeline:
     patches are warped in-plane only.
     The opt-in intensity recipe operates on the cropped patch, before joint
     mirroring. It only receives image keys for intensity augmentation.
+    For eligible JAX JIT full-resolution recipes, center-output sampling
+    limits affine work to the planned patch without cropping the source.
     For 3D cascades, morphology and component removal perturb only the cropped,
     mirrored previous-stage segmentation before its foreground channels are appended.
     """
@@ -88,6 +90,8 @@ class AugmentationPipeline:
         normalization_mask_channels: tuple[int, ...] = (),
         label_ids: tuple[int, ...] | None = None,
         previous_stage_ids: tuple[int, ...] | None = None,
+        *,
+        center_output: bool = False,
     ):
         if config is None:
             config = AugmentationConfig()
@@ -156,6 +160,7 @@ class AugmentationPipeline:
             interpolation["normalization_mask"] = "nearest"
             fill_values["normalization_mask"] = 0.0
         # Keep generator state on the same device as the CPU patch tensors.
+        self._uses_center_output = False
         with keras.device("cpu"):
             affines, weights = [], []
             for index, (weight, rotation, scaling) in enumerate(affine_choices):
@@ -182,14 +187,29 @@ class AugmentationPipeline:
                 weights.append(weight)
             spatial = affines
             if affines and (len(affines) > 1 or affine_prob < 1.0):
-                spatial = [
-                    RandomChoice(
-                        transforms=affines,
-                        prob=affine_prob,
-                        weights=weights,
-                        seed=None if seed is None else seed + spatial_rank + 1,
-                    )
-                ]
+                choice_kwargs = dict(
+                    transforms=affines,
+                    prob=affine_prob,
+                    weights=weights,
+                    seed=seed + spatial_rank + 1,
+                )
+                if (
+                    center_output
+                    and backend == "jax"
+                    and jit_compile
+                    and spatial_rank == 3
+                    and not self._unscaled_axes
+                    and not cascade
+                    and c.intensity_augmentation
+                    and label_ids is not None
+                    and all(not a._is_hw_separable() for a in affines)
+                ):
+                    self._uses_center_output = True
+                    for affine in affines:
+                        affine._output_size = self.patch_size
+                    spatial = [_CenterAffineChoice(output_size=self.patch_size, **choice_kwargs)]
+                else:
+                    spatial = [RandomChoice(**choice_kwargs)]
             flips = [
                 RandomFlip(
                     keys=keys,
@@ -245,6 +265,8 @@ class AugmentationPipeline:
                 self.intensity_recipe["normalization_mask_channels"] = (
                     self.normalization_mask_channels
                 )
+            if self._uses_center_output:
+                self.intensity_recipe["spatial_output"] = "center_window"
         self._seed_variables = _collect_seed_variables((self.transform, self.patch_transform))
 
     def _patch_random_state(self, patch_key: tuple[int, int, int] | None):
@@ -355,11 +377,20 @@ class AugmentationPipeline:
                 data["normalization_mask"] = ops.convert_to_tensor(
                     normalization_mask[..., None], "float32"
                 )
-            result = self.transform(data)
             output_size = tuple(patch_size or self.patch_size)
-            patch = {
-                key: self._center_crop(tensor, output_size) for key, tensor in result.data.items()
-            }
+            if self._uses_center_output and output_size != self.patch_size:
+                raise ValueError(
+                    "Center-output augmentation requires the planned output patch size."
+                )
+            result = self.transform(data)
+            patch = (
+                result.data
+                if self._uses_center_output
+                else {
+                    key: self._center_crop(tensor, output_size)
+                    for key, tensor in result.data.items()
+                }
+            )
             if self.patch_transform is not None:
                 patch = self.patch_transform(patch).data
             image_result = patch["image"]

@@ -9,8 +9,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-from benchmarks.nnunet_center_fit import _center_window, _sample_center
 from benchmarks.nnunet_paired_brats import _find_cases, _folds, _prepare_medicai, _write_json
+from medicai.trainers.nnunet.data.augmentation.spatial import (
+    _center_window,
+    _sample_volume_window,
+    _warp_categorical_patch,
+)
 
 
 def _capture_patch(dataset, batch_index: int, seed: int, slot: int) -> dict:
@@ -79,7 +83,22 @@ def _center_kernels(
         spatial_keys["normalization_mask"] = "normalization_mask_nearest"
 
     def sample(value, key, matrix):
-        return _sample_center(affine, value, key, matrix, window=window)
+        if key in affine._categorical_ids:
+            return _warp_categorical_patch(
+                value[..., 0],
+                matrix[0],
+                affine._categorical_ids[key],
+                int(affine.fill_value[key]),
+                output_window=window,
+            )[..., None]
+        return _sample_volume_window(
+            value,
+            matrix,
+            window,
+            affine.interpolation[key],
+            affine.fill_mode[key],
+            affine.fill_value[key],
+        )
 
     def one(key):
         return jax.jit(lambda inputs, matrix: sample(inputs[key], key, matrix))
@@ -222,7 +241,12 @@ def main() -> None:
     args.work_dir.mkdir(parents=True)
     report = {"backend": f"jax-cpu {jax.__version__}", "fold": 1, "seed": args.seed, "patches": []}
     pipeline, config = _prepare_medicai(args, args.work_dir, cases, report)
-    with patch.object(pipeline_module, "build_pygrain_dataset", lambda dataset, **_: dataset):
+    from benchmarks.nnunet_center_fit import full_grid_augmentor
+
+    with (
+        patch.object(pipeline_module, "build_pygrain_dataset", lambda dataset, **_: dataset),
+        patch.object(pipeline_module, "AugmentationPipeline", full_grid_augmentor),
+    ):
         dataset = pipeline.dataset(
             fold=1, cross_validation=CrossValidationConfig(splits=splits), seed=args.seed
         )

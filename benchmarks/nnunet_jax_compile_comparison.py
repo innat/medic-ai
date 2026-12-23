@@ -187,8 +187,8 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
         command += ["--fold", str(_FOLDS[name]), "--trace-jax-fit"]
         if name in _STAGING:
             command += ["--loader-stages", _STAGING[name]]
-        if name == "center_output_fold1":
-            command += ["--center-output"]
+        if name == "warp_then_crop_fold1":
+            command += ["--full-grid-reference"]
     else:
         command += ["--diagnose-jax-steps", "4"]
     print(f"Starting {name}", flush=True)
@@ -391,8 +391,11 @@ def _run_loader_stages(args: argparse.Namespace, cache: Path, output: Path, *, m
     ):
         raise RuntimeError(f"The loader-stage control checks did not pass; see {path}.")
     if mode == "center_output_fit":
-        if arms["center_output_fold1"]["fit"].get("center_output_prototype") is not True:
-            raise RuntimeError("The center-output arm did not enable the prototype.")
+        if (
+            normal["fit"].get("center_output_enabled") is not False
+            or arms["center_output_fold1"]["fit"].get("center_output_enabled") is not True
+        ):
+            raise RuntimeError("The two fits did not use the expected spatial output paths.")
         audit = output / "center_output_batch_parity.json"
         env = _arm_env(os.environ, "center_output_fold1", cache)
         env["JAX_PLATFORMS"] = "cpu"

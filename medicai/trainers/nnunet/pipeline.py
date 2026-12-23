@@ -780,6 +780,7 @@ class nnUNetPipeline:
             normalization_mask_channels=mask_channels,
             label_ids=label_ids,
             previous_stage_ids=(0, *net_cfg.cascade_labels) if previous_stage is not None else None,
+            center_output=configuration == "3d_fullres",
         )
 
         validation_cfg = copy(train_cfg)

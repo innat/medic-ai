@@ -3,7 +3,6 @@ import numpy as np
 import pytest
 from keras import ops
 
-from benchmarks.nnunet_center_fit import _configure_center_output
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -21,7 +20,7 @@ def test_center_output_affine_choice_preserves_keyed_augmentation(selection, mon
     config = AugmentationConfig(intensity_augmentation=True, label_fill_value=-1)
     with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
 
-        def create():
+        def create(center_output):
             result = AugmentationPipeline(
                 config,
                 patch_size=(6, 8, 10),
@@ -29,6 +28,7 @@ def test_center_output_affine_choice_preserves_keyed_augmentation(selection, mon
                 seed=19,
                 label_ids=(0, 1, 2, 4),
                 normalization_mask_channels=(0,),
+                center_output=center_output,
             )
             (choice,) = result.transform.transforms
             monkeypatch.setattr(
@@ -40,7 +40,10 @@ def test_center_output_affine_choice_preserves_keyed_augmentation(selection, mon
             )
             return result
 
-        baseline, direct = create(), _configure_center_output(create())
+        baseline, direct = create(False), create(True)
+        assert not baseline._uses_center_output
+        assert direct._uses_center_output
+        assert direct.intensity_recipe["spatial_output"] == "center_window"
         source = baseline.initial_patch_size
         rng = np.random.default_rng(19)
         image = rng.normal(size=(*source, 4)).astype(np.float32)
@@ -54,9 +57,30 @@ def test_center_output_affine_choice_preserves_keyed_augmentation(selection, mon
     assert actual_image.shape == (6, 8, 10, 4)
 
 
-def test_center_output_prototype_does_not_silently_replace_2d():
+@pytest.mark.parametrize(
+    ("patch", "overrides", "backend"),
+    [
+        ((8, 10), {}, "jax"),
+        ((3, 20, 20), {}, "jax"),
+        ((20, 3, 20), {"spacing": (1, 4, 1)}, "jax"),
+        ((6, 8, 10), {"cascade": True, "previous_stage_ids": (0, 1)}, "jax"),
+        ((6, 8, 10), {"jit_compile": False}, "jax"),
+        ((6, 8, 10), {}, "tensorflow"),
+        ((6, 8, 10), {}, "torch"),
+    ],
+    ids=["2d", "dummy-2d", "nonleading-dummy-2d", "cascade", "eager-jax", "tf", "torch"],
+)
+def test_center_output_requested_on_unverified_path_keeps_full_grid(
+    patch, overrides, backend, monkeypatch
+):
+    monkeypatch.setattr(keras.config, "backend", lambda: backend)
     augmentor = AugmentationPipeline(
-        AugmentationConfig(intensity_augmentation=True), patch_size=(8, 10), seed=19
+        AugmentationConfig(intensity_augmentation=True),
+        patch_size=patch,
+        seed=19,
+        label_ids=(0, 1, 2, 4),
+        center_output=True,
+        **overrides,
     )
-    with pytest.raises(ValueError, match="full-3D"):
-        _configure_center_output(augmentor)
+    assert not augmentor._uses_center_output
+    assert "spatial_output" not in augmentor.intensity_recipe

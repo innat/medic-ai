@@ -4,9 +4,43 @@ from typing import Any, Mapping, Sequence
 
 from keras import ops
 
-from medicai.transforms import RandomAffine
-from medicai.transforms.random.affine import centered_affine_matrix, invert_affine_matrix
+from medicai.transforms import RandomAffine, RandomChoice
+from medicai.transforms.base import _collect_seed_variables
+from medicai.transforms.random.affine import (
+    _sample_batched_coordinates,
+    centered_affine_matrix,
+    invert_affine_matrix,
+)
 from medicai.transforms.random.random_affine import _rotation_2d, _rotation_3d
+from medicai.transforms.tensor_bundle import TensorBundle
+
+
+def _center_window(source: Sequence[int], target: Sequence[int]) -> tuple[slice, ...]:
+    if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
+        raise ValueError("The output patch must fit the source grid and have the same rank.")
+    starts = [(size - out) // 2 for size, out in zip(source, target)]
+    return tuple(slice(start, start + size) for start, size in zip(starts, target))
+
+
+def _sample_volume_window(
+    value: Any,
+    matrix: Any,
+    window: tuple[slice, ...],
+    interpolation: str,
+    fill_mode: str,
+    fill_value: float,
+) -> Any:
+    """Sample using original output indices and the full 3D source."""
+    axes = [ops.cast(ops.arange(axis.start, axis.stop), matrix.dtype) for axis in window]
+    grid = ops.stack(ops.meshgrid(*axes, indexing="ij"), axis=-1)[None]
+    homogeneous = ops.concatenate((grid, ops.ones_like(grid[..., :1])), axis=-1)
+    coordinates = ops.einsum("bij,bdhwj->bdhwi", matrix, homogeneous)[..., :3]
+    return ops.cast(
+        _sample_batched_coordinates(
+            ops.cast(value[None], "float32"), coordinates, interpolation, fill_mode, fill_value
+        )[0],
+        value.dtype,
+    )
 
 
 def _warp_categorical_patch(
@@ -72,14 +106,81 @@ class _LabelAwareAffine(RandomAffine):
             key: tuple(sorted(set(ids) | {int(self.fill_value[key])}))
             for key, ids in categorical_ids.items()
         }
+        self._output_size: tuple[int, ...] | None = None
 
     def _apply_tensor(self, tensor: Any, key: str, matrix: Any) -> Any:
+        window = (
+            _center_window(tensor.shape[:-1], self._output_size)
+            if self._output_size is not None
+            else None
+        )
         if key not in self._categorical_ids:
+            if window is not None:
+                return _sample_volume_window(
+                    tensor,
+                    matrix,
+                    window,
+                    self.interpolation[key],
+                    self.fill_mode[key],
+                    self.fill_value[key],
+                )
             return super()._apply_tensor(tensor, key, matrix)
         # The trainer's transforms receive a single channel-last patch.
         return _warp_categorical_patch(
-            tensor[..., 0], matrix[0], self._categorical_ids[key], int(self.fill_value[key])
+            tensor[..., 0],
+            matrix[0],
+            self._categorical_ids[key],
+            int(self.fill_value[key]),
+            output_window=window,
         )[..., None]
+
+
+class _CenterAffineChoice(RandomChoice):
+    """Select one spatial affine or crop directly when it is skipped."""
+
+    def __init__(self, *, output_size: tuple[int, ...], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        if (self.min_choices, self.max_choices) != (1, 1):
+            raise ValueError("A center-output choice can apply only one affine.")
+        self._output_size = output_size
+
+    @property
+    def invertible(self) -> bool:
+        """Return false because the output window discards source voxels."""
+        return False
+
+    def _crop(self, tensor: Any) -> Any:
+        return tensor[_center_window(tensor.shape[:-1], self._output_size)]
+
+    def apply_with_params(self, bundle: TensorBundle, params: Mapping[str, Any]) -> TensorBundle:
+        result = super().apply_with_params(bundle, params)
+        if not params["selected_indices"]:
+            result.data = {key: self._crop(value) for key, value in result.data.items()}
+        return result
+
+    def _apply_graph_choice(self, bundle: TensorBundle, should_apply: Any = None) -> TensorBundle:
+        keys = tuple(bundle.data)
+        if should_apply is None:
+            should_apply = self.sample_should_apply()
+        permutation = self._sample_permutation_graph()
+        count = self._sample_num_choices()
+        variables = _collect_seed_variables(self.transforms)
+        values = tuple(variable.value for variable in variables)
+        inputs = tuple(bundle.data[key] for key in keys)
+
+        def apply():
+            return self._apply_graph_step(
+                inputs, 0, permutation, keys, bundle.meta, variables, values
+            )
+
+        def skip():
+            return tuple(self._crop(value) for value in inputs), values
+
+        outputs, seeds = ops.cond(ops.logical_and(should_apply, count > 0), apply, skip)
+        for variable, seed in zip(variables, seeds, strict=True):
+            variable.assign(seed)
+        bundle.data = dict(zip(keys, outputs, strict=True))
+        return bundle
 
 
 class _SynchronizedScaleAffine(_LabelAwareAffine):
