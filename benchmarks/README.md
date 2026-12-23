@@ -1409,3 +1409,23 @@ step. Cold compilation may give prefetch more time to prepare batches, but
 this trace does not identify the cause of the stalls. Profile case reads,
 patch preparation and augmentation, and host-to-device staging separately
 before changing prefetch settings or enabling a cache by default.
+
+#### Cached-Fit Loader Stages
+
+Use `--loader-stages` instead of `--cross-fold` with a fresh work directory.
+Fold 0 seeds the cache; two fresh processes train the same fold 1 split.
+One preserves Keras's normal asynchronous staging. The other explicitly
+waits for staging to finish before handing the data to Keras. This last
+arm estimates readiness wait; it changes overlap and is not a throughput
+baseline. Both must hit the same training executable and stage the same
+ordered sampler keys.
+
+`jax_loader_stage_comparison.json` connects the array Grain produces to
+the adapter read that receives it. It reports time spent loading cases,
+cropping and padding, dispatching augmentation, materializing and cleaning
+up augmented patches, and building batches and supervision targets. The
+consumer trace separates adapter wait from device staging calls and
+lists batches blocked for at least five seconds. A Keras step can be
+waiting for an upcoming prefetched batch, not the one it will use.
+Producer durations can overlap across reader threads or with model work;
+they cannot be added to consumer wait to explain total fit time.

@@ -8,7 +8,7 @@ import os
 import random
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 from importlib.metadata import version
 from math import prod
@@ -22,6 +22,7 @@ import nibabel as nib
 import numpy as np
 
 from benchmarks.nnunet_fit_batches import probe_jax_steps
+from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
 
 _DATASET = "Dataset901_BraTS2020Paired"
 _CONFIG = "3d_fullres"
@@ -456,6 +457,14 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     report["preparation_seconds"] = perf_counter() - start
 
     timings = _FitTimings()
+    loader_probe = (
+        LoaderStageProbe(
+            device_ready=jax.block_until_ready if args.loader_stages == "sync" else None
+        )
+        if args.loader_stages
+        else None
+    )
+    loader_context = loader_probe.input_read if loader_probe else nullcontext
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
@@ -479,6 +488,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                     limit=args.diagnose_jax_steps,
                     ready=jax.block_until_ready,
                     first_context=lambda: jax.log_compiles(True),
+                    input_context=loader_context,
                 )
 
         def on_epoch_begin(self, epoch, logs=None):
@@ -504,6 +514,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                     limit=args.epochs * args.val_steps,
                     ready=jax.block_until_ready,
                     first_context=lambda: jax.log_compiles(True),
+                    input_context=loader_context,
                 )
 
         def on_test_batch_end(self, batch, logs=None):
@@ -529,6 +540,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
 
     with (
         _profile_fit(report),
+        loader_probe.install() if loader_probe else nullcontext(),
         patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
         patch.object(pipeline, "compile", timings.wrap("model_setup", pipeline.compile)),
         patch.object(
@@ -581,6 +593,17 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
             ]
             if observed != expected:
                 raise RuntimeError(f"The JAX {phase} trace did not match the fit batch schedule.")
+            if loader_probe:
+                records = report[f"jax_{phase}_step_probe"]
+                summary = summarize_loader_steps(records)
+                report.setdefault("loader_stage_trace", {})[phase] = summary
+                if (
+                    summary["step_reads"] != len(expected)
+                    or summary["adapter_reads"] != summary["matched_producers"]
+                    or summary["adapter_reads"] != summary["staging_calls"]
+                    or not summary["adapter_reads"]
+                ):
+                    raise RuntimeError(f"The {phase} loader trace did not match sampled batches.")
     (run_path,) = pipeline.output_path.rglob("training_run.json")
     run = _read_json(run_path)
     metadata = run["run_metadata"]
@@ -733,12 +756,15 @@ def main() -> None:
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     parser.add_argument("--trace-jax-fit", action="store_true")
+    parser.add_argument("--loader-stages", choices=("async", "sync"))
     parser.add_argument("--audit-initial-weights", action="store_true")
     args = parser.parse_args()
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
         parser.error("Use at least four cases and a positive training budget.")
     if args.diagnose_jax_steps < 0:
         parser.error("--diagnose-jax-steps must be nonnegative.")
+    if args.loader_stages:
+        args.trace_jax_fit = True
     if (args.fold or args.trace_jax_fit) and args.stage != "medicai":
         parser.error("--fold and --trace-jax-fit are only available for the MedicAI benchmark.")
     if args.trace_jax_fit:

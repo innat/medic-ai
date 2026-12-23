@@ -8,8 +8,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from benchmarks.nnunet_loader_stages import summarize_loader_steps
+
 _ARMS = ("cold", "warm_cache", "cold_no_autotune")
 _CROSS_FOLD_ARMS = {"seed_fold0": 0, "cached_fold1": 1, "cold_fold1": 1}
+_LOADER_ARMS = {"seed_fold0": 0, "loader_async_fold1": 1, "loader_sync_fold1": 1}
+_FOLDS = _CROSS_FOLD_ARMS | _LOADER_ARMS
+_STAGING = {"loader_async_fold1": "async", "loader_sync_fold1": "sync"}
 _SHARED_FIELDS = (
     "split",
     "fold",
@@ -31,7 +36,7 @@ _SHARED_FIELDS = (
 
 
 def _arm_env(base: dict[str, str], name: str, cache_dir: Path) -> dict[str, str]:
-    if name not in _ARMS and name not in _CROSS_FOLD_ARMS:
+    if name not in _ARMS and name not in _FOLDS:
         raise ValueError(f"Unknown compilation arm: {name!r}.")
     env = dict(base)
     env.pop("JAX_COMPILATION_CACHE_DIR", None)
@@ -163,8 +168,10 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
         "128",
         "--audit-initial-weights",
     ]
-    if name in _CROSS_FOLD_ARMS:
-        command += ["--fold", str(_CROSS_FOLD_ARMS[name]), "--trace-jax-fit"]
+    if name in _FOLDS:
+        command += ["--fold", str(_FOLDS[name]), "--trace-jax-fit"]
+        if name in _STAGING:
+            command += ["--loader-stages", _STAGING[name]]
     else:
         command += ["--diagnose-jax-steps", "4"]
     print(f"Starting {name}", flush=True)
@@ -179,13 +186,18 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
     fit = work / "medicai" / "fit.json"
     if fit.is_file():
         arm["fit"] = _read_json(fit)
-    if name in _CROSS_FOLD_ARMS:
+    if name in _FOLDS:
         arm["test_step_log"] = _step_log(log_text, "test_step")
         if "fit" in arm:
             arm["fit_trace"] = {
                 phase: _trace_summary(arm["fit"][f"jax_{phase}_step_probe"])
                 for phase in ("training", "validation")
             }
+            if name in _STAGING:
+                arm["loader_stalls"] = {
+                    phase: _loader_stalls(arm["fit"][f"jax_{phase}_step_probe"])
+                    for phase in ("training", "validation")
+                }
     summary = work / "medicai" / "predictions" / "summary.json"
     if summary.is_file():
         scores = _read_json(summary)
@@ -250,13 +262,76 @@ def _run_cross_fold(args: argparse.Namespace, cache: Path, output: Path) -> None
         raise RuntimeError(f"The cross-fold control checks did not pass; see {path}.")
 
 
+def _loader_stalls(steps: list[dict], *, threshold: float = 5.0) -> dict:
+    stalls = [step for step in steps if step["input_wait_seconds"] >= threshold]
+    return {
+        "threshold_seconds": threshold,
+        "count": len(stalls),
+        "input_wait_seconds": sum(step["input_wait_seconds"] for step in stalls),
+        "stages": summarize_loader_steps(stalls),
+        "batch_positions": [[step["epoch"], step["batch"]] for step in stalls],
+    }
+
+
+def _staged_batch_keys(fit: dict, phase: str) -> list[tuple[int, int]]:
+    return [
+        (event["producer"]["seed"], event["producer"]["batch_index"])
+        for step in fit[f"jax_{phase}_step_probe"]
+        for read in step["loader_reads"]
+        for event in read["adapter_reads"]
+    ]
+
+
+def _run_loader_stages(args: argparse.Namespace, cache: Path, output: Path) -> None:
+    arms = {}
+    path = output / "jax_loader_stage_comparison.json"
+    report = {
+        "arms": arms,
+        "scope": "Matched cached fits: normal staging vs diagnostic readiness wait.",
+    }
+    for name in _LOADER_ARMS:
+        arms[name] = _run_arm(name, args=args, cache=cache, output=output)
+        path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if any(arm["returncode"] for arm in arms.values()):
+        raise RuntimeError(f"A loader-stage arm failed; see {path}.")
+    seed, normal, sync = arms.values()
+    checks = report["checks"] = {
+        "distinct_seed_holdouts": _distinct_holdouts(seed["fit"], normal["fit"]),
+        "seed_control_differences": _compare_controls(
+            seed["fit"], normal["fit"], different_folds=True
+        ),
+        "fold1_control_differences": _compare_controls(normal["fit"], sync["fit"]),
+        "fold1_same_optimizer_updates": normal["fit"]["optimizer_updates"]
+        == sync["fit"]["optimizer_updates"],
+        "fold1_same_staged_batch_keys": all(
+            _staged_batch_keys(normal["fit"], phase) == _staged_batch_keys(sync["fit"], phase)
+            for phase in ("training", "validation")
+        ),
+        "training_executable_hits": {
+            name: _reused_executable(seed["train_step_log"], arms[name]["train_step_log"])
+            for name in _STAGING
+        },
+    }
+    path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if (
+        not checks["distinct_seed_holdouts"]
+        or checks["seed_control_differences"]
+        or checks["fold1_control_differences"]
+        or not checks["fold1_same_staged_batch_keys"]
+        or not all(checks["training_executable_hits"].values())
+    ):
+        raise RuntimeError(f"The loader-stage control checks did not pass; see {path}.")
+
+
 def main() -> None:
     """Run fresh processes and retain both successful and failed experiment reports."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--cross-fold", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cross-fold", action="store_true")
+    mode.add_argument("--loader-stages", action="store_true")
     args = parser.parse_args()
     args.work_dir = args.work_dir.resolve()
     args.work_dir.mkdir(parents=True, mode=0o700)
@@ -267,6 +342,9 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     if args.cross_fold:
         _run_cross_fold(args, cache, output)
+        return
+    if args.loader_stages:
+        _run_loader_stages(args, cache, output)
         return
     report = {
         "arms": {},

@@ -54,12 +54,22 @@ class BatchTrace:
         return audited
 
 
-def probe_jax_steps(step, records, *, limit, ready, first_context=nullcontext, clock=perf_counter):
+def probe_jax_steps(
+    step,
+    records,
+    *,
+    limit,
+    ready,
+    first_context=nullcontext,
+    input_context=nullcontext,
+    clock=perf_counter,
+):
     """Time actual JAX step input waits separately from the rest of the step.
 
     The input wait includes adapter work and transfer submission. The remaining
     wall time includes any pending transfer, tracing, compilation, and executing
     the model, optimizer, and metrics. Probed calls synchronize once at the end.
+    An optional input context captures work that happens inside each read.
     """
 
     @wraps(step)
@@ -67,16 +77,20 @@ def probe_jax_steps(step, records, *, limit, ready, first_context=nullcontext, c
         if len(records) >= limit:
             return step(state, iterator)
         input_times = []
+        loader_reads = []
 
         def consume():
             source = iter(iterator)
             while True:
-                started = clock()
-                try:
-                    batch = next(source)
-                except StopIteration:
-                    return
-                input_times.append(clock() - started)
+                with input_context() as read:
+                    started = clock()
+                    try:
+                        batch = next(source)
+                    except StopIteration:
+                        return
+                    input_times.append(clock() - started)
+                if read is not None:
+                    loader_reads.append(read)
                 yield batch
 
         with first_context() if not records else nullcontext():
@@ -94,6 +108,8 @@ def probe_jax_steps(step, records, *, limit, ready, first_context=nullcontext, c
                 "step_wall_seconds": end - start,
             }
         )
+        if loader_reads:
+            records[-1]["loader_reads"] = loader_reads
         return result
 
     return timed

@@ -1,0 +1,106 @@
+import gc
+from concurrent.futures import ThreadPoolExecutor
+from weakref import ref
+
+import numpy as np
+import pytest
+
+from benchmarks.nnunet_fit_batches import probe_jax_steps
+from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    "synchronous", [False, True], ids=["production-overlap", "diagnostic-ready"]
+)
+def test_loader_probe_tracks_prefetched_work_without_misattributing_the_delivered_batch(
+    synchronous,
+):
+    now = 0
+    synchronized = []
+
+    def ready(batch):
+        nonlocal now
+        now += 5
+        synchronized.append(batch)
+
+    probe = LoaderStageProbe(device_ready=ready if synchronous else None, clock=lambda: now)
+
+    def load():
+        nonlocal now
+        now += 2
+
+    def augment():
+        nonlocal now
+        now += 3
+
+    traced_load = probe._producer_stage("case_load_seconds", load)
+    traced_augment = probe._producer_stage("augmentation_call_seconds", augment)
+
+    def sample_patch():
+        nonlocal now
+        traced_load()
+        traced_augment()
+        now += 4
+
+    def sample_batch(dataset, index, *, seed):
+        probe._patch(sample_patch)()
+        return np.array([[index]]), np.zeros((1, 1))
+
+    def submit(batch):
+        nonlocal now
+        now += 1
+        return batch
+
+    with ThreadPoolExecutor(max_workers=1) as workers:
+
+        def grain_adapter():
+            for index in range(2):
+                yield workers.submit(probe._producer(sample_batch), None, index, seed=19).result()
+
+        def one_ahead():
+            host = probe._adapter(grain_adapter)()
+            stage = probe._stage_device(submit)
+            current, lookahead = stage(next(host)), stage(next(host))
+            yield current
+            yield lookahead
+
+        records = []
+        consume = probe_jax_steps(
+            lambda state, iterator: next(iterator),
+            records,
+            limit=2,
+            ready=lambda _: None,
+            input_context=probe.input_read,
+            clock=lambda: now,
+        )
+        iterator = one_ahead()
+        assert consume(None, iterator)[0].item() == 0
+        assert consume(None, iterator)[0].item() == 1
+
+    assert len(synchronized) == (2 if synchronous else 0)
+    assert records[0]["input_wait_seconds"] == (30 if synchronous else 20)
+    assert records[1]["input_wait_seconds"] == 0
+    first, second = [step["loader_reads"][0] for step in records]
+    assert [event["producer"]["batch_index"] for event in first["adapter_reads"]] == [0, 1]
+    assert second["adapter_reads"] == second["device_staging_calls"] == []
+    stats = summarize_loader_steps(records)
+    assert stats["adapter_reads"] == stats["matched_producers"] == stats["staging_calls"] == 2
+    assert stats["case_load_seconds"] == 4
+    assert stats["augmentation_call_seconds"] == 6
+    assert stats["after_augmentation_seconds"] == 8
+    assert stats["device_submission_seconds"] == 2
+    assert stats["device_readiness_wait_seconds"] == (10 if synchronous else None)
+
+
+def test_unused_keras_probe_batch_does_not_retain_a_host_array():
+    probe = LoaderStageProbe()
+    sample = probe._producer(lambda dataset, index, seed: (np.zeros((2, 2)), None))
+    image, _ = sample(None, 0, seed=19)
+    weak_image = ref(image)
+    assert len(probe._produced) == 1
+    del image
+    gc.collect()
+    assert weak_image() is None
+    assert not probe._produced
