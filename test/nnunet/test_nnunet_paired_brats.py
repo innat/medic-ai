@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from benchmarks.nnunet_paired_brats import (
+    _audit_plain_unet,
     _compare,
     _effective_patch,
     _find_cases,
@@ -98,6 +99,25 @@ def test_matched_geometry_checks_planned_strides():
     assert _effective_patch(native, strides, [128, 128, 128]) == [128, 128, 128]
     with pytest.raises(ValueError, match="not divisible by planned strides"):
         _effective_patch(native, strides, [127, 128, 128])
+
+
+def test_v77_parameter_gap_is_accounted_for_by_upsampling_and_affine_parameters():
+    features = [32, 64, 128, 256, 320, 320]
+    kernels = [[3, 3, 3]] * 6
+    strides = [[1, 1, 1], *([[2, 2, 2]] * 5)]
+    medicai = _audit_plain_unet(
+        features, kernels, strides, 4, 3, conv_bias=False, affine_norm=False
+    )
+    upstream = _audit_plain_unet(
+        features, kernels, [*strides[:-1], [2, 2, 1]], 4, 3, conv_bias=True, affine_norm=True
+    )
+    assert medicai["accounted_parameters"] == 31_187_471
+    assert upstream["accounted_parameters"] == 30_789_391
+    groups = upstream["parameter_groups"]
+    assert (
+        groups["upsampling_kernels"] + 409_600 == medicai["parameter_groups"]["upsampling_kernels"]
+    )
+    assert groups["normalized_conv_biases"] + groups["instance_norm_affine_parameters"] == 11_520
 
 
 def test_paired_comparison_requires_effective_geometry_when_requested(tmp_path):

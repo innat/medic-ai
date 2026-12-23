@@ -20,6 +20,8 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
+from benchmarks.nnunet_fit_batches import probe_jax_steps
+
 _DATASET = "Dataset901_BraTS2020Paired"
 _CONFIG = "3d_fullres"
 _MODALITIES = ("t1", "t1ce", "t2", "flair")
@@ -149,6 +151,43 @@ def _effective_patch(native: list[int], strides: list, requested: list[int] | No
     ):
         raise ValueError(f"Patch {requested} is not divisible by planned strides {factors}.")
     return list(requested)
+
+
+def _audit_plain_unet(features, kernels, strides, inputs, outputs, *, conv_bias, affine_norm):
+    """Account for parameters in the default two-convolution stages of each arm."""
+    encoder = sum(
+        prod(kernel) * (previous * width + width**2)
+        for kernel, previous, width in zip(kernels, [inputs, *features[:-1]], features, strict=True)
+    )
+    decoder = sum(
+        prod(kernel) * 3 * width**2
+        for kernel, width in zip(kernels[:-1], features[:-1], strict=True)
+    )
+    upsample = sum(
+        prod(stride) * low * high
+        for stride, low, high in zip(strides[1:], features[1:], features[:-1], strict=True)
+    )
+    normalized_channels = 2 * (sum(features) + sum(features[:-1]))
+    counts = {
+        "encoder_conv_kernels": encoder,
+        "decoder_conv_kernels": decoder,
+        "upsampling_kernels": upsample,
+        "upsampling_biases": sum(features[:-1]),
+        "head_parameters": sum((width + 1) * outputs for width in features[:-1]),
+        "normalized_conv_biases": normalized_channels if conv_bias else 0,
+        "instance_norm_affine_parameters": 2 * normalized_channels if affine_norm else 0,
+    }
+    return {
+        "stage_channels": list(features),
+        "encoder_strides": [list(stride) for stride in strides],
+        "conv_kernels_by_stage": [list(kernel) for kernel in kernels],
+        "convs_per_stage": 2,
+        "supervision_heads": len(features) - 1,
+        "normalized_conv_bias": conv_bias,
+        "instance_norm_affine": affine_norm,
+        "parameter_groups": counts,
+        "accounted_parameters": sum(counts.values()),
+    }
 
 
 @contextmanager
@@ -323,6 +362,19 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
         jit_compile=False,
         model_parameters=sum(p.numel() for p in trainer.network.parameters()),
     )
+    arch = config["architecture"]["arch_kwargs"]
+    report["architecture_audit"] = _audit_plain_unet(
+        arch["features_per_stage"],
+        arch["kernel_sizes"],
+        arch["strides"],
+        trainer.num_input_channels,
+        trainer.label_manager.num_segmentation_heads,
+        conv_bias=arch["conv_bias"],
+        affine_norm=arch["norm_op_kwargs"]["affine"],
+    )
+    report["architecture_audit"]["matches_model_count"] = (
+        report["architecture_audit"]["accounted_parameters"] == report["model_parameters"]
+    )
     _write_json(work / "fit.json", report)
     model_dir = str(Path(trainer.output_folder).parent)
     del trainer
@@ -355,6 +407,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         PerFoldFactory,
         TaskSpec,
         nnUNetPipeline,
+        nnUNetTrainer,
     )
     from medicai.trainers.nnunet import pipeline as pipeline_module
 
@@ -401,6 +454,16 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             report.update(training_batches=0, validation_batches=0)
+            if args.diagnose_jax_steps:
+                self.original_train_function = self.model.train_function
+                report["jax_training_step_probe"] = []
+                self.model.train_function = probe_jax_steps(
+                    self.original_train_function,
+                    report["jax_training_step_probe"],
+                    limit=args.diagnose_jax_steps,
+                    ready=jax.block_until_ready,
+                    first_context=lambda: jax.log_compiles(True),
+                )
 
         def on_epoch_begin(self, epoch, logs=None):
             timings.train_epoch_start()
@@ -420,6 +483,8 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
             timings.stop("validation_epoch")
 
         def on_train_end(self, logs=None):
+            if args.diagnose_jax_steps:
+                self.model.train_function = self.original_train_function
             report["optimizer_updates"] = int(
                 keras.ops.convert_to_numpy(self.model.optimizer.iterations)
             )
@@ -433,6 +498,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         ),
         patch.object(
             keras.Model, "save_weights", timings.wrap("checkpoint_save", keras.Model.save_weights)
+        ),
+        patch.object(
+            nnUNetTrainer,
+            "derive_output_spec",
+            timings.wrap("model_output_probe", nnUNetTrainer.derive_output_spec),
         ),
     ):
         timings.start("before_first_epoch")
@@ -457,6 +527,10 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         args.epochs * args.val_steps,
     ):
         raise RuntimeError("The MedicAI arm did not consume the scheduled batch counts.")
+    if args.diagnose_jax_steps and len(report["jax_training_step_probe"]) != min(
+        args.diagnose_jax_steps, report["training_batches"]
+    ):
+        raise RuntimeError("The JAX training-step probe did not record the requested steps.")
     (run_path,) = pipeline.output_path.rglob("training_run.json")
     run = _read_json(run_path)
     metadata = run["run_metadata"]
@@ -473,6 +547,19 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         backend_version=jax.__version__,
         keras_version=keras.__version__,
         jit_compile=True,
+    )
+    model = pipeline._compiled_trainer.model
+    report["architecture_audit"] = _audit_plain_unet(
+        model._filter_schedule,
+        model.conv_kernel_sizes,
+        [(1, 1, 1), *model.pool_op_kernel_sizes],
+        model.n_input_channels,
+        model.n_classes,
+        conv_bias=model.stem.conv1.conv.use_bias,
+        affine_norm=model.stem.conv1.affine_norm,
+    )
+    report["architecture_audit"]["matches_model_count"] = (
+        report["architecture_audit"]["accounted_parameters"] == report["model_parameters"]
     )
     _write_json(work / "fit.json", report)
     start = perf_counter()
@@ -591,9 +678,12 @@ def main() -> None:
     parser.add_argument("--train-steps", type=int, default=32)
     parser.add_argument("--val-steps", type=int, default=4)
     parser.add_argument("--seed", type=int, default=19)
+    parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     args = parser.parse_args()
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
         parser.error("Use at least four cases and a positive training budget.")
+    if args.diagnose_jax_steps < 0:
+        parser.error("--diagnose-jax-steps must be nonnegative.")
     random.seed(args.seed)
     np.random.seed(args.seed)
     cases = _find_cases(args.dataset_root.resolve(), args.cases)

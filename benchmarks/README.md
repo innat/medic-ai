@@ -1255,3 +1255,31 @@ fit-time difference. This localizes the gap to those phases without attributing
 it to compilation alone. Matching patch geometry did not remove the tumor-core
 Dice gap in this short fold. Model topology, data recipes, and execution modes
 still differ, so this does not establish a cause or predict convergence.
+
+#### Architecture And First-Step Diagnosis
+
+Both v77 networks are six-stage plain 3D U-Nets with encoder widths
+32/64/128/256/320/320, two convolution blocks per encoder and decoder stage,
+transpose-convolution upsampling, concatenated skips, and five supervision
+heads. They are not layer-identical. The upstream bottleneck stride is
+`(2, 2, 1)` while MedicAI uses `(2, 2, 2)` for this plan. Upstream uses
+biased normalized convolutions and learnable instance-normalization affine
+parameters; MedicAI's plain blocks omit both. The larger deepest upsampling
+kernel adds 409,600 weights to MedicAI; upstream's bias and
+affine weights offset 11,520. This accounts for the difference between
+31,187,471 and 30,789,391 parameters. Layout and padding conventions also
+differ. The benchmark now records this breakdown for the actual plans.
+
+`--diagnose-jax-steps 4` records blocking reads from the real Keras iterator,
+dispatch time excluding those reads, and the final device wait. It enables
+JAX compilation logs for the first probed step and times the output-contract
+forward probes separately during setup. A blocking input read can include
+prefetch or transfer submission; the rest of the step includes pending
+transfers, tracing/compilation, and model, optimizer, and metric work. The
+probed calls synchronize, so these runs are not baseline throughput results.
+
+The v77 Dice comparison uses the same full-volume masks and macro averaging,
+not training patch Dice. It is a valid comparison of the two short workflows,
+not a controlled test of architecture alone. Compare a shared topology and
+matched batches/objectives before attributing a score change to one component;
+use longer runs and multiple folds to test whether the score gap persists.

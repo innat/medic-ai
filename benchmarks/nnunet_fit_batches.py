@@ -1,7 +1,10 @@
 """Trace the actual batches consumed by a JAX fit and replay them with Grain."""
 
 import hashlib
+from contextlib import nullcontext
+from functools import wraps
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -49,6 +52,51 @@ class BatchTrace:
             return step(state, consume())
 
         return audited
+
+
+def probe_jax_steps(step, records, *, limit, ready, first_context=nullcontext, clock=perf_counter):
+    """Time actual JAX step input waits separately from the rest of the step.
+
+    The input wait includes adapter work and transfer submission. The remaining
+    wall time includes any pending transfer, tracing, compilation, and executing
+    the model, optimizer, and metrics. Probed calls synchronize once at the end.
+    """
+
+    @wraps(step)
+    def timed(state, iterator):
+        if len(records) >= limit:
+            return step(state, iterator)
+        input_times = []
+
+        def consume():
+            source = iter(iterator)
+            while True:
+                started = clock()
+                try:
+                    batch = next(source)
+                except StopIteration:
+                    return
+                input_times.append(clock() - started)
+                yield batch
+
+        with first_context() if not records else nullcontext():
+            start = clock()
+            result = step(state, consume())
+            returned = clock()
+            ready(result)
+            end = clock()
+        records.append(
+            {
+                "batches_read": len(input_times),
+                "input_wait_seconds": sum(input_times),
+                "dispatch_excluding_input_seconds": returned - start - sum(input_times),
+                "wait_after_dispatch_seconds": end - returned,
+                "step_wall_seconds": end - start,
+            }
+        )
+        return result
+
+    return timed
 
 
 class _CapturedBatches:
