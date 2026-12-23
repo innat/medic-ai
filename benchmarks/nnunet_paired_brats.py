@@ -2,6 +2,7 @@
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -454,6 +455,14 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             report.update(training_batches=0, validation_batches=0)
+            if args.audit_initial_weights:
+                start = perf_counter()
+                digest = hashlib.sha256()
+                for weights in self.model.get_weights():
+                    digest.update(f"{weights.dtype.str}:{weights.shape}:".encode("ascii"))
+                    digest.update(memoryview(np.ascontiguousarray(weights)).cast("B"))
+                report["initial_weights_sha256"] = digest.hexdigest()
+                report["initial_weight_audit_seconds"] = perf_counter() - start
             if args.diagnose_jax_steps:
                 self.original_train_function = self.model.train_function
                 report["jax_training_step_probe"] = []
@@ -679,6 +688,7 @@ def main() -> None:
     parser.add_argument("--val-steps", type=int, default=4)
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
+    parser.add_argument("--audit-initial-weights", action="store_true")
     args = parser.parse_args()
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
         parser.error("Use at least four cases and a positive training budget.")

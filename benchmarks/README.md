@@ -1321,3 +1321,29 @@ runs to three decimal places.
 [Eager v22](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/22)
 passed 284 tests each on TensorFlow and PyTorch, with two GPU-only tests
 deselected per backend.
+
+#### Cold Compile and Cache Reuse
+
+On one visible GPU with the paired benchmark dependencies installed, run:
+
+```bash
+python -m benchmarks.nnunet_jax_compile_comparison \
+  --dataset-root /data/brats2020 --work-dir /scratch/brats-compile \
+  --output-dir /scratch/brats-compile-results
+```
+
+This runs the MedicAI arm in three fresh JAX processes on the same fold:
+an empty private compilation cache, a second process reusing it, and a
+cold run with GPU autotuning and caching disabled. The work directory must
+not already exist. The report checks geometry, architecture, seed, initial
+weights, and scheduled batch counts. It counts reuse only when the same
+training-step key misses in the first process and hits in the second.
+Per-arm logs, synchronized warm steps, optimizer update counts, and
+source-space holdout scores help identify performance or numerical tradeoffs.
+
+The [JAX persistent cache](https://docs.jax.dev/en/latest/persistent_compilation_cache.html)
+can avoid recompiling a matching executable, but cannot speed up its first
+cold compile. This benchmark does not test sharing across distinct folds or
+plans. The [OpenXLA autotuning](https://openxla.org/xla/determinism) arm is
+diagnostic only; disabling autotuning may affect runtime or numerics.
+Neither setting changes MedicAI defaults.
