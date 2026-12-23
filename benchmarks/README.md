@@ -1520,3 +1520,29 @@ Timings exclude crop preparation and model execution. The concurrent
 calls reuse ready inputs to isolate CPU contention, not to reproduce
 the loader queue. This benchmarks applied-affine kernels, not average
 cost across the augmentation skip/rotation/scale distribution.
+
+[Kaggle v84](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/84)
+verified `f2d9e21`: 67 tests passed with no skips, and isolated kernels
+matched the joint warp on all three real BraTS crops. No normalization
+mask was configured for these crops. The table reports the median of
+the three per-crop warm medians on JAX CPU.
+
+| Kernel | One call | Four concurrent calls (group wall time) |
+| --- | ---: | ---: |
+| Image trilinear | 0.67 s | 2.38 s |
+| Categorical voting | 3.95 s | 14.72 s |
+| Nearest-label control | 0.30 s | 1.09 s |
+| Joint warp | 4.49 s | 16.88 s |
+
+Categorical voting was about six times as expensive as image
+interpolation. Four callers improved joint throughput only from about
+0.22 to 0.24 warps/s. The faster nearest control disagreed on 3,048,
+3,353, and 1,130 voxels across the three enlarged outputs; this is not
+a Dice comparison or an equivalent replacement.
+
+Each warp samples a full `246^3` output grid before retaining its
+center `128^3` patch, roughly 7.1 times the retained voxel count. The
+next benchmark should keep the full source crop but sample only the
+center output coordinates, preserving interpolation, label votes,
+padding, and coordinate origin. Compare against warp-then-crop before
+considering any change to training.
