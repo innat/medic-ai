@@ -403,25 +403,9 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     report["prediction_seconds"] = perf_counter() - start
 
 
-def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
-    import jax
-    import keras
+def _prepare_medicai(args, work: Path, cases: dict, report: dict):
+    from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
 
-    from medicai.trainers.nnunet import (
-        CaseRecord,
-        CrossValidationConfig,
-        DatasetManifest,
-        PerFoldFactory,
-        TaskSpec,
-        nnUNetPipeline,
-        nnUNetTrainer,
-    )
-    from medicai.trainers.nnunet import pipeline as pipeline_module
-
-    if keras.config.backend() != "jax" or len(jax.devices("gpu")) != 1:
-        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax with one GPU.")
-    keras.utils.set_random_seed(args.seed)
-    keras.mixed_precision.set_global_policy("mixed_float16")
     pipeline = nnUNetPipeline(work, intensity_augmentation=True)
     DatasetManifest(
         TaskSpec(
@@ -455,6 +439,21 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     pipeline.set_configuration(_CONFIG)
     pipeline.preprocess(configurations=_CONFIG, num_workers=1)
     report["preparation_seconds"] = perf_counter() - start
+    return pipeline, config
+
+
+def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+    import jax
+    import keras
+
+    from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory, nnUNetTrainer
+    from medicai.trainers.nnunet import pipeline as pipeline_module
+
+    if keras.config.backend() != "jax" or len(jax.devices("gpu")) != 1:
+        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax with one GPU.")
+    keras.utils.set_random_seed(args.seed)
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    pipeline, _ = _prepare_medicai(args, work, cases, report)
 
     timings = _FitTimings()
     loader_probe = (

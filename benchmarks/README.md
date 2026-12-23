@@ -1497,3 +1497,26 @@ With chain-level waits, the spatial chain accounted for most of that
 time. This does not distinguish image interpolation from categorical
 label warping. Profile both on matched patches and affine parameters
 before optimizing either or changing prefetch defaults.
+
+#### Spatial Warp Kernels
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_spatial_warp \
+  --dataset-root /data/brats2020 --work-dir /scratch/brats-warp \
+  --report /scratch/brats-warp.json
+```
+
+This extracts real, enlarged fold 1 crops using the paired BraTS planner
+and sampler. For each crop, the benchmark forces the existing combined
+rotation-plus-scale branch and supplies one sampled output-to-input
+matrix to every kernel. It times image trilinear interpolation,
+categorical membership voting, any normalization mask, and the joint
+warp with one and four concurrent callers. An extra nearest-label
+control measures cost and voxel disagreements; it is not a proposed
+replacement. Isolated production outputs are checked against the joint
+warp on every crop.
+
+Timings exclude crop preparation and model execution. The concurrent
+calls reuse ready inputs to isolate CPU contention, not to reproduce
+the loader queue. This benchmarks applied-affine kernels, not average
+cost across the augmentation skip/rotation/scale distribution.
