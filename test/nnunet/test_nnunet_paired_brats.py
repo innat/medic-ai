@@ -109,10 +109,15 @@ def test_paired_comparison_detects_unmatched_budget_and_reports_skipped_updates(
 
 def test_study_aggregates_unique_cases_not_fold_means_and_keeps_undefined_deltas():
     def case(score):
+        counts = {
+            "reference_voxels": 4,
+            "predicted_voxels": 4,
+            "intersection_voxels": int(4 * score),
+        }
         return {
-            "whole_tumor": {"Dice": score, "IoU": score},
-            "tumor_core": {"Dice": score, "IoU": score},
-            "enhancing_tumor": {"Dice": None, "IoU": None},
+            "whole_tumor": {"Dice": score, "IoU": score, **counts},
+            "tumor_core": {"Dice": score, "IoU": score, **counts},
+            "enhancing_tumor": {"Dice": None, "IoU": None, **dict.fromkeys(counts, 0)},
         }
 
     first = {
@@ -134,6 +139,24 @@ def test_study_aggregates_unique_cases_not_fold_means_and_keeps_undefined_deltas
     assert summary["arms"]["upstream"]["foreground_mean"]["Dice"] == pytest.approx(1 / 3)
     assert summary["medicai_minus_upstream_dice_by_case"]["a"]["tumor_core"] == -0.5
     assert summary["medicai_minus_upstream_dice_by_case"]["a"]["enhancing_tumor"] is None
+    assert summary["arms"]["medicai"]["pooled_region_counts"]["tumor_core"] == {
+        "reference_voxels": 12,
+        "predicted_voxels": 12,
+        "intersection_voxels": 2,
+        "false_positive_voxels": 10,
+        "false_negative_voxels": 10,
+        "precision": pytest.approx(1 / 6),
+        "recall": pytest.approx(1 / 6),
+    }
+    assert summary["arms"]["medicai"]["pooled_region_counts"]["enhancing_tumor"]["recall"] is None
+    assert summary["paired_regional_dice"]["tumor_core"] == {
+        "comparable_cases": 3,
+        "medicai_higher": 0,
+        "medicai_lower": 1,
+        "tied": 2,
+        "median_dice_delta": 0,
+    }
+    assert summary["paired_regional_dice"]["enhancing_tumor"]["median_dice_delta"] is None
     assert not summary["same_optimizer_updates_on_all_folds"]
     with pytest.raises(ValueError, match="disjoint"):
         _summarize_study({"0": first, "1": first})
@@ -167,7 +190,16 @@ def test_study_routes_both_implementations_to_each_fold(tmp_path, monkeypatch):
     def compare(work, cases, split, *, fold):
         assert work.name == f"fold_{fold}"
         scores = {
-            case: {region: {"Dice": 1, "IoU": 1} for region in paired._REGIONS}
+            case: {
+                region: {
+                    "Dice": 1,
+                    "IoU": 1,
+                    "reference_voxels": 1,
+                    "predicted_voxels": 1,
+                    "intersection_voxels": 1,
+                }
+                for region in paired._REGIONS
+            }
             for case in split["val"]
         }
         arm = {"source_scores": scores, "architecture_audit": {"matches_model_count": True}}
@@ -179,6 +211,8 @@ def test_study_routes_both_implementations_to_each_fold(tmp_path, monkeypatch):
     assert calls == [("0", "upstream"), ("0", "medicai"), ("1", "upstream"), ("1", "medicai")]
     report = json.loads(args.output.read_text())
     assert report["summary"]["case_ids"] == ["a", "b"]
+    assert report["settings"]["holdout_count"] == 2
+    assert report["settings"]["scheduled_updates_per_fit"] == 192
 
 
 def test_matched_geometry_checks_planned_strides():

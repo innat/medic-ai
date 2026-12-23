@@ -1679,3 +1679,10 @@ MedicAI was still slower: the cached fold 1 fit took 277.50 s versus
 Fold 0 was cold (470.84 s versus 163.55 s), including 203.55 s of JAX
 compilation. The study supports repeating on more cases, not changing
 the loss or claiming superiority from six holdouts.
+
+The expanded replication uses `--cases 24 --study-folds 2 3` with the
+same geometry and training budget. It evaluates 12 holdouts disjoint
+from v88's six, but remains a BraTS20 study, not external validation.
+The JSON reports higher/lower/tied case counts and median paired Dice
+differences, plus pooled precision and recall separately from mean
+per-case Dice. Undefined Dice and empty denominators remain undefined.

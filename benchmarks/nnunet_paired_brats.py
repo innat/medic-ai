@@ -788,7 +788,27 @@ def _summarize_study(folds: dict) -> dict:
     summary = {}
     for name, scores in by_arm.items():
         regions, foreground = _score_means(scores)
-        summary[name] = {"regional_mean": regions, "foreground_mean": foreground}
+        pooled = {}
+        for region in _REGIONS:
+            counts = {
+                key: sum(case[region][key] for case in scores.values())
+                for key in ("reference_voxels", "predicted_voxels", "intersection_voxels")
+            }
+            correct = counts["intersection_voxels"]
+            predicted = counts["predicted_voxels"]
+            reference = counts["reference_voxels"]
+            pooled[region] = {
+                **counts,
+                "false_positive_voxels": predicted - correct,
+                "false_negative_voxels": reference - correct,
+                "precision": correct / predicted if predicted else None,
+                "recall": correct / reference if reference else None,
+            }
+        summary[name] = {
+            "regional_mean": regions,
+            "foreground_mean": foreground,
+            "pooled_region_counts": pooled,
+        }
     deltas = {}
     for case, reference in by_arm["upstream"].items():
         target = by_arm["medicai"][case]
@@ -800,10 +820,21 @@ def _summarize_study(folds: dict) -> dict:
             )
             for region in _REGIONS
         }
+    region_deltas = {}
+    for region in _REGIONS:
+        paired = [case[region] for case in deltas.values() if case[region] is not None]
+        region_deltas[region] = {
+            "comparable_cases": len(paired),
+            "medicai_higher": sum(delta > 0 for delta in paired),
+            "medicai_lower": sum(delta < 0 for delta in paired),
+            "tied": sum(delta == 0 for delta in paired),
+            "median_dice_delta": median(paired) if paired else None,
+        }
     return {
         "case_ids": sorted(by_arm["upstream"]),
         "arms": summary,
         "medicai_minus_upstream_dice_by_case": deltas,
+        "paired_regional_dice": region_deltas,
         "same_optimizer_updates_on_all_folds": all(
             comparison["same_optimizer_updates"] for comparison in folds.values()
         ),
@@ -821,6 +852,14 @@ def _run_study(args: argparse.Namespace, root: Path, cases: dict, splits: list[d
     folds = {}
     result = {
         "folds": folds,
+        "settings": {
+            "case_count": len(cases),
+            "folds": list(args.study_folds),
+            "holdout_count": sum(len(splits[fold]["val"]) for fold in args.study_folds),
+            "patch_size": args.patch_size,
+            "seed": args.seed,
+            "scheduled_updates_per_fit": args.epochs * args.train_steps,
+        },
         "scope": "Short, matched-geometry comparison, not matched research recipes or convergence.",
     }
     for fold in args.study_folds:
