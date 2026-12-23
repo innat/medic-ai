@@ -1198,3 +1198,25 @@ Run `upstream`, `medicai`, then `compare` as separate invocations of
 `python -m benchmarks.nnunet_paired_brats`, using the same `--dataset-root`
 and fresh `--work-dir` each time. Select one CUDA device; the MedicAI arm
 requires `KERAS_BACKEND=jax` and `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
+
+[Kaggle v76](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/76)
+verified `9bdf66b` on one Tesla T4. All four protocol tests passed, and both
+arms completed 64 optimizer updates. Both planned 1 mm isotropic spacing;
+the upstream patch was 128 x 160 x 112 and MedicAI's was 128 x 128 x 128.
+
+| Metric | Upstream PyTorch | MedicAI JAX |
+| --- | ---: | ---: |
+| Foreground mean Dice | 0.381 | 0.251 |
+| Whole tumor Dice | 0.605 | 0.600 |
+| Tumor core Dice | 0.538 | 0.108 |
+| Enhancing tumor Dice | 0.000 | 0.045 |
+| Foreground mean IoU | 0.276 | 0.172 |
+| Fit wall time | 68.6 s | 406.9 s |
+| Peak sampled device memory | 7.60 GiB | 9.58 GiB |
+
+The first and second logged epochs took 31.6/27.9 s upstream and 284/37 s
+in MedicAI. The large cold-start difference warrants a separate phase-timing
+comparison; these logs do not isolate compilation from other startup work.
+With different native plans, recipes, and execution modes on one short fold,
+the measured gaps do not establish which component explains them or how they
+will change with longer training.
