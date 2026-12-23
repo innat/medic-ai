@@ -1473,3 +1473,27 @@ different positions. A chain's call time can include tracing and any
 blocking that happens before its output is returned. The explicit
 readiness arms change scheduling and are attribution probes, not
 throughput baselines.
+
+[Kaggle v83](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/83)
+verified `8c796be` on one T4. All 39 tests passed. The three cached fold 1
+fits used the same ordered sampler keys and training executable, completed
+64 updates each, and had source-space foreground Dice between 0.56245
+and 0.56248. Training input wait remained 127-131 s across the three arms.
+
+The table sums producer times for the same 13 batches read during the
+normal arm's 12 slow steps. Reader work overlaps; these are not fit wall
+times.
+
+| Producer timing | Normal async | Wait at exit | Wait at chains and exit |
+| --- | ---: | ---: | ---: |
+| NumPy conversion | 203.36 s | 0.006 s | 0.009 s |
+| Padding cleanup and region encoding | 1.74 s | 1.27 s | 1.32 s |
+| Readiness at augmentation exit | Not measured | 197.38 s | 3.98 s |
+| Spatial chain readiness | Not measured | Not measured | 174.54 s |
+| Intensity and mirroring chain readiness | Not measured | Not measured | 16.21 s |
+
+The apparent conversion cost was chiefly pending CPU JAX augmentation.
+With chain-level waits, the spatial chain accounted for most of that
+time. This does not distinguish image interpolation from categorical
+label warping. Profile both on matched patches and affine parameters
+before optimizing either or changing prefetch defaults.
