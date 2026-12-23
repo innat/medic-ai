@@ -1163,3 +1163,14 @@ deselected per backend). The recovery tests rejected changes to the manifest,
 cached training and validation archives, and sampling metadata without
 overwriting the run signature. Unchanged caches still resumed with the raw
 files offline and matched an uninterrupted fit within test tolerances.
+
+#### Held-Out Source Identity
+
+[Kaggle v75](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/75)
+verified `a35b4a5`: all 373 tests passed on JAX/T4. The trained BraTS fold
+verified its four source modalities and label before scoring, and mirrored
+`predict()` and `evaluate()` still exported matching outputs.
+[Eager v21](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/21)
+passed 280 tests each on TensorFlow and PyTorch (two GPU-only checks were
+deselected per backend). The regressions cover changed images, labels and
+geometry, and reject configuration comparisons with different recorded images.
