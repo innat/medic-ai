@@ -5,6 +5,7 @@ import pytest
 from medicai.trainers.nnunet import NetworkContext, OutputSpec
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.planning.planners import _plan_patch_topology
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
@@ -56,6 +57,68 @@ def test_default_network_output_spec_describes_deep_supervision(tmp_path):
     assert output_spec.scales["final"] == (1.0, 1.0)
     assert output_spec.scales["aux_0"] == (0.5, 0.5)
     assert output_spec.target_encoding == "categorical"
+
+
+@pytest.mark.parametrize("spatial_dims, residual", [(2, False), (3, False), (3, True)])
+def test_builtin_output_spec_builds_from_symbolic_inputs(
+    tmp_path, monkeypatch, spatial_dims, residual
+):
+    plan, config = _plan()
+    if spatial_dims == 3:
+        config.spatial_dims = 3
+        config.patch_size = [8, 16, 16]
+        config.pool_op_kernel_sizes = [[1, 2, 2], [2, 2, 2]]
+    if residual:
+        config.encoder_blocks_per_stage = [1, 1, 1]
+        config.conv_per_stage = 1
+    trainer = _trainer(plan, config, tmp_path)
+    model = trainer.model
+    sample = keras.ops.ones((1, *config.patch_size, config.input_channels))
+    eager_model = build_unet_from_config(config)
+    expected = eager_model(sample, training=False)
+    checkpoint = tmp_path / "eager.weights.h5"
+    eager_model.save_weights(checkpoint)
+    call = UNet.__call__
+    seen = []
+
+    def observe(self, inputs, *args, **kwargs):
+        if self is model:
+            seen.append(keras.backend.is_keras_tensor(inputs))
+        return call(self, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(UNet, "__call__", observe)
+    spec = trainer.derive_output_spec()
+    assert seen == [True]
+    assert model.built and model.weights
+    assert spec.names == ("final", "aux_0")
+    assert spec.scales["aux_0"] == ((0.5, 0.5) if spatial_dims == 2 else (1.0, 0.5, 0.5))
+    model.load_weights(checkpoint)
+    outputs = model(sample, training=False)
+    for name, output in outputs.items():
+        assert spec.scales[name] == tuple(
+            size / patch for size, patch in zip(output.shape[1:-1], config.patch_size, strict=True)
+        )
+        np.testing.assert_allclose(
+            keras.ops.convert_to_numpy(output),
+            keras.ops.convert_to_numpy(expected[name]),
+            atol=1e-6,
+        )
+
+
+def test_builtin_symbolic_probe_respects_mixed_precision(tmp_path):
+    previous_policy = keras.mixed_precision.global_policy()
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    try:
+        plan, config = _plan()
+        trainer = _trainer(plan, config, tmp_path)
+        spec = trainer.derive_output_spec()
+        assert spec.names == ("final", "aux_0")
+        assert trainer.model.compute_dtype == "float16"
+        assert trainer.model.weights and all(
+            weight.dtype == "float32" for weight in trainer.model.weights
+        )
+    finally:
+        keras.mixed_precision.set_global_policy(previous_policy)
 
 
 @pytest.mark.parametrize("deep_supervision", [True, False], ids=["deep-supervision", "single-head"])

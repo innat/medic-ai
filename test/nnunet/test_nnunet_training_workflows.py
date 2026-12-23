@@ -18,6 +18,7 @@ from medicai.trainers.nnunet import (
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
 
 
@@ -167,7 +168,17 @@ def test_categorical_training_from_saved_cache(
     assert final_target.shape == (config.batch_size, *config.patch_size, 1)
     assert final_target.dtype == np.int32
     np.testing.assert_array_equal(np.unique(final_target), np.arange(2 if channels == 1 else 3))
-    model = pipeline.load_model(checkpoint="final")
+    original_call = UNet.__call__
+
+    def reject_eager_probe(self, inputs, *args, **kwargs):
+        assert keras.backend.is_keras_tensor(
+            inputs
+        ), "load_model should not run an eager U-Net probe"
+        return original_call(self, inputs, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UNet, "__call__", reject_eager_probe)
+        model = pipeline.load_model(checkpoint="final")
     prediction = keras.ops.convert_to_numpy(model(images[:1], training=False)["final"])
     assert prediction.shape == (1, *config.patch_size, channels)
     assert np.isfinite(prediction).all()

@@ -48,6 +48,7 @@ from medicai.trainers.nnunet.inference import (
     _resolve_predict_folds,
 )
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.data.splits.cross_validation import (
     CrossValidationConfig,
     generate_custom_splits,
@@ -1193,7 +1194,6 @@ class nnUNetPipeline:
             train_config=TrainingConfig(checkpoint_dir=str(self.output_path)),
             fold=fold,
         )
-        net_cfg = plan.configurations[self.configuration]
         provenance = self._validate_checkpoint_provenance(
             checkpoint_path=checkpoint_path,
             trainer=trainer,
@@ -1201,29 +1201,29 @@ class nnUNetPipeline:
             fold=fold,
         )
 
-        dummy = np.zeros(
-            [1] + list(net_cfg.patch_size) + [net_cfg.input_channels],
-            dtype=np.float32,
-        )
-        outputs = trainer.model(dummy, training=False)
-        trainer.model.load_weights(str(checkpoint_path))
-        if isinstance(outputs, dict):
-            output_names = tuple(outputs)
-            output_channels = {
-                name: int(output.shape[-1]) for name, output in outputs.items()
-            }
-        elif isinstance(outputs, (list, tuple)):
-            output_names = tuple(
-                getattr(trainer.model, "output_names", ())
-                or ("final", *(f"aux_{i}" for i in range(len(outputs) - 1)))
-            )
-            output_channels = {
-                name: int(output.shape[-1])
-                for name, output in zip(output_names, outputs, strict=True)
-            }
+        if type(trainer.model) is UNet:
+            output_names = trainer.output_spec.names
+            output_channels = dict(trainer.output_spec.channels)
         else:
-            output_names = ("final",)
-            output_channels = {"final": int(outputs.shape[-1])}
+            net_cfg = plan.configurations[self.configuration]
+            dummy = np.zeros((1, *net_cfg.patch_size, net_cfg.input_channels), dtype=np.float32)
+            outputs = trainer.model(dummy, training=False)
+            if isinstance(outputs, dict):
+                output_names = tuple(outputs)
+                output_channels = {name: int(output.shape[-1]) for name, output in outputs.items()}
+            elif isinstance(outputs, (list, tuple)):
+                output_names = tuple(
+                    getattr(trainer.model, "output_names", ())
+                    or ("final", *(f"aux_{i}" for i in range(len(outputs) - 1)))
+                )
+                output_channels = {
+                    name: int(output.shape[-1])
+                    for name, output in zip(output_names, outputs, strict=True)
+                }
+            else:
+                output_names = ("final",)
+                output_channels = {"final": int(outputs.shape[-1])}
+        trainer.model.load_weights(str(checkpoint_path))
         trainer.model.nnunet_output_spec = {
             "names": output_names,
             "channels": output_channels,

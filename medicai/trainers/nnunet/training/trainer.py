@@ -8,6 +8,7 @@ import keras
 
 from medicai.losses import BinaryDiceCELoss, SparseDiceCELoss
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint, _read_backup_epoch
 from medicai.trainers.nnunet.training.objectives import _NNUNetDiceCELoss
 from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
@@ -205,16 +206,28 @@ class nnUNetTrainer:
         }
 
     def derive_output_spec(self) -> OutputSpec:
-        """Run a probe forward pass and validate the planned model contract."""
+        """Build the model and validate its planned input and output contract.
+
+        The built-in U-Net infers output shapes from a symbolic channel-last
+        patch. Custom models keep their concrete probe so data-dependent call
+        logic and custom output validation behave as before.
+        """
         if self.net_cfg is None:
             raise ValueError(f"No network configuration for {self.configuration!r}.")
-        dummy = keras.ops.zeros(
-            (1, *self.net_cfg.patch_size, self.net_cfg.input_channels),
-            dtype="float32",
+        input_shape = (1, *self.net_cfg.patch_size, self.net_cfg.input_channels)
+        builtin = type(self.model) is UNet
+        probe = (
+            keras.Input(batch_shape=input_shape, dtype="float32")
+            if builtin
+            else keras.ops.zeros(input_shape, dtype="float32")
         )
-        outputs = self.model(dummy, training=True)
+        outputs = self.model(probe, training=True)
         if isinstance(outputs, dict):
             output_map = outputs
+            if builtin:
+                # Abstract tracing may sort dict keys; checkpoint specs use final-first order.
+                names = ("final", *(f"aux_{index}" for index in range(self.model.n_pooling - 1)))
+                output_map = {name: outputs[name] for name in names}
         elif isinstance(outputs, (list, tuple)):
             names = getattr(self.model, "output_names", None) or (
                 "final",

@@ -813,6 +813,10 @@ momentum buffer. Use a new output directory to train with the new defaults.
 ## Compile And Fit Controls
 
 Compilation is optional; `train()` compiles with nnU-Net defaults when needed.
+The built-in U-Net uses symbolic inputs to validate its output shapes and build
+weights, so setting up a model or loading a checkpoint does not run a full-size
+dummy prediction. Custom networks keep the concrete shape probe. JIT compilation
+of the training step remains separate from this shape check.
 Select the planned configuration before compiling, then forward Keras
 `Model.compile()` arguments:
 
