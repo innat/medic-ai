@@ -1306,3 +1306,18 @@ tumor-core Dice gap (0.508 upstream vs. 0.108 MedicAI), without isolating its
 cause. The targeted performance follow-up is to test the full-size output
 probes and first-step compilation independently, without changing the
 training recipe or using this run's timings as a throughput baseline.
+
+#### Symbolic Built-In Output Validation
+
+[Kaggle v79](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/79)
+verified `23e1aae`: all 23 tests passed on JAX/T4. Both arms still matched
+patch geometry and completed 64 updates. The built-in U-Net's four symbolic
+output checks took 14.74 s versus 50.52 s for concrete checks in v78. Time
+before the first epoch fell from 93.40 s to 49.87 s, and fit wall time fell
+from 420.77 s to 381.98 s on these runs. First-step XLA compilation remained
+about the same (224.27 s in v78 vs. 227.18 s in v79); the symbolic path does
+not optimize that compilation. MedicAI foreground Dice was 0.251 in both
+runs to three decimal places.
+[Eager v22](https://www.kaggle.com/code/ipythonx/medicai-nnunet-cascade-eager-checks/versions/22)
+passed 284 tests each on TensorFlow and PyTorch, with two GPU-only tests
+deselected per backend.
