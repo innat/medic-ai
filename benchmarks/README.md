@@ -1369,3 +1369,20 @@ the cold compile but increased the median later batch interval by about 25%.
 These short, same-fold runs do not justify changing defaults or drawing
 quality-parity conclusions. Before integrating caching, verify reuse across
 distinct folds and measure the remaining stalls during the cached fit.
+
+#### Cross-Fold Cache Check
+
+Add `--cross-fold` to the command above, with a new work directory. This
+seeds the cache with fold 0, runs fold 1 against that cache in a fresh
+process, then runs fold 1 again with its own empty cache. The fold 1 runs
+are directly comparable; their holdouts and initial weights must match.
+Fold 0 must have disjoint holdouts and match the graph and training budget.
+Autotuning stays enabled in all arms.
+
+`jax_cross_fold_comparison.json` records training and validation executable
+keys, source-space scores, and synchronized traces for all 64 training and
+8 validation batches per arm. The per-epoch summary lists the slowest
+batches, blocking input wait, and the portion of callback intervals outside
+the timed step, which can include adapter and callback work. Full tracing
+adds synchronization, so use it to locate stalls, not as a throughput result
+directly comparable to v80.

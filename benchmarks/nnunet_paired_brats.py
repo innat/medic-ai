@@ -97,10 +97,15 @@ class _FitTimings:
     def stop(self, name: str) -> None:
         self.samples.setdefault(name, []).append(self.clock() - self.started.pop(name))
 
-    def next_batch(self, name: str) -> None:
+    def mark(self, name: str, *, since: str) -> None:
+        self.samples.setdefault(name, []).append(self.clock() - self.started[since])
+
+    def next_batch(self, name: str) -> float:
         now = self.clock()
-        self.samples.setdefault(name, []).append(now - self.started[name])
+        elapsed = now - self.started[name]
+        self.samples.setdefault(name, []).append(elapsed)
         self.started[name] = now
+        return elapsed
 
     def train_epoch_start(self) -> None:
         if "before_first_epoch" in self.started:
@@ -454,6 +459,8 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
+            if args.trace_jax_fit:
+                timings.mark("keras_fit_before_train_begin", since="keras_fit")
             report.update(training_batches=0, validation_batches=0)
             if args.audit_initial_weights:
                 start = perf_counter()
@@ -475,21 +482,42 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                 )
 
         def on_epoch_begin(self, epoch, logs=None):
+            self.epoch = epoch
             timings.train_epoch_start()
 
         def on_train_batch_end(self, batch, logs=None):
-            timings.next_batch("training_batch_interval")
+            interval = timings.next_batch("training_batch_interval")
+            if args.trace_jax_fit:
+                report["jax_training_step_probe"][-1].update(
+                    epoch=self.epoch + 1, batch=batch + 1, callback_interval_seconds=interval
+                )
             report["training_batches"] += 1
 
         def on_test_begin(self, logs=None):
             timings.validation_start()
+            if args.trace_jax_fit:
+                records = report.setdefault("jax_validation_step_probe", [])
+                self.original_test_function = self.model.test_function
+                self.model.test_function = probe_jax_steps(
+                    self.original_test_function,
+                    records,
+                    limit=args.epochs * args.val_steps,
+                    ready=jax.block_until_ready,
+                    first_context=lambda: jax.log_compiles(True),
+                )
 
         def on_test_batch_end(self, batch, logs=None):
-            timings.next_batch("validation_batch_interval")
+            interval = timings.next_batch("validation_batch_interval")
+            if args.trace_jax_fit:
+                report["jax_validation_step_probe"][-1].update(
+                    epoch=self.epoch + 1, batch=batch + 1, callback_interval_seconds=interval
+                )
             report["validation_batches"] += 1
 
         def on_test_end(self, logs=None):
             timings.stop("validation_epoch")
+            if args.trace_jax_fit:
+                self.model.test_function = self.original_test_function
 
         def on_train_end(self, logs=None):
             if args.diagnose_jax_steps:
@@ -501,6 +529,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
 
     with (
         _profile_fit(report),
+        patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
         patch.object(pipeline, "compile", timings.wrap("model_setup", pipeline.compile)),
         patch.object(
             pipeline, "_build_datasets", timings.wrap("data_setup", pipeline._build_datasets)
@@ -523,6 +552,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
             _DEFAULT_SEED=args.seed,
         ):
             history = pipeline.train(
+                fold=args.fold,
                 cross_validation=CrossValidationConfig(splits=splits),
                 epochs=args.epochs,
                 verbose=2,
@@ -540,13 +570,24 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         args.diagnose_jax_steps, report["training_batches"]
     ):
         raise RuntimeError("The JAX training-step probe did not record the requested steps.")
+    if args.trace_jax_fit:
+        for phase, steps in (("training", args.train_steps), ("validation", args.val_steps)):
+            observed = [
+                (step.get("epoch"), step.get("batch"), step["batches_read"])
+                for step in report[f"jax_{phase}_step_probe"]
+            ]
+            expected = [
+                (epoch + 1, batch + 1, 1) for epoch in range(args.epochs) for batch in range(steps)
+            ]
+            if observed != expected:
+                raise RuntimeError(f"The JAX {phase} trace did not match the fit batch schedule.")
     (run_path,) = pipeline.output_path.rglob("training_run.json")
     run = _read_json(run_path)
     metadata = run["run_metadata"]
     if (
         metadata["batch_size"] != args.batch_size
         or {"train": metadata["fold_train_cases"], "val": metadata["fold_validation_cases"]}
-        != splits[0]
+        != splits[args.fold]
     ):
         raise RuntimeError("The MedicAI trainer did not load the paired batch size and split.")
     if run["network_config"]["patch_size"] != report["effective_geometry"]["patch_size"]:
@@ -572,9 +613,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     )
     _write_json(work / "fit.json", report)
     start = perf_counter()
-    result = pipeline.evaluate(output_path=work / "predictions")
-    if result["source_provenance"] != "verified":
-        raise RuntimeError("The MedicAI holdout source verification did not complete.")
+    result = pipeline.evaluate(fold=args.fold, output_path=work / "predictions")
+    if result["source_provenance"] != "verified" or sorted(
+        case["case_id"] for case in result["metric_per_case"]
+    ) != sorted(splits[args.fold]["val"]):
+        raise RuntimeError("The MedicAI holdout source or split verification did not complete.")
     report["prediction_seconds"] = perf_counter() - start
 
 
@@ -687,13 +730,19 @@ def main() -> None:
     parser.add_argument("--train-steps", type=int, default=32)
     parser.add_argument("--val-steps", type=int, default=4)
     parser.add_argument("--seed", type=int, default=19)
+    parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
+    parser.add_argument("--trace-jax-fit", action="store_true")
     parser.add_argument("--audit-initial-weights", action="store_true")
     args = parser.parse_args()
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
         parser.error("Use at least four cases and a positive training budget.")
     if args.diagnose_jax_steps < 0:
         parser.error("--diagnose-jax-steps must be nonnegative.")
+    if (args.fold or args.trace_jax_fit) and args.stage != "medicai":
+        parser.error("--fold and --trace-jax-fit are only available for the MedicAI benchmark.")
+    if args.trace_jax_fit:
+        args.diagnose_jax_steps = args.epochs * args.train_steps
     random.seed(args.seed)
     np.random.seed(args.seed)
     cases = _find_cases(args.dataset_root.resolve(), args.cases)
@@ -705,8 +754,8 @@ def main() -> None:
     work = root / args.stage
     work.mkdir(parents=True)
     report = {
-        "fold": 0,
-        "split": splits[0],
+        "fold": args.fold,
+        "split": splits[args.fold],
         "configuration": _CONFIG,
         "precision": "mixed_float16",
         "mirroring": False,

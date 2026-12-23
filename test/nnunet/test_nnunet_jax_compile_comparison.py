@@ -1,15 +1,20 @@
+import json
 import os
 import subprocess
 import sys
+from argparse import Namespace
 
 import pytest
 
+from benchmarks import nnunet_jax_compile_comparison as compile_comparison
 from benchmarks.nnunet_jax_compile_comparison import (
     _SHARED_FIELDS,
     _arm_env,
     _compare_controls,
-    _reused_training_executable,
-    _train_step_log,
+    _cross_fold_checks,
+    _reused_executable,
+    _step_log,
+    _trace_summary,
 )
 
 pytestmark = pytest.mark.unit
@@ -39,18 +44,20 @@ def test_inherited_autotuning_flags_are_rejected(flag, tmp_path):
 
 
 def test_compile_timing_is_not_cache_reuse_evidence():
-    cold = _train_step_log(
+    cold = _step_log(
         "PERSISTENT COMPILATION CACHE MISS for 'jit(train_step)' with key 'shared'\n"
-        "Finished XLA compilation of jit(train_step) in 220.0 sec\n"
+        "Finished XLA compilation of jit(train_step) in 220.0 sec\n",
+        "train_step",
     )
-    different_key = _train_step_log(
+    different_key = _step_log(
         "Persistent compilation cache hit for 'jit_train_step' with key 'different'\n"
         "Persistent compilation cache hit for 'jit(predict_step)' with key 'shared'\n"
-        "Finished XLA compilation of jit(train_step) in 0.045 sec\n"
+        "Finished XLA compilation of jit(train_step) in 0.045 sec\n",
+        "train_step",
     )
     assert different_key["compile_or_load_seconds"] == [0.045]
     assert different_key["persistent_cache_hits"] == ["different"]
-    assert not _reused_training_executable(cold, different_key)
+    assert not _reused_executable(cold, different_key)
 
 
 def test_controls_require_initial_weights_and_gpu_match():
@@ -60,6 +67,97 @@ def test_controls_require_initial_weights_and_gpu_match():
     changed = {**cold, "gpu": {"name": "other", "total_bytes": 1}}
     changed.pop("initial_weights_sha256")
     assert _compare_controls(cold, changed) == ["initial_weights_sha256", "gpu.name"]
+
+
+def test_cross_fold_reuse_is_distinct_from_the_same_fold_control():
+    base = dict.fromkeys(_SHARED_FIELDS, 1)
+    base.update(gpu={"name": "test", "total_bytes": 1}, optimizer_updates=64)
+    seed = {**base, "fold": 0, "split": {"train": ["b", "c"], "val": ["a"]}}
+    target = {
+        **base,
+        "fold": 1,
+        "split": {"train": ["a", "c"], "val": ["b"]},
+        "initial_weights_sha256": "fold1",
+    }
+    train_miss = _step_log(
+        "PERSISTENT COMPILATION CACHE MISS for 'jit_train_step' with key 'trained'", "train_step"
+    )
+    train_hit = _step_log(
+        "Persistent compilation cache hit for 'jit_train_step' with key 'trained'", "train_step"
+    )
+    val_miss = _step_log(
+        "PERSISTENT COMPILATION CACHE MISS for 'jit_test_step' with key 'tested'", "test_step"
+    )
+    empty = _step_log("", "test_step")
+    arms = {
+        "seed_fold0": {"fit": seed, "train_step_log": train_miss, "test_step_log": val_miss},
+        "cached_fold1": {"fit": target, "train_step_log": train_hit, "test_step_log": empty},
+        "cold_fold1": {
+            "fit": target.copy(),
+            "train_step_log": train_miss,
+            "test_step_log": val_miss,
+        },
+    }
+    assert _cross_fold_checks(arms) == {
+        "distinct_holdouts": True,
+        "seed_to_cached_control_differences": [],
+        "fold1_control_differences": [],
+        "fold1_same_optimizer_updates": True,
+        "reused_seed_train_executable": True,
+        "reused_seed_validation_executable": False,
+        "cold_fold1_matches_cached_train_key": True,
+    }
+    arms["cached_fold1"]["fit"] = {**target, "split": seed["split"]}
+    checks = _cross_fold_checks(arms)
+    assert not checks["distinct_holdouts"]
+    assert checks["fold1_control_differences"] == ["split"]
+
+
+def test_trace_reports_per_epoch_input_waits_and_not_just_first_batch():
+    steps = [
+        dict(
+            epoch=epoch,
+            batch=batch,
+            input_wait_seconds=wait,
+            step_wall_seconds=wait + 1,
+            callback_interval_seconds=wait + 2,
+        )
+        for epoch, batch, wait in ((1, 1, 2), (1, 2, 0), (2, 1, 0), (2, 2, 12))
+    ]
+    first, second = _trace_summary(steps)
+    assert first["input_wait_seconds"] == 2
+    assert first["outside_step_seconds"] == 2
+    assert second["slowest_steps"][0]["batch"] == 2
+    assert second["input_wait_seconds"] == 12
+    assert second["outside_step_seconds"] == 2
+
+
+def test_cross_fold_cold_control_gets_an_empty_independent_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "shared"
+    cache.mkdir()
+    calls = []
+
+    def run_arm(name, *, args, cache, output):
+        calls.append((name, cache))
+        assert cache.is_dir()
+        if name == "seed_fold0":
+            (cache / "seed-executable").touch()
+        elif name == "cached_fold1":
+            assert (cache / "seed-executable").exists()
+        else:
+            assert not list(cache.iterdir())
+        return {"returncode": 1 if name == "cold_fold1" else 0}
+
+    monkeypatch.setattr(compile_comparison, "_run_arm", run_arm)
+    with pytest.raises(RuntimeError, match="A cross-fold arm failed"):
+        compile_comparison._run_cross_fold(Namespace(work_dir=tmp_path), cache, tmp_path)
+    assert calls == [
+        ("seed_fold0", cache),
+        ("cached_fold1", cache),
+        ("cold_fold1", tmp_path / "fold1-private-cache"),
+    ]
+    report = json.loads((tmp_path / "jax_cross_fold_comparison.json").read_text())
+    assert report["arms"]["cold_fold1"]["returncode"] == 1
 
 
 def test_train_step_cache_reuse_is_visible_across_fresh_jax_processes(tmp_path):
@@ -86,5 +184,5 @@ with jax.log_compiles(True):
             [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120
         )
         assert process.returncode == 0, process.stderr
-        reports.append(_train_step_log(process.stderr))
-    assert _reused_training_executable(*reports), reports
+        reports.append(_step_log(process.stderr, "train_step"))
+    assert _reused_executable(*reports), reports

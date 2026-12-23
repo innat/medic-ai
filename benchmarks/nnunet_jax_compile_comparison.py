@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 _ARMS = ("cold", "warm_cache", "cold_no_autotune")
+_CROSS_FOLD_ARMS = {"seed_fold0": 0, "cached_fold1": 1, "cold_fold1": 1}
 _SHARED_FIELDS = (
     "split",
     "fold",
@@ -27,14 +28,10 @@ _SHARED_FIELDS = (
     "training_batches",
     "validation_batches",
 )
-_TRAIN_MODULE = r"(?:jit\(train_step\)|jit_train_step|train_step)"
-_HIT = re.compile(rf"Persistent compilation cache hit for '{_TRAIN_MODULE}' with key '([^']+)'")
-_MISS = re.compile(rf"PERSISTENT COMPILATION CACHE MISS for '{_TRAIN_MODULE}' with key '([^']+)'")
-_COMPILE = re.compile(rf"Finished XLA compilation of {_TRAIN_MODULE} in ([0-9.]+) sec")
 
 
 def _arm_env(base: dict[str, str], name: str, cache_dir: Path) -> dict[str, str]:
-    if name not in _ARMS:
+    if name not in _ARMS and name not in _CROSS_FOLD_ARMS:
         raise ValueError(f"Unknown compilation arm: {name!r}.")
     env = dict(base)
     env.pop("JAX_COMPILATION_CACHE_DIR", None)
@@ -61,22 +58,31 @@ def _arm_env(base: dict[str, str], name: str, cache_dir: Path) -> dict[str, str]
     return env
 
 
-def _train_step_log(log: str) -> dict:
+def _step_log(log: str, step: str) -> dict:
     # JAX can print the same "Finished XLA compilation" message on a cache hit.
+    module = rf"(?:jit\({step}\)|jit_{step}|{step})"
+    hits = re.findall(rf"Persistent compilation cache hit for '{module}' with key '([^']+)'", log)
+    misses = re.findall(
+        rf"PERSISTENT COMPILATION CACHE MISS for '{module}' with key '([^']+)'", log
+    )
+    times = re.findall(rf"Finished XLA compilation of {module} in ([0-9.]+) sec", log)
     return {
-        "persistent_cache_hits": list(dict.fromkeys(_HIT.findall(log))),
-        "persistent_cache_misses": list(dict.fromkeys(_MISS.findall(log))),
-        "compile_or_load_seconds": [float(value) for value in dict.fromkeys(_COMPILE.findall(log))],
+        "persistent_cache_hits": list(dict.fromkeys(hits)),
+        "persistent_cache_misses": list(dict.fromkeys(misses)),
+        "compile_or_load_seconds": [float(value) for value in dict.fromkeys(times)],
     }
 
 
-def _reused_training_executable(cold: dict, warm: dict) -> bool:
+def _reused_executable(cold: dict, warm: dict) -> bool:
     return bool(set(cold["persistent_cache_misses"]) & set(warm["persistent_cache_hits"]))
 
 
-def _compare_controls(cold: dict, candidate: dict) -> list[str]:
+def _compare_controls(cold: dict, candidate: dict, *, different_folds: bool = False) -> list[str]:
+    varied = {"fold", "split", "initial_weights_sha256"} if different_folds else set()
     differences = [
-        key for key in _SHARED_FIELDS if cold.get(key) is None or candidate.get(key) != cold[key]
+        key
+        for key in _SHARED_FIELDS
+        if key not in varied and (cold.get(key) is None or candidate.get(key) != cold[key])
     ]
     differences.extend(
         f"gpu.{key}"
@@ -85,6 +91,41 @@ def _compare_controls(cold: dict, candidate: dict) -> list[str]:
         or cold["gpu"][key] != candidate.get("gpu", {}).get(key)
     )
     return differences
+
+
+def _distinct_holdouts(seed: dict, target: dict) -> bool:
+    if seed["fold"] == target["fold"]:
+        return False
+    left, right = seed["split"], target["split"]
+    left_train, left_val = set(left["train"]), set(left["val"])
+    right_train, right_val = set(right["train"]), set(right["val"])
+    return (
+        bool(left_val and right_val)
+        and not (left_train & left_val or right_train & right_val or left_val & right_val)
+        and (left_train | left_val) == (right_train | right_val)
+    )
+
+
+def _trace_summary(steps: list[dict]) -> list[dict]:
+    summary = []
+    for epoch in sorted({step["epoch"] for step in steps}):
+        group = [step for step in steps if step["epoch"] == epoch]
+        totals = {
+            key: sum(step[key] for step in group)
+            for key in ("input_wait_seconds", "step_wall_seconds", "callback_interval_seconds")
+        }
+        summary.append(
+            {
+                "epoch": epoch,
+                **totals,
+                "outside_step_seconds": totals["callback_interval_seconds"]
+                - totals["step_wall_seconds"],
+                "slowest_steps": sorted(
+                    group, key=lambda step: step["callback_interval_seconds"], reverse=True
+                )[:3],
+            }
+        )
+    return summary
 
 
 def _read_json(path: Path) -> dict:
@@ -120,22 +161,31 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
         "128",
         "128",
         "128",
-        "--diagnose-jax-steps",
-        "4",
         "--audit-initial-weights",
     ]
+    if name in _CROSS_FOLD_ARMS:
+        command += ["--fold", str(_CROSS_FOLD_ARMS[name]), "--trace-jax-fit"]
+    else:
+        command += ["--diagnose-jax-steps", "4"]
     print(f"Starting {name}", flush=True)
     with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
     log_text = log_path.read_text(encoding="utf-8", errors="replace")
     arm = {
         "returncode": child.returncode,
-        "train_step_log": _train_step_log(log_text),
+        "train_step_log": _step_log(log_text, "train_step"),
         "log": log_path.name,
     }
     fit = work / "medicai" / "fit.json"
     if fit.is_file():
         arm["fit"] = _read_json(fit)
+    if name in _CROSS_FOLD_ARMS:
+        arm["test_step_log"] = _step_log(log_text, "test_step")
+        if "fit" in arm:
+            arm["fit_trace"] = {
+                phase: _trace_summary(arm["fit"][f"jax_{phase}_step_probe"])
+                for phase in ("training", "validation")
+            }
     summary = work / "medicai" / "predictions" / "summary.json"
     if summary.is_file():
         scores = _read_json(summary)
@@ -154,12 +204,59 @@ def _run_arm(name: str, *, args, cache: Path, output: Path) -> dict:
     return arm
 
 
+def _cross_fold_checks(arms: dict) -> dict:
+    seed, cached, cold = (arms[name] for name in _CROSS_FOLD_ARMS)
+    return {
+        "distinct_holdouts": _distinct_holdouts(seed["fit"], cached["fit"]),
+        "seed_to_cached_control_differences": _compare_controls(
+            seed["fit"], cached["fit"], different_folds=True
+        ),
+        "fold1_control_differences": _compare_controls(cold["fit"], cached["fit"]),
+        "fold1_same_optimizer_updates": (
+            cold["fit"]["optimizer_updates"] == cached["fit"]["optimizer_updates"]
+        ),
+        "reused_seed_train_executable": _reused_executable(
+            seed["train_step_log"], cached["train_step_log"]
+        ),
+        "reused_seed_validation_executable": _reused_executable(
+            seed["test_step_log"], cached["test_step_log"]
+        ),
+        "cold_fold1_matches_cached_train_key": _reused_executable(
+            cold["train_step_log"], cached["train_step_log"]
+        ),
+    }
+
+
+def _run_cross_fold(args: argparse.Namespace, cache: Path, output: Path) -> None:
+    isolated = args.work_dir / "fold1-private-cache"
+    isolated.mkdir(mode=0o700)
+    arms = {}
+    report = {"arms": arms, "scope": "Cross-fold JAX cache reuse and fit timing on one GPU."}
+    path = output / "jax_cross_fold_comparison.json"
+    for name in _CROSS_FOLD_ARMS:
+        arms[name] = _run_arm(
+            name, args=args, cache=isolated if name == "cold_fold1" else cache, output=output
+        )
+        path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if any(arm["returncode"] for arm in arms.values()):
+        raise RuntimeError(f"A cross-fold arm failed; see {path}.")
+    checks = report["checks"] = _cross_fold_checks(arms)
+    path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if (
+        not checks["distinct_holdouts"]
+        or checks["seed_to_cached_control_differences"]
+        or checks["fold1_control_differences"]
+    ):
+        raise RuntimeError(f"The cross-fold control checks did not pass; see {path}.")
+
+
 def main() -> None:
     """Run fresh processes and retain both successful and failed experiment reports."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--cross-fold", action="store_true")
     args = parser.parse_args()
     args.work_dir = args.work_dir.resolve()
     args.work_dir.mkdir(parents=True, mode=0o700)
@@ -168,6 +265,9 @@ def main() -> None:
     cache.mkdir(mode=0o700)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
+    if args.cross_fold:
+        _run_cross_fold(args, cache, output)
+        return
     report = {
         "arms": {},
         "scope": "Matched JAX-only compiler diagnosis on one T4, not quality parity.",
@@ -186,7 +286,7 @@ def main() -> None:
         )
     cold_log = report["arms"]["cold"]["train_step_log"]
     warm_log = report["arms"]["warm_cache"]["train_step_log"]
-    report["warm_reused_cold_training_executable"] = _reused_training_executable(cold_log, warm_log)
+    report["warm_reused_cold_training_executable"] = _reused_executable(cold_log, warm_log)
     (output / "jax_compile_comparison.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
