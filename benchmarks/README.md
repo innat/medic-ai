@@ -1283,3 +1283,26 @@ not training patch Dice. It is a valid comparison of the two short workflows,
 not a controlled test of architecture alone. Compare a shared topology and
 matched batches/objectives before attributing a score change to one component;
 use longer runs and multiple folds to test whether the score gap persists.
+
+[Kaggle v78](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/78)
+verified `f52bb9e`: all 12 notebook tests passed, both parameter breakdowns
+matched the built models, and both arms completed 64 updates at matched
+128-cubed patches and 1 mm spacing. The diagnostic measured:
+
+| MedicAI startup and step measurement | Time |
+| --- | ---: |
+| Before first epoch | 93.40 s |
+| Four output-contract forward probes (included in startup) | 50.52 s |
+| First JAX training step | 245.78 s |
+| Blocking input wait in that step | 14.87 s |
+| XLA compilation logged for `jit(train_step)` | 224.27 s |
+| Next three synchronized training steps | 1.10-1.11 s each |
+| Blocking input wait on those three steps | 9-19 ms each |
+
+Compilation dominated the first step on this run, but input readiness was
+also visible on the first batch. These timings measure blocking wait, not
+total background dataloader work. The matched diagnostic still showed a
+tumor-core Dice gap (0.508 upstream vs. 0.108 MedicAI), without isolating its
+cause. The targeted performance follow-up is to test the full-size output
+probes and first-step compilation independently, without changing the
+training recipe or using this run's timings as a throughput baseline.
