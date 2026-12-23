@@ -1347,3 +1347,25 @@ cold compile. This benchmark does not test sharing across distinct folds or
 plans. The [OpenXLA autotuning](https://openxla.org/xla/determinism) arm is
 diagnostic only; disabling autotuning may affect runtime or numerics.
 Neither setting changes MedicAI defaults.
+
+[Kaggle v80](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/80)
+verified `956a9f8` on one T4: 29 tests passed, and all three arms matched
+their initial weights and geometry, completed 64 optimizer updates, and
+verified their source-space holdout predictions.
+
+| Measurement | Cold | Warm cache | Cold, no autotuning |
+| --- | ---: | ---: | ---: |
+| XLA training-step compile or load | 214.48 s | 0.34 s | 20.71 s |
+| First synchronized step | 237.10 s | 22.22 s | 43.43 s |
+| Median train batch interval after first | 1.10 s | 1.15 s | 1.37 s |
+| Fit wall time | 370.10 s | 277.51 s | 290.41 s |
+| Source-space foreground Dice | 0.25149 | 0.25152 | 0.25125 |
+
+The warm process hit the exact training executable key that missed in the
+cold process. It still blocked for input for 12.86 s on step one and 11.61 s
+on step two. Total fit time improved by 92.59 s, so the compile savings did
+not fully translate into wall-clock savings. Disabling autotuning shortened
+the cold compile but increased the median later batch interval by about 25%.
+These short, same-fold runs do not justify changing defaults or drawing
+quality-parity conclusions. Before integrating caching, verify reuse across
+distinct folds and measure the remaining stalls during the cached fit.
