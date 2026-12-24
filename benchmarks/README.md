@@ -1898,3 +1898,27 @@ the full VJP. JAX is JIT-compiled; Torch and TensorFlow run eager. Separate
 gradient calls need not add up to the all-gradient call. These comparisons
 do not by themselves distinguish a Keras issue from a backend kernel or
 compiler issue.
+
+[Kaggle v95](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/95)
+verified `d48cf86` on one T4. All 25 tests and numerical audits passed.
+For the middle decoder shape (`32^3 x 128` to `64^3 x 64`, batch size 2,
+mixed float16), the warm backward timings were:
+
+| Probe | JAX stable | Torch stable | JAX nightly | Torch nightly |
+| --- | ---: | ---: | ---: | ---: |
+| All gradients | 178.15 ms | 12.85 ms | 190.04 ms | 12.89 ms |
+| Input gradient only | 2.23 ms | 11.25 ms | 2.26 ms | 11.23 ms |
+| Kernel gradient only | 175.31 ms | 11.17 ms | 186.63 ms | 11.23 ms |
+| Bias gradient only | 0.48 ms | 0.39 ms | 0.43 ms | 0.39 ms |
+
+The kernel gradient dominated the JAX probe across all three sizes. The
+standalone script reproduced the gap without MedicAI (187.32 ms on JAX,
+12.92 ms on Torch). Nightly did not remove the slowdown. Compare the Keras
+layer with the equivalent native `jax.lax.conv_transpose` VJP before deciding
+whether to report the issue to Keras or JAX/OpenXLA.
+
+TensorFlow's numerical comparisons passed, but its v95 timings lacked an
+explicit GPU completion fence. Do not compare those figures with JAX or
+Torch. The probe and standalone script now use TensorFlow's
+[`sync_devices`](https://www.tensorflow.org/api_docs/python/tf/test/experimental/sync_devices)
+between samples; rerun the GPU timings before drawing conclusions there.

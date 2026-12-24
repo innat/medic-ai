@@ -68,6 +68,29 @@ def test_operator_report_checks_controls_and_each_gradient(tmp_path):
         _compare(tmp_path)
 
 
+def test_tensorflow_probe_fences_each_timed_call(tmp_path, monkeypatch):
+    if keras.config.backend() != "tensorflow":
+        pytest.skip("Requires the TensorFlow backend.")
+    tf = pytest.importorskip("tensorflow")
+    fences = []
+
+    def synchronize():
+        fences.append(True)
+
+    monkeypatch.setattr(tf.test.experimental, "sync_devices", synchronize)
+    args = SimpleNamespace(stage="tensorflow", warmup=1, steps=2, decoder_sweep=True)
+    with keras.device("cpu"):
+        _profile(
+            args,
+            _cases(1, 4)[1],
+            tmp_path,
+            tf.DeviceSpec(device_type="CPU", device_index=0),
+            "float32",
+        )
+    # Three regular phases and three selected VJPs, plus setup and audit fences.
+    assert len(fences) >= 6 * (args.warmup + args.steps)
+
+
 @pytest.mark.parametrize("split_gradients", [False, True])
 def test_operator_vjp_respects_mixed_precision(tmp_path, split_gradients):
     backend = keras.config.backend()

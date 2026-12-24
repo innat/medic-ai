@@ -72,7 +72,12 @@ def main():
             with tf.GradientTape(persistent=True) as tape:
                 tape.watch(x)
                 y = model(x)
-            backward = lambda: tape.gradient(y, (x, *weights), output_gradients=dy)
+            tf.test.experimental.sync_devices()
+
+            def backward():
+                tape.gradient(y, (x, *weights), output_gradients=dy)
+                tf.test.experimental.sync_devices()
+
             runtime = tf.__version__
         else:
             raise ValueError("Use KERAS_BACKEND=jax, torch, or tensorflow.")

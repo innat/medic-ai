@@ -186,9 +186,14 @@ def _tensorflow_calls(layer, image, cotangent, device):
         dx, *dw = tape.gradient(output, sources, output_gradients=cotangent)
         return dx, tuple(dw)
 
+    def ready(_):
+        # Synchronous eager dispatch alone does not fence the GPU stream.
+        tf.test.experimental.sync_devices()
+
     def prepare_backward(target=None):
         selected = sources if target is None else (sources[target],)
         tape, output = record(selected, persistent=True)
+        ready(None)
 
         def backward(_):
             dx, *dw = tape.gradient(output, selected, output_gradients=cotangent)
@@ -196,7 +201,8 @@ def _tensorflow_calls(layer, image, cotangent, device):
 
         return backward
 
-    return lambda _: layer(image), prepare_backward, combined, lambda _: None
+    ready(None)
+    return lambda _: layer(image), prepare_backward, combined, ready
 
 
 def _profile(args, case: _Operator, root: Path, device, dtype: str) -> dict:
