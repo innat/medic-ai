@@ -2037,3 +2037,19 @@ the comparison stopped before the forward/gradient audit. v98 did not save
 inference tensors, so the magnitude of the difference is unknown. Rerun
 with the numerical inference audit before treating the result as a parity
 pass or changing the default.
+
+[Kaggle v99](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/99)
+verified `7c9c1f7`. All 39 protocol tests passed and both arms completed
+16 timed optimizer updates. Warm steps improved from 0.989 to 0.802 s
+(19.0% less time), with the same 9.57 GiB sampled device peak and about
+132 MiB more in the JAX allocator. Training logits and gradients differed
+by 0.118% and 0.202% relative L2, within their audit limits.
+
+The inference audit still failed: 0.118% relative L2 exceeded the 0.100%
+limit, with a maximum absolute logit difference of 0.03125. On the saved
+initial-weight patch batch, 5,044 of 4,194,304 voxels changed at least one
+raw `logit > 0` region decision. This is not a source-space or trained-model
+quality check. Measure native-versus-native inference variation in fresh
+processes and check inference before and after both training arms to
+identify the cause before changing the tolerance or enabling the workaround
+by default.
