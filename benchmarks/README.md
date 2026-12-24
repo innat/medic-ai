@@ -2053,3 +2053,20 @@ quality check. Measure native-versus-native inference variation in fresh
 processes and check inference before and after both training arms to
 identify the cause before changing the tolerance or enabling the workaround
 by default.
+
+#### JAX Inference Drift Controls
+
+Prepare the same resident patches and frozen weights as the full-model
+trial. Run `benchmarks.nnunet_jax_inference_drift capture` in a fresh process
+for each `--phase cold|post_train` and `--arm native_a|native_b|padded`, using
+the same `--work-dir` and `--output-dir`, then run `compare --output-dir ...`.
+The cold processes run no training. The post-training processes run the
+v99 training and gradient-probe sequence before their first inference
+call, restoring and verifying the frozen weights after the optimizer steps.
+
+The report compares two calls within each process, independent native
+processes, both native processes against padding, and cold versus
+post-training outputs. It keeps the v99 inference tolerance unchanged and
+reports whether each pair exceeds it without treating a numerical difference
+as a notebook failure. Raw region decision changes are a patch diagnostic,
+not a source-space quality assessment.

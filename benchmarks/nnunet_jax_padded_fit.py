@@ -127,13 +127,15 @@ def _compare_inference(root: Path, arms: dict) -> dict:
         if _array_digest(output) != arm["inference_digest"]:
             raise ValueError(f"The {name} inference artifact does not match its digest.")
         arrays[name] = output
-    left, right = arrays["native"], arrays["padded"]
+    return _inference_drift(arrays["native"], arrays["padded"])
+
+
+def _inference_drift(left, right) -> dict:
     if left.dtype != right.dtype:
         raise ValueError("The inference logit dtypes differ.")
     error = _relative_l2({"logits": left}, {"logits": right}, ["logits"])
     return {
-        "inference_exact_match": arms["native"]["inference_digest"]
-        == arms["padded"]["inference_digest"],
+        "inference_exact_match": _array_digest(left) == _array_digest(right),
         "inference_relative_l2": error,
         "inference_max_abs": float(np.max(np.abs(np.subtract(left, right, dtype=np.float32)))),
         "inference_matches": error <= _INFERENCE_RELATIVE_L2_LIMIT,
