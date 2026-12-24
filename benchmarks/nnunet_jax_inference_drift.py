@@ -8,12 +8,31 @@ import numpy as np
 
 from benchmarks.nnunet_fit_batches import _array_digest
 from benchmarks.nnunet_jax_padded_fit import _compiled_model, _inference_drift
-from benchmarks.nnunet_matched_backend import _jax_functions, _restore
-from benchmarks.nnunet_paired_brats import _read_json, _write_json
+from benchmarks.nnunet_matched_backend import _freeze, _jax_functions, _restore
+from benchmarks.nnunet_paired_brats import _CONFIG, _read_json, _write_json
 from benchmarks.nnunet_resident_step import _jax_calls, _read_batches
 
 _ARMS = ("native_a", "native_b", "padded")
-_PHASES = ("cold", "post_train")
+_HISTORY_PHASES = ("cold", "post_train")
+_BUILD_PHASES = ("cold", "inference_only")
+_INFERENCE_WEIGHTS = "inference.weights.h5"
+
+
+def _inference_only_model(root: Path, *, enabled: bool):
+    import keras
+
+    from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+    from medicai.trainers.nnunet.utils.config import nnUNetPlan
+
+    config = nnUNetPlan.from_json(root / "source" / "nnunet_plans.json").get_configuration(_CONFIG)
+    model = build_unet_from_config(config, jax_padded_upsampling=enabled)
+    model(keras.Input(batch_shape=(1, *config.patch_size, config.input_channels)), training=False)
+    # Keras's weight file follows layer topology rather than process-local layer names.
+    model.load_weights(root / _INFERENCE_WEIGHTS)
+    digests = [_array_digest(value) for value in model.get_weights()]
+    if digests != _read_json(root / "shared_weights.json")["digests"]:
+        raise ValueError("Inference-only load did not restore the same frozen weights.")
+    return model, digests
 
 
 def _capture(args, root: Path, output: Path) -> None:
@@ -44,8 +63,12 @@ def _capture(args, root: Path, output: Path) -> None:
         "training_steps": args.training_steps if args.phase == "post_train" else 0,
     }
     with keras.device(f"{args.device}:0"):
-        model = _compiled_model(root, enabled=args.arm == "padded")
-        digests = _restore(root, model)
+        enabled = args.arm == "padded"
+        if args.phase == "inference_only":
+            model, digests = _inference_only_model(root, enabled=enabled)
+        else:
+            model = _compiled_model(root, enabled=enabled)
+            digests = _restore(root, model)
         report["controls"]["weight_digests"] = digests
         report["padded_decoder_stages"] = [
             index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
@@ -90,10 +113,10 @@ def _drift(left, right) -> dict:
     return stats
 
 
-def _compare(output: Path) -> dict:
+def _compare(output: Path, *, phases: tuple[str, ...] = _HISTORY_PHASES) -> dict:
     captures, arrays = {}, {}
     controls = None
-    for phase in _PHASES:
+    for phase in phases:
         counts = set()
         for arm in _ARMS:
             label = f"{phase}_{arm}"
@@ -116,48 +139,61 @@ def _compare(output: Path) -> dict:
         if len(counts) != 1:
             raise ValueError(f"Mismatched training histories for {phase}.")
         steps, updates = counts.pop()
-        if (phase == "cold" and (steps, updates) != (0, 0)) or (
+        if (phase != "post_train" and (steps, updates) != (0, 0)) or (
             phase == "post_train" and not 0 < updates <= steps
         ):
             raise ValueError(f"Invalid training history for {phase}.")
 
-    return {
+    report = {
         "captures": captures,
         "between_processes": {
             phase: {
                 f"{a}_vs_{b}": _drift(arrays[f"{phase}_{a}"][0], arrays[f"{phase}_{b}"][0])
                 for a, b in combinations(_ARMS, 2)
             }
-            for phase in _PHASES
+            for phase in phases
         },
         "same_process_repeats": {label: _drift(*values) for label, values in arrays.items()},
-        "cold_vs_post_train": {
-            arm: _drift(arrays[f"cold_{arm}"][0], arrays[f"post_train_{arm}"][0]) for arm in _ARMS
-        },
     }
+    if phases == _HISTORY_PHASES:
+        report["cold_vs_post_train"] = {
+            arm: _drift(arrays[f"cold_{arm}"][0], arrays[f"post_train_{arm}"][0]) for arm in _ARMS
+        }
+    if phases == _BUILD_PHASES:
+        report["inference_only_vs_cold"] = {
+            arm: _drift(arrays[f"inference_only_{arm}"][0], arrays[f"cold_{arm}"][0])
+            for arm in _ARMS
+        }
+    return report
 
 
 def main() -> None:
-    """Capture one fresh-process inference pair, or compare the completed diagnostic."""
+    """Freeze weights, capture one fresh-process inference pair, or compare captures."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("capture", "compare"))
+    parser.add_argument("stage", choices=("freeze", "capture", "compare"))
     parser.add_argument("--work-dir", type=Path)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--arm", choices=_ARMS)
-    parser.add_argument("--phase", choices=_PHASES)
+    parser.add_argument("--phase", choices=(*_HISTORY_PHASES, "inference_only"))
+    parser.add_argument("--compare-builds", action="store_true")
     parser.add_argument("--batches", type=int, default=2)
     parser.add_argument("--training-steps", type=int, default=20)
     args = parser.parse_args()
-    output = args.output_dir.resolve()
     if args.stage == "compare":
-        _write_json(output / "inference_drift.json", _compare(output))
+        if args.output_dir is None:
+            parser.error("Comparison requires an output directory.")
+        output = args.output_dir.resolve()
+        phases = _BUILD_PHASES if args.compare_builds else _HISTORY_PHASES
+        _write_json(output / "inference_drift.json", _compare(output, phases=phases))
         return
-    if (
-        not (args.work_dir and args.arm and args.phase)
+    if not args.work_dir:
+        parser.error("Freeze and capture require a work directory.")
+    if args.stage == "capture" and (
+        not (args.output_dir and args.arm and args.phase)
         or min(args.batches, args.training_steps) < 1
     ):
-        parser.error("Capture requires work directory, arm, phase, and positive counts.")
+        parser.error("Capture requires an output directory, arm, phase, and positive counts.")
 
     import keras
 
@@ -165,8 +201,14 @@ def main() -> None:
         parser.error("Launch with KERAS_BACKEND=jax.")
     keras.utils.set_random_seed(19)
     keras.mixed_precision.set_global_policy("mixed_float16" if args.device == "gpu" else "float32")
+    root = args.work_dir.resolve()
+    if args.stage == "freeze":
+        _freeze(root, build_model=_compiled_model, weights_path=root / _INFERENCE_WEIGHTS)
+        return
+
+    output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    _capture(args, args.work_dir.resolve(), output)
+    _capture(args, root, output)
 
 
 if __name__ == "__main__":

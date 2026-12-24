@@ -2089,3 +2089,14 @@ captures skipped optimizer updates, but still used a trainer build with a
 symbolic `training=True` shape probe. Compare a separate inference-only
 rebuild from the same weights before drawing conclusions about deployment
 or changing the tolerance.
+
+For the build-path control, run `benchmarks.nnunet_jax_inference_drift
+freeze --work-dir ...` after preparing the resident patches. It exports the
+same frozen weights as both the original benchmark artifact and a Keras
+weights file. Capture `--phase cold` and `--phase inference_only` in fresh
+processes for each arm, then run `compare --compare-builds --output-dir ...`.
+The inference-only path builds an uncompiled network with `training=False`,
+loads every weight, and checks the ordered weight digests before inference.
+The report compares the two build paths for each arm as well as the
+independent native and padded processes within each path. This is a benchmark
+control, not a change to production checkpoint loading or the audit limit.
