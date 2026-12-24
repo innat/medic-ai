@@ -1850,3 +1850,24 @@ returning float32 output for a float16 cotangent. The probe now wraps each
 operation in a one-layer model so stateless execution goes through the
 operator's normal mixed-precision call. A mixed-float16 CPU regression
 checks the output and input-gradient dtypes for all three operations.
+
+[Kaggle v94](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/94)
+verified `a06cd00` on one T4: all 23 tests passed with no skips, and the
+largest relative L2 error was 0.12% (transpose-convolution bias gradient).
+These are warm medians in milliseconds from 16 synchronized calls per phase
+after four warmup calls, at batch size 2 and mixed float16.
+
+| Operator | Forward JAX / Torch | Backward JAX / Torch | Forward + backward JAX / Torch |
+| --- | ---: | ---: | ---: |
+| 3D convolution | 8.86 / 8.16 | 19.74 / 17.08 | 20.14 / 22.25 |
+| 3D transpose convolution | 3.12 / 4.76 | 177.95 / 12.72 | 177.58 / 16.51 |
+| Instance normalization | 1.45 / 6.21 | 2.66 / 13.60 | 2.55 / 19.15 |
+
+Transpose convolution was the only measured operator slower on JAX in the
+combined probe. For the `32^3 x 128` to `64^3 x 64` decoder shape, JAX's
+backward-only call was about 14 times as slow as Keras Torch eager, despite
+a faster forward call. This is an isolated hot spot, not a breakdown of v92
+or a measurement against native upstream nnU-Net. Next, time input, kernel,
+and bias gradients separately across decoder resolutions, then check whether
+the same hot spot appears in a full-model JAX profile before changing the
+architecture.
