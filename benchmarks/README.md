@@ -1871,3 +1871,30 @@ or a measurement against native upstream nnU-Net. Next, time input, kernel,
 and bias gradients separately across decoder resolutions, then check whether
 the same hot spot appears in a full-model JAX profile before changing the
 architecture.
+
+The standalone [Conv3DTranspose reproducer](repro_conv3d_transpose.py)
+uses only Keras, NumPy and the selected runtime. Run it in separate
+processes on the same GPU, for example:
+
+```sh
+CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=jax python benchmarks/repro_conv3d_transpose.py
+CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=torch python benchmarks/repro_conv3d_transpose.py
+CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=tensorflow python benchmarks/repro_conv3d_transpose.py
+```
+
+The script times only the warmed, synchronized backward call after recording
+the forward state and prints both package versions. `DEVICE=cpu SPATIAL=2`
+is a small float32 smoke run. Keras documents that
+[`KERAS_BACKEND` must be set before import](https://keras.io/getting_started/#configuring-your-backend).
+Use a separate environment with a pinned
+[`keras-nightly`](https://pypi.org/project/keras-nightly/) to check if a gap
+persists without changing the backend runtime.
+
+For the diagnostic sweep, add `--decoder-sweep` to each timing arm of
+`benchmarks.nnunet_operator_profile`, then run `compare --include-tensorflow`.
+It profiles three decoder resolutions and reports cached backward times
+for the input, kernel and bias gradients separately, verifying each against
+the full VJP. JAX is JIT-compiled; Torch and TensorFlow run eager. Separate
+gradient calls need not add up to the all-gradient call. These comparisons
+do not by themselves distinguish a Keras issue from a backend kernel or
+compiler issue.
