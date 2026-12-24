@@ -1922,3 +1922,22 @@ explicit GPU completion fence. Do not compare those figures with JAX or
 Torch. The probe and standalone script now use TensorFlow's
 [`sync_devices`](https://www.tensorflow.org/api_docs/python/tf/test/experimental/sync_devices)
 between samples; rerun the GPU timings before drawing conclusions there.
+
+#### Native JAX Transpose-Convolution Control
+
+With `KERAS_BACKEND=jax` and one visible GPU, run:
+
+```sh
+python -m benchmarks.nnunet_jax_transpose_control --output-dir <output>
+```
+
+The control uses the same v95 middle decoder shape and shared weights and
+cotangent. The native arm calls
+[`jax.lax.conv_transpose`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.conv_transpose.html)
+without the Keras layer, preserving channel-last layout, `SAME` padding,
+mixed-float16 casts, and bias. Both arms use the same JIT and VJP timing
+protocol. The report audits the forward output and each gradient, and the
+StableHLO and optimized HLO files capture the timed kernel-only pullbacks.
+Similar times and convolution lowerings would place the bottleneck below
+Keras for this case, but would not identify the exact kernel or rewrite.
+For a CPU smoke run, add `--device cpu --spatial-size 4 --batch-size 1`.
