@@ -1762,3 +1762,21 @@ keeps the default optimizer and loss, including Keras loss tracking.
 The comparison checks its starting weights and input digests against
 the MedicAI control. These are independently timed workloads, not
 additive components of the compiled training step.
+
+[Kaggle v91](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/91)
+verified `dd5d137` on one T4: all 19 tests passed, and all three
+training arms completed 16 timed optimizer updates.
+
+| Median warm resident time | Upstream | MedicAI | MedicAI without foreground metric |
+| --- | ---: | ---: | ---: |
+| Forward only | 0.224 s | 0.246 s | 0.247 s |
+| Full training step | 0.695 s | 1.176 s | 1.200 s |
+| Native-loss gradient, no update | 0.710 s | 1.194 s | Not measured |
+| Common-logit gradient, no update | 0.710 s | 1.116 s | Not measured |
+
+Most of the training gap persisted with a common final-logit objective
+and no optimizer update. Removing the foreground metric did not speed
+up the native MedicAI step in this run. The next control should use
+the same MedicAI network and starting weights on JAX and Torch to
+separate topology from backend execution, rather than changing the
+training objective or metrics.
