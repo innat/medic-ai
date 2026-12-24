@@ -1941,3 +1941,23 @@ StableHLO and optimized HLO files capture the timed kernel-only pullbacks.
 Similar times and convolution lowerings would place the bottleneck below
 Keras for this case, but would not identify the exact kernel or rewrite.
 For a CPU smoke run, add `--device cpu --spatial-size 4 --batch-size 1`.
+
+[Kaggle v96](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/96)
+verified `245f0f2` on one T4 with JAX/jaxlib 0.12.1. The protocol had 27
+passes and one skip for a TensorFlow-only test. All outputs and gradients
+matched between the Keras and native JAX arms with zero relative L2 error.
+
+| Keras release | All gradients, Keras / native JAX | Kernel gradient, Keras / native JAX |
+| --- | ---: | ---: |
+| 3.16.0 | 177.70 / 178.97 ms | 174.69 / 176.14 ms |
+| 3.17.0.dev2026122203 | 181.61 / 183.89 ms | 180.07 / 181.97 ms |
+
+Both kernel pullbacks had the same StableHLO convolution. Optimized HLO
+selected `__cudnn$convForward` with a `64 x 64 x 64` window, algorithm ID
+18, and 830,998,544 bytes of workspace in all four arms. The native control
+reproduces the bottleneck without Keras, so JAX/OpenXLA is the better place
+to investigate. This does not by itself show that the chosen cuDNN
+algorithm, rather than the gradient lowering, is at fault.
+
+The explicitly synchronized TensorFlow 2.21.0 standalone rerun measured
+2.00 ms for all gradients on the same T4 and shape with Keras 3.16.0.
