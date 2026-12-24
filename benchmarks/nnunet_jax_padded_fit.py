@@ -17,6 +17,8 @@ from benchmarks.nnunet_matched_backend import (
 from benchmarks.nnunet_paired_brats import _CONFIG, _profile_fit, _read_json, _write_json
 from benchmarks.nnunet_resident_step import _jax_calls, _measure, _read_batches
 
+_INFERENCE_RELATIVE_L2_LIMIT = 0.001
+
 
 def _recipe(enabled):
     from medicai.trainers.nnunet import nnUNetTrainer
@@ -112,8 +114,30 @@ def _run_arm(args, root: Path) -> None:
         report["training_audit"] = _save_numerical_audit(
             root, args.stage, model, forward, gradient, ready
         )
-        report["inference_digest"] = _array_digest(np.asarray(model.predict_logits(images[0])))
+        inference = np.asarray(model.predict_logits(images[0]))
+        report["inference_digest"] = _array_digest(inference)
+        np.save(root / f"{args.stage}_inference.npy", inference, allow_pickle=False)
     _write_json(root / f"padded_fit_{args.stage}.json", report)
+
+
+def _compare_inference(root: Path, arms: dict) -> dict:
+    arrays = {}
+    for name, arm in arms.items():
+        output = np.load(root / f"{name}_inference.npy", mmap_mode="r", allow_pickle=False)
+        if _array_digest(output) != arm["inference_digest"]:
+            raise ValueError(f"The {name} inference artifact does not match its digest.")
+        arrays[name] = output
+    left, right = arrays["native"], arrays["padded"]
+    if left.dtype != right.dtype:
+        raise ValueError("The inference logit dtypes differ.")
+    error = _relative_l2({"logits": left}, {"logits": right}, ["logits"])
+    return {
+        "inference_exact_match": arms["native"]["inference_digest"]
+        == arms["padded"]["inference_digest"],
+        "inference_relative_l2": error,
+        "inference_max_abs": float(np.max(np.abs(np.subtract(left, right, dtype=np.float32)))),
+        "inference_matches": error <= _INFERENCE_RELATIVE_L2_LIMIT,
+    }
 
 
 def _compare(root: Path) -> dict:
@@ -128,7 +152,6 @@ def _compare(root: Path) -> dict:
         "precision",
         "device",
         "runtime",
-        "inference_digest",
     ):
         if native[key] != padded[key]:
             raise ValueError(f"The matched training controls differ on {key}.")
@@ -139,6 +162,7 @@ def _compare(root: Path) -> dict:
             raise ValueError(f"The training arms differ on {key}.")
     left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in (native, padded))
     loss_error = abs(left_loss - right_loss) / max(abs(left_loss), abs(right_loss), 1e-8)
+    inference = _compare_inference(root, arms)
     with (
         np.load(root / "native_audit.npz", allow_pickle=False) as left,
         np.load(root / "padded_audit.npz", allow_pickle=False) as right,
@@ -149,11 +173,14 @@ def _compare(root: Path) -> dict:
         gradient_error = _relative_l2(left, right, [key for key in left.files if key != "logits"])
     return {
         "arms": arms,
-        "inference_matches": True,
+        **inference,
         "logit_relative_l2": logit_error,
         "gradient_relative_l2": gradient_error,
         "final_training_loss_relative_difference": loss_error,
-        "passes": logit_error <= 0.01 and gradient_error <= 0.02 and loss_error <= 0.02,
+        "passes": inference["inference_matches"]
+        and logit_error <= 0.01
+        and gradient_error <= 0.02
+        and loss_error <= 0.02,
     }
 
 

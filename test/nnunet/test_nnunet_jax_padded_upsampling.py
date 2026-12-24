@@ -65,6 +65,52 @@ def test_workaround_uses_same_weights_and_preserves_inference():
         spy.assert_not_called()
 
 
+@pytest.mark.parametrize("difference, passes", [(0.001, True), (0.5, False)])
+def test_training_comparison_measures_inference_drift(tmp_path, difference, passes):
+    from benchmarks.nnunet_fit_batches import _array_digest
+    from benchmarks.nnunet_jax_padded_fit import _compare
+    from benchmarks.nnunet_paired_brats import _write_json
+
+    metadata = {
+        key: "same"
+        for key in (
+            "inputs",
+            "targets",
+            "weight_digests",
+            "model_parameters",
+            "geometry",
+            "precision",
+            "device",
+            "runtime",
+        )
+    }
+    for name, offset, stages in (("native", 0, []), ("padded", difference, [0])):
+        logits = np.array([1.0 + offset, 2.0], dtype=np.float16)
+        _write_json(
+            tmp_path / f"padded_fit_{name}.json",
+            {
+                **metadata,
+                "inference_digest": _array_digest(logits),
+                "padded_decoder_stages": stages,
+                "training_step": {
+                    "timed_calls": 2,
+                    "warmup_calls": 1,
+                    "timed_optimizer_updates": 2,
+                    "final_loss": 1.0,
+                },
+            },
+        )
+        np.savez(tmp_path / f"{name}_audit.npz", logits=np.ones(2), grad_0=np.ones(2))
+        np.save(tmp_path / f"{name}_inference.npy", logits, allow_pickle=False)
+
+    result = _compare(tmp_path)
+    assert not result["inference_exact_match"]
+    assert result["inference_relative_l2"] > 0
+    assert result["inference_max_abs"] == pytest.approx(float(np.float16(1 + difference)) - 1)
+    assert result["inference_matches"] is passes
+    assert result["passes"] is passes
+
+
 def test_padded_workaround_runs_compiled_native_training_step(tmp_path):
     if keras.config.backend() != "jax":
         pytest.skip("Requires the JAX backend.")

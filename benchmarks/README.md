@@ -2015,5 +2015,25 @@ Each arm starts with the same weights, resident patches, and default
 optimizer, losses and metrics. The probe times synchronized Keras training
 steps and records both sampled GPU usage and JAX's allocator high-water
 mark, including initialization and warmup. The comparison checks optimizer
-updates, loss agreement, initial training logits and gradients, and exactly
-matching inference output. It excludes loader and validation overhead.
+updates, loss agreement, and initial training logits and gradients. It also
+checks inference logits within 0.1% relative L2 and reports exact digest
+agreement and maximum absolute difference separately. It excludes loader
+and validation overhead.
+
+[Kaggle v98](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/98)
+ran both arms on one T4 with JAX 0.12.1 and passed all 37 protocol tests.
+Both arms started with the same weights and patches and completed 16 timed
+optimizer updates at batch size 2 and `128^3` patches.
+
+| Measurement | Native | Padded lower-resolution stages |
+| --- | ---: | ---: |
+| Warm training-step median | 1.099 s | 0.908 s |
+| Peak sampled device usage | 9.57 GiB | 9.57 GiB |
+| JAX allocator peak | 4.72 GiB | 4.85 GiB |
+
+The padded arm was 17.4% faster per step with about 132 MiB higher JAX
+allocator peak. The final inference digests differed across processes, so
+the comparison stopped before the forward/gradient audit. v98 did not save
+inference tensors, so the magnitude of the difference is unknown. Rerun
+with the numerical inference audit before treating the result as a parity
+pass or changing the default.
