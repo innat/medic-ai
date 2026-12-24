@@ -2070,3 +2070,22 @@ post-training outputs. It keeps the v99 inference tolerance unchanged and
 reports whether each pair exceeds it without treating a numerical difference
 as a notebook failure. Raw region decision changes are a patch diagnostic,
 not a source-space quality assessment.
+
+[Kaggle v100](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/100)
+verified `286901a` on one T4 with the same inputs, targets and frozen weights
+as v99. All 41 tests passed and the six processes finished. Each pair of
+inference calls within one process matched exactly.
+
+| Fresh-process comparison | Cold relative L2 | After training and weight restore |
+| --- | ---: | ---: |
+| Native A vs native B | 0% | 0.1591% |
+| Native A vs padded | 0.1157% | 0.1590% |
+| Native B vs padded | 0.1157% | 0.1178% |
+
+The post-training native controls exceeded the 0.100% audit limit by
+themselves. That shows the v99-sized discrepancy is not unique to padding.
+It does not explain the cold native-versus-padded difference: these cold
+captures skipped optimizer updates, but still used a trainer build with a
+symbolic `training=True` shape probe. Compare a separate inference-only
+rebuild from the same weights before drawing conclusions about deployment
+or changing the tolerance.
