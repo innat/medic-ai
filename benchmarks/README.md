@@ -2140,3 +2140,25 @@ shift for each case, region and fold, as well as across all six holdouts.
 This is a short-run regression screen, not a quality-equivalence test.
 Fit time includes batch hashing and device transfers and is not a replacement
 for the resident step timing benchmark.
+
+[Kaggle v102](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/102)
+verified `6fbe766` on one T4. All 43 tests and six fits passed. Every arm
+completed 192 optimizer updates, and all matched controls passed within
+each fold.
+
+| Pooled source-space Dice (%) | Native A | Native B | Padded |
+| --- | ---: | ---: | ---: |
+| Foreground mean | 71.47 | 71.20 | 71.17 |
+| Whole tumor | 72.43 | 72.45 | 72.53 |
+| Tumor core | 75.20 | 74.60 | 74.68 |
+| Enhancing tumor | 66.77 | 66.55 | 66.30 |
+
+Padded foreground Dice was 0.03 percentage points below the lower native
+run; the pooled native repeat gap was 0.27 points. Enhancing-tumor Dice was
+below both native runs on both folds and below their mean on five of six
+cases. That is a small directional signal, not proof that padding causes a
+regression. Across the two folds, summed audited fit time was 1,118 s with
+padding versus a mean of 1,215 s for the two native controls (8.0% less).
+Keep the workaround opt-in. If evaluating it for default use, repeat this
+check with more seeds, additional holdouts, and a longer training budget,
+paying particular attention to enhancing-tumor Dice.
