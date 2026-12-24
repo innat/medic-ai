@@ -1961,3 +1961,21 @@ algorithm, rather than the gradient lowering, is at fault.
 
 The explicitly synchronized TensorFlow 2.21.0 standalone rerun measured
 2.00 ms for all gradients on the same T4 and shape with Keras 3.16.0.
+
+#### Explicit Padding Experiment
+
+Add `--explicit-padding` to include the [Equinox-style workaround](https://github.com/patrick-kidger/equinox/pull/1259)
+in the JAX control. It inserts zeros explicitly before a stride-one
+convolution rather than relying on implicit input dilation. This probe is
+limited to the measured 3D decoder contract (kernel 2, stride 2, `SAME`)
+and does not change model code. `--decoder-stage small|middle|large` covers
+the three resolutions from v95.
+
+Compare outputs, each gradient, and cached and fresh forward/backward
+timings. The fresh timing returns the activation as well as the gradients
+so the compiler cannot skip the forward call. The report has
+[XLA's executable memory estimates](https://docs.jax.dev/en/latest/201/memory-spaces.html#measuring)
+for each phase. For a runtime memory comparison, launch separate processes
+with `--only-arm native` and `--only-arm explicit_padding`. The reported
+allocator peak includes compilation and warmup for the first fresh
+forward/backward measurement, rather than the whole benchmark or model.
