@@ -1842,3 +1842,11 @@ does not include a new forward call. JAX runs compiled and Torch runs
 eager, as in v92. Isolated timings do not sum to the full-model runtime:
 fusion, tensor layouts, workspace and retained activations can change
 when the layers run together.
+
+[Kaggle v93](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/93)
+passed all 22 protocol tests but stopped before producing GPU timings.
+The JAX stateless call on the bare convolution bypassed Keras autocasting,
+returning float32 output for a float16 cotangent. The probe now wraps each
+operation in a one-layer model so stateless execution goes through the
+operator's normal mixed-precision call. A mixed-float16 CPU regression
+checks the output and input-gradient dtypes for all three operations.

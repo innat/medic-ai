@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
+import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_operator_profile import _cases, _compare, _fixtures
+from benchmarks.nnunet_operator_profile import _cases, _compare, _fixtures, _profile
 from benchmarks.nnunet_paired_brats import _write_json
 
 pytestmark = pytest.mark.unit
@@ -41,3 +44,28 @@ def test_operator_report_checks_controls_and_each_gradient(tmp_path):
     _write_json(tmp_path / "operators_torch.json", report)
     with pytest.raises(ValueError, match="controls"):
         _compare(tmp_path)
+
+
+def test_operator_vjp_respects_mixed_precision(tmp_path):
+    backend = keras.config.backend()
+    if backend == "jax":
+        jax = pytest.importorskip("jax")
+        device = jax.devices("cpu")[0]
+    elif backend == "torch":
+        torch = pytest.importorskip("torch")
+        device = torch.device("cpu")
+    else:
+        pytest.skip("The operator probe supports JAX and Torch only.")
+
+    previous = keras.mixed_precision.global_policy()
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    try:
+        with keras.device("cpu"):
+            for case in _cases(batch=1, spatial=4):
+                args = SimpleNamespace(stage=backend, warmup=1, steps=1)
+                _profile(args, case, tmp_path, device, "float16")
+                with np.load(tmp_path / f"{backend}_{case.name}.npz") as audit:
+                    assert audit["output"].dtype == np.float16
+                    assert audit["input_gradient"].dtype == np.float16
+    finally:
+        keras.mixed_precision.set_global_policy(previous)

@@ -39,7 +39,7 @@ def _fixtures(case: _Operator, dtype: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _layer(case: _Operator):
-    from keras import layers
+    from keras import Sequential, layers
 
     from medicai.utils.model_utils import get_norm_layer
 
@@ -49,14 +49,16 @@ def _layer(case: _Operator):
         layer = layers.Conv3DTranspose(64, 2, strides=2, padding="same")
     else:
         layer = get_norm_layer("instance", scale=False, center=False)
-    layer.build(case.input_shape)
+    # A bare layer's stateless_call bypasses its mixed-precision __call__ scope.
+    model = Sequential([layer])
+    model.build(case.input_shape)
     rng = np.random.default_rng(67)
     weights = [
         0.025 * rng.standard_normal(tuple(variable.shape), dtype=np.float32)
-        for variable in layer.weights
+        for variable in model.weights
     ]
-    layer.set_weights(weights)
-    return layer, [_array_digest(value) for value in layer.get_weights()]
+    model.set_weights(weights)
+    return model, [_array_digest(value) for value in model.get_weights()]
 
 
 def _jax_calls(layer, image, cotangent, device):
