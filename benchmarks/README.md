@@ -2201,3 +2201,27 @@ holdout export but not notebook setup or cross-configuration search.
 `workflow_timing.json` records the stage timings, actual optimizer updates,
 and whether the training executable cache key was reused. Dice remains a
 smoke check rather than the timing study's acceptance target.
+
+[Kaggle v103](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/103)
+verified `cea9e80` on a T4. All 29 tests and five fits passed; each timed arm
+completed 96 optimizer updates. The cached JAX training step reused the
+seed fold's executable (0.20 s cache load versus 193.18 s cold compile).
+
+| Target-fold timing | Upstream compiled | Upstream eager | JAX cold | JAX reused |
+| --- | ---: | ---: | ---: | ---: |
+| Preparation | 65.35 s | 63.58 s | 35.24 s | 36.21 s |
+| First training batch | 61.69 s | 14.07 s | 201.87 s | 9.35 s |
+| Mean training batch, epochs 2 and 3 | 0.617 s | 0.742 s | 1.030 s | 1.046 s |
+| Fit | 150.54 s | 98.21 s | 347.59 s | 158.77 s |
+| Holdout prediction and export | 8.77 s | 8.31 s | 43.35 s | 25.53 s |
+| Total target-fold subprocess | 241.60 s | 177.57 s | 434.46 s | 228.78 s |
+
+Eager upstream finished first at this short budget. Reused-cache JAX was
+5% faster overall than compiled upstream on the target fold, excluding the
+cost of seeding its cache, but took about 70% longer per later training
+batch. It also took about three times as long for holdout prediction and
+export. Less preparation time and a faster first batch offset those gaps
+in this short run; they do not establish steady-state parity or show that
+cached JAX would win on a longer fit. Next, measure native versus padded
+JAX against compiled upstream in a longer matched warm run, and separate
+checkpoint loading, sliding-window prediction, and export timings.
