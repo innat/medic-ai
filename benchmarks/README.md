@@ -1979,3 +1979,21 @@ for each phase. For a runtime memory comparison, launch separate processes
 with `--only-arm native` and `--only-arm explicit_padding`. The reported
 allocator peak includes compilation and warmup for the first fresh
 forward/backward measurement, rather than the whole benchmark or model.
+
+[Kaggle v97](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/97)
+verified `349cdf5` on one T4 with Keras 3.16.0 and JAX 0.12.1. The protocol
+had 27 passes and one TensorFlow-only skip. The outputs matched exactly in
+the numerical audit; the largest gradient relative L2 error was 0.163%.
+
+| Decoder output | Forward + backward, native / explicit | Isolated allocator peak, native / explicit |
+| --- | ---: | ---: |
+| `32^3 x 128` | 32.20 / 6.29 ms | Not measured |
+| `64^3 x 64` | 180.23 / 20.21 ms | 1,296.75 / 1,299.83 MiB |
+| `128^3 x 32` | 251.16 / 70.76 ms | 4,300.63 / 6,264.56 MiB |
+
+The explicit-padding kernel VJP used `__cudnn$convBackwardFilter` instead
+of `__cudnn$convForward` at all three sizes. Forward alone was slower with
+explicit padding. At the largest output the allocator peak, including
+compilation and warmup, was about 1.9 GiB higher. Start with an opt-in
+full-model JAX training comparison on lower-resolution decoder stages;
+keep the highest-resolution and inference paths native in that first trial.
