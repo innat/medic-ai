@@ -1821,3 +1821,24 @@ upstream; switching the Keras backend does not account for the full
 gap. These runs do not assign the remainder to architecture, layout,
 or individual kernels. Profile the 3D convolution, transpose
 convolution, and normalization backward paths before changing the model.
+
+#### Matched 3D Operator Profile
+
+Run `python -m benchmarks.nnunet_operator_profile jax --work-dir <work>`
+with `KERAS_BACKEND=jax`, then `torch` with `KERAS_BACKEND=torch` on the
+same single GPU, then `compare` in either environment. It does not need
+BraTS volumes. The defaults profile representative channel-last
+convolution, transpose convolution and non-affine instance normalization
+shapes at batch size 2 and mixed float16. Compare checks input, parameter
+and cotangent digests and audits outputs and each gradient tensor.
+Use `--device cpu --spatial-size 4 --batch-size 1` on each timing arm for
+a small float32 smoke test.
+
+The three timings are forward, backward with saved forward state, and
+forward plus backward. Both gradient phases compute the vector-Jacobian
+product with the same nonconstant output gradient and return input and
+parameter gradients. The backward-only probe reuses the saved graph; it
+does not include a new forward call. JAX runs compiled and Torch runs
+eager, as in v92. Isolated timings do not sum to the full-model runtime:
+fusion, tensor layouts, workspace and retained activations can change
+when the layers run together.
