@@ -2119,3 +2119,24 @@ not source-space predictions from independently trained folds. Keep the
 workaround opt-in and the limit unchanged. Next, compare full-case Dice
 using paired native and padded training runs, with repeated native controls
 to put any differences in context.
+
+#### JAX Decoder Source-Space Quality Screen
+
+Run `benchmarks.nnunet_jax_padded_quality fit --work-dir ... --dataset-root ...
+--fold 0 --arm native_a` in a fresh single-GPU process. Run the same command
+with each arm (`native_a`, `native_b`, `padded`) on each of folds 0 and 1,
+then run `benchmarks.nnunet_jax_padded_quality compare --work-dir ...`.
+Each fold uses a fixed seed (19 or 31) shared by its three arms, six epochs
+of 32 training batches, `128 x 128 x 128` patches and batch size two.
+The folds give six distinct BraTS holdouts from 12 cases. Each arm scores
+the final checkpoint using full-volume sliding-window inference without
+mirroring and evaluates hard labels in the original image geometry.
+
+The comparison checks identical initial weights, digests for every consumed
+training and patch-validation batch, and holdout reference checksums. It
+reports actual optimizer updates because mixed-precision overflow can skip
+a step. Compare the padded-minus-native Dice shifts with the native repeat
+shift for each case, region and fold, as well as across all six holdouts.
+This is a short-run regression screen, not a quality-equivalence test.
+Fit time includes batch hashing and device transfers and is not a replacement
+for the resident step timing benchmark.

@@ -21,7 +21,7 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
-from benchmarks.nnunet_fit_batches import probe_jax_steps
+from benchmarks.nnunet_fit_batches import BatchTrace, probe_jax_steps
 from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
 
 _DATASET = "Dataset901_BraTS2020Paired"
@@ -412,10 +412,11 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     report["prediction_seconds"] = perf_counter() - start
 
 
-def _prepare_medicai(args, work: Path, cases: dict, report: dict):
+def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=None):
     from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
 
-    pipeline = nnUNetPipeline(work, intensity_augmentation=True)
+    trainer_options = {"trainer": trainer} if trainer is not None else {}
+    pipeline = nnUNetPipeline(work, intensity_augmentation=True, **trainer_options)
     DatasetManifest(
         TaskSpec(
             "region_based",
@@ -451,7 +452,16 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict):
     return pipeline, config
 
 
-def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
+def _run_medicai(
+    args,
+    work: Path,
+    cases: dict,
+    splits: list[dict],
+    report: dict,
+    *,
+    trainer=None,
+    batch_trace: BatchTrace | None = None,
+) -> dict:
     import jax
     import keras
 
@@ -460,9 +470,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
 
     if keras.config.backend() != "jax" or len(jax.devices("gpu")) != 1:
         raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax with one GPU.")
+    if batch_trace is not None and (args.diagnose_jax_steps or args.trace_jax_fit):
+        raise ValueError("Use either batch capture or step timing in one fit, not both.")
     keras.utils.set_random_seed(args.seed)
     keras.mixed_precision.set_global_policy("mixed_float16")
-    pipeline, _ = _prepare_medicai(args, work, cases, report)
+    pipeline, _ = _prepare_medicai(args, work, cases, report, trainer=trainer)
 
     timings = _FitTimings()
     loader_probe = (
@@ -516,6 +528,9 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                     first_context=lambda: jax.log_compiles(True),
                     input_context=loader_context,
                 )
+            if batch_trace is not None:
+                self.original_train_function = self.model.train_function
+                self.model.train_function = batch_trace.wrap(self.original_train_function, "train")
 
         def on_epoch_begin(self, epoch, logs=None):
             self.epoch = epoch
@@ -542,6 +557,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
                     first_context=lambda: jax.log_compiles(True),
                     input_context=loader_context,
                 )
+            if batch_trace is not None:
+                self.original_test_function = self.model.test_function
+                self.model.test_function = batch_trace.wrap(
+                    self.original_test_function, "validation"
+                )
 
         def on_test_batch_end(self, batch, logs=None):
             interval = timings.next_batch("validation_batch_interval")
@@ -553,11 +573,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
 
         def on_test_end(self, logs=None):
             timings.stop("validation_epoch")
-            if args.trace_jax_fit:
+            if args.trace_jax_fit or batch_trace is not None:
                 self.model.test_function = self.original_test_function
 
         def on_train_end(self, logs=None):
-            if args.diagnose_jax_steps:
+            if args.diagnose_jax_steps or batch_trace is not None:
                 self.model.train_function = self.original_train_function
             report["optimizer_updates"] = int(
                 keras.ops.convert_to_numpy(self.model.optimizer.iterations)
@@ -656,6 +676,11 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
         jit_compile=True,
     )
     model = pipeline._compiled_trainer.model
+    if batch_trace is not None:
+        report["batch_digests"] = batch_trace.digests
+        report["padded_decoder_stages"] = [
+            index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
+        ]
     report["architecture_audit"] = _audit_plain_unet(
         model._filter_schedule,
         model.conv_kernel_sizes,
@@ -676,6 +701,7 @@ def _run_medicai(args, work: Path, cases: dict, splits: list[dict], report: dict
     ) != sorted(splits[args.fold]["val"]):
         raise RuntimeError("The MedicAI holdout source or split verification did not complete.")
     report["prediction_seconds"] = perf_counter() - start
+    return result
 
 
 def _score_case(reference_path: str, prediction_path: Path, *, upstream: bool) -> dict:
