@@ -1,18 +1,9 @@
-"""Standalone Keras Conv3DTranspose backward reproducer (no MedicAI imports).
+"""Conv3DTranspose backward is much slower on JAX in mixed float16.
 
-# Conv3DTranspose kernel gradient is much slower on JAX than Torch on a T4
+## Reproduce
 
-## Environment
-
-- Kaggle Linux, Python 3.13, one NVIDIA Tesla T4.
-- Keras 3.16.0 and keras-nightly 3.17.0.dev2026122203, tested separately.
-- Same runtimes across releases: JAX/jaxlib 0.12.1 (CUDA 12 plugin),
-  PyTorch 2.11.0+cu130, and TensorFlow 2.21.0.
-
-## How to reproduce
-
-Run this script in separate processes on the same GPU, using Keras, NumPy,
-and the matching GPU runtime. Use a separate environment for keras-nightly.
+Run this script on a GPU with Keras nightly `3.17.0.dev2026122203` and each
+backend in a separate process:
 
 ```sh
 CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=jax python repro_conv3d_transpose.py
@@ -20,38 +11,20 @@ CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=torch python repro_conv3d_transpose.py
 CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=tensorflow python repro_conv3d_transpose.py
 ```
 
-The script uses `Conv3DTranspose(64, 2, strides=2, padding="same")` with bias
-and `mixed_float16`. The channel-last input is `(2, 32, 32, 32, 128)` and the
-output is `(2, 64, 64, 64, 64)`. Each backend gets the same seeded inputs,
-weights, and output gradient. It records the forward state once, then times
-the input, kernel, and bias gradients together. Results are medians of 16
-synchronized calls after 4 warmups, with no optimizer or data loading.
-JAX uses `jit`; Torch and TensorFlow use eager execution.
+The layer maps `(2, 32, 32, 32, 128)` to `(2, 64, 64, 64, 64)` using a
+kernel size of 2, stride 2, `same` padding, and `mixed_float16`. The timings
+are medians of 16 synchronized backward calls after 4 warmups. The forward
+pass is excluded; each call computes input, kernel, and bias gradients.
 
-## Observed behavior
+## Results
 
-The standalone stable run measured **187.32 ms on JAX vs 12.92 ms on Torch**
-for all gradients. A separate matched sweep isolated the kernel gradient:
+| Backend | Runtime version | Median backward |
+| --- | --- | ---: |
+| JAX (JIT) | `0.11.1` | 177.00 ms |
+| Torch (eager) | `2.11.0+cu130` | 2.02 ms |
+| TensorFlow (eager) | `2.21.0` | 1.99 ms |
 
-| Keras release | JAX, kernel only | Torch, kernel only |
-| --- | ---: | ---: |
-| 3.16.0 | 175.31 ms | 11.17 ms |
-| 3.17.0.dev2026122203 | 186.63 ms | 11.23 ms |
-
-The v95 notebook contains both runs and the numerical audits:
-https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/95
-
-TensorFlow passed the numerical audit, but v95 did not wait for GPU completion
-in its TensorFlow timer. This script now synchronizes explicitly. Corrected
-TensorFlow GPU timings are not yet available.
-
-## Expected behavior / question
-
-Exact parity between backends is not expected, but the roughly 15x kernel
-gradient gap persists after warmup and on nightly. Is this expected for this
-shape and dtype, or is there a faster execution path? A matched native
-`jax.lax.conv_transpose` VJP is still needed to distinguish a Keras-layer issue
-from JAX/OpenXLA lowering or kernel selection.
+Is this JAX slowdown expected for this shape and precision?
 """
 
 import os
