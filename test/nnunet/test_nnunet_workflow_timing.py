@@ -127,3 +127,22 @@ def test_long_summary_audits_padded_cache_and_prediction_stages():
     padded["fit"]["padded_decoder_stages"] = []
     with pytest.raises(ValueError, match="Unexpected decoder path"):
         timing._summarize(arms)
+
+
+def test_training_only_does_not_require_holdout_predictions(tmp_path, monkeypatch):
+    fit = _fit()
+    del fit["prediction_seconds"]
+    fit.update(backend="torch", jit_compile=False)
+
+    def run(command, *, env, stdout, stderr, check):
+        assert "--training-only" in command
+        root = Path(command[command.index("--work-dir") + 1])
+        timing._write_json(root / "medicai" / "fit.json", fit)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(timing.subprocess, "run", run)
+    arm = timing._run_arm("medicai_torch", tmp_path, tmp_path, tmp_path, {}, training_only=True)
+    assert "foreground_mean" not in arm
+    phases = timing._summarize({"medicai_torch": arm})["timings"]["medicai_torch"]
+    assert phases["patch_validation_seconds"] == 10
+    assert "holdout_prediction_export_seconds" not in phases

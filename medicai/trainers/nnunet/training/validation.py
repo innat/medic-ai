@@ -40,6 +40,10 @@ class _ForegroundDice(keras.metrics.Metric):
 
     def update_state(self, y_true: Any, y_pred: Any, sample_weight: Any = None) -> None:
         """Accumulate hard foreground intersections and cardinalities."""
+        # Grain targets can stay on the host in a Torch metric callback.
+        # Convert both inputs on the active device before combining their masks.
+        y_true = ops.convert_to_tensor(y_true)
+        y_pred = ops.convert_to_tensor(y_pred)
         if self.task_type in {"binary", "multi_class"}:
             ids = ops.cast(y_true, "int32")
             if len(ids.shape) == len(y_pred.shape):
@@ -68,7 +72,7 @@ class _ForegroundDice(keras.metrics.Metric):
 
         weights = ops.cast(valid, "float32")
         if sample_weight is not None:
-            sample_weight = ops.cast(sample_weight, "float32")
+            sample_weight = ops.convert_to_tensor(sample_weight, dtype="float32")
             for _ in range(len(weights.shape) - len(sample_weight.shape)):
                 sample_weight = ops.expand_dims(sample_weight, axis=-1)
             weights = weights * sample_weight

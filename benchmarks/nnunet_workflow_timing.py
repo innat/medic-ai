@@ -29,10 +29,18 @@ _LONG_ARMS = (
     "jax_padded_reused",
 )
 _SEEDS = {"jax_seed", "jax_padded_seed"}
+_TORCH_TRAINING_ARMS = ("medicai_torch", "upstream_eager", "upstream_compiled")
 
 
 def _run_arm(
-    name: str, dataset: Path, work: Path, output: Path, cases: dict, *, epochs: int = 3
+    name: str,
+    dataset: Path,
+    work: Path,
+    output: Path,
+    cases: dict,
+    *,
+    epochs: int = 3,
+    training_only: bool = False,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -84,6 +92,8 @@ def _run_arm(
                 command.append("--medicai-jax-padding")
         else:
             env["KERAS_BACKEND"] = "torch"
+        if training_only:
+            command.append("--training-only")
 
         logfile = output / f"{name}.log"
         print(f"Starting {name}, fold {fold}", flush=True)
@@ -100,7 +110,7 @@ def _run_arm(
             report["train_cache"] = _step_log(
                 logfile.read_text(encoding="utf-8", errors="replace"), "train_step"
             )
-        if proc.returncode == 0:
+        if proc.returncode == 0 and not training_only:
             predictions = path.parent / "predictions"
             scores = {
                 case: _score_case(
@@ -143,10 +153,11 @@ def _summarize(arms: dict) -> dict:
             "training_epochs": epochs,
             "patch_validation_seconds": phases["validation_epoch"]["total_seconds"],
             "fit_seconds": fit["fit_seconds"],
-            "holdout_prediction_export_seconds": fit["prediction_seconds"],
             "process_seconds": arm["process_seconds"],
             "optimizer_updates": fit["optimizer_updates"],
         }
+        if "prediction_seconds" in fit:
+            timings[name]["holdout_prediction_export_seconds"] = fit["prediction_seconds"]
         if "prediction_phases" in fit:
             timings[name]["prediction_phases"] = fit["prediction_phases"]
             timings[name]["prediction_other_seconds"] = fit["prediction_other_seconds"]
@@ -194,10 +205,16 @@ def main() -> None:
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--long-warm",
         action="store_true",
         help="Compare six-epoch CUDA/Torch and warm native/padded JAX fits.",
+    )
+    modes.add_argument(
+        "--torch-training",
+        action="store_true",
+        help="Compare the three Torch fits without running holdout inference.",
     )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
@@ -205,14 +222,19 @@ def main() -> None:
     cases = _find_cases(args.dataset_root, 12)
     arms = {}
     output = args.output_dir / "workflow_timing.json"
-    for name in (_LONG_ARMS if args.long_warm else _ARMS):
+    if args.torch_training:
+        names, epochs = _TORCH_TRAINING_ARMS, 6
+    else:
+        names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
+    for name in names:
         arms[name] = _run_arm(
             name,
             args.dataset_root,
             args.work_dir,
             args.output_dir,
             cases,
-            epochs=6 if args.long_warm else 3,
+            epochs=epochs,
+            training_only=args.torch_training,
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)

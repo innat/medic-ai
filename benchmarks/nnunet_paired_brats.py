@@ -426,6 +426,8 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     report["architecture_audit"]["matches_model_count"] = (
         report["architecture_audit"]["accounted_parameters"] == report["model_parameters"]
     )
+    if getattr(args, "training_only", False):
+        return
     _write_json(work / "fit.json", report)
     model_dir = str(Path(trainer.output_folder).parent)
     del trainer
@@ -517,7 +519,7 @@ def _run_medicai(
     *,
     trainer=None,
     batch_trace: BatchTrace | None = None,
-) -> dict:
+) -> dict | None:
     import keras
 
     from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory, nnUNetTrainer
@@ -776,6 +778,8 @@ def _run_medicai(
     report["architecture_audit"]["matches_model_count"] = (
         report["architecture_audit"]["accounted_parameters"] == report["model_parameters"]
     )
+    if getattr(args, "training_only", False):
+        return None
     _write_json(work / "fit.json", report)
     from medicai.trainers.nnunet import evaluation
 
@@ -1087,6 +1091,9 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
+        "--training-only", action="store_true", help="Skip full-volume holdout inference after fit."
+    )
+    parser.add_argument(
         "--medicai-jax-padding", action="store_true", help="Opt in to padded JAX decoder training."
     )
     parser.add_argument(
@@ -1096,6 +1103,8 @@ def main() -> None:
         help="Opt into the upstream CLI's CUDA settings for this benchmark.",
     )
     args = parser.parse_args()
+    if args.training_only and args.stage not in ("upstream", "medicai"):
+        parser.error("--training-only requires a single training stage.")
     if args.medicai_jax_padding and args.stage != "medicai":
         parser.error("--medicai-jax-padding only applies to the medicai stage.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":

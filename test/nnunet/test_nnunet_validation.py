@@ -69,6 +69,39 @@ def test_region_dice_keeps_overlaps_and_masks_invalid_voxels():
     np.testing.assert_allclose(metric.result(), (1 + 2 / 3) / 2)
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based"])
+@pytest.mark.parametrize("host_format", ["numpy", "torch"])
+def test_torch_foreground_dice_accepts_host_targets_on_cuda(task_type, host_format):
+    if keras.config.backend() != "torch":
+        pytest.skip("Only the Torch training path is under test.")
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("Requires a Torch CUDA device.")
+    if task_type == "binary":
+        target, scores = [[1], [1], [9]], [[0.9], [0.2], [0.8]]
+    elif task_type == "multi_class":
+        target, scores = [[1], [2], [9]], [[0, 1, 0], [1, 0, 0], [0, 0, 1]]
+    else:
+        # Two overlapping region channels followed by a validity mask.
+        target = [[1, 1, 1], [1, 0, 1], [0, 0, 0]]
+        scores = [[0.9, 0.8], [0.2, 0.9], [0.8, 0.8]]
+
+    target = np.asarray(target, dtype=np.int32).reshape(1, 1, 1, 3, -1)
+    weights = np.array([1.0, 0.0, 1.0], dtype=np.float32).reshape(1, 1, 1, 3)
+    if host_format == "torch":
+        target, weights = torch.from_numpy(target), torch.from_numpy(weights)
+    scores = torch.tensor(scores, dtype=torch.float16, device="cuda:0").reshape(1, 1, 1, 3, -1)
+
+    with keras.device("gpu:0"):
+        metric = _metric(task_type, scores.shape[-1], ignore=(9,))
+        metric.update_state(target, scores, sample_weight=weights)
+        result = metric.result()
+        assert result.device.type == "cuda"
+        np.testing.assert_allclose(keras.ops.convert_to_numpy(result), 1.0)
+
+
 @pytest.mark.unit
 def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_path):
     from medicai.trainers.nnunet.training.checkpoints import _BestCheckpoint

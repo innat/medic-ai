@@ -2267,3 +2267,10 @@ largest prediction gap was sliding-window inference, especially the first
 volume (15.51 s native JAX vs. 3.39 s compiled-upstream arm). Fix and verify
 the Torch metric device placement with a targeted CUDA test before rerunning
 the Torch timing arm; profile first-volume and warm window work separately.
+
+For the Torch training comparison only, pass `--torch-training` to the
+same driver. It runs eager MedicAI Torch and eager/compiled upstream on
+the same six-epoch target fold, preserving patch validation and checkpoint
+saving but skipping full-volume prediction and export. Compare the first
+batch, later batches, fit time, and actual optimizer updates rather than
+treating the process wall time as a pure GPU measurement.
