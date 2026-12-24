@@ -297,3 +297,7 @@ def test_fit_timing_keeps_cold_batch_separate_and_ignores_validation_between_epo
         "median_after_first_seconds": 2.5,
     }
     assert report["validation_epoch"]["total_seconds"] == 12
+    assert report["training_epoch_batches"] == [
+        {"count": 2, "total_seconds": 12, "median_seconds": 6},
+        {"count": 1, "total_seconds": 3, "median_seconds": 3},
+    ]

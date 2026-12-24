@@ -91,6 +91,7 @@ class _FitTimings:
         self.clock = clock
         self.started = {}
         self.samples = {}
+        self.training_epoch_offsets = []
 
     def start(self, name: str) -> None:
         self.started[name] = self.clock()
@@ -111,6 +112,7 @@ class _FitTimings:
     def train_epoch_start(self) -> None:
         if "before_first_epoch" in self.started:
             self.stop("before_first_epoch")
+        self.training_epoch_offsets.append(len(self.samples.get("training_batch_interval", ())))
         self.start("training_batch_interval")
 
     def validation_start(self) -> None:
@@ -138,7 +140,7 @@ class _FitTimings:
         return wrapped
 
     def summary(self) -> dict:
-        return {
+        report = {
             name: {
                 "count": len(values),
                 "total_seconds": sum(values),
@@ -147,6 +149,18 @@ class _FitTimings:
             }
             for name, values in self.samples.items()
         }
+        if self.training_epoch_offsets:
+            updates = self.samples.get("training_batch_interval", [])
+            bounds = [*self.training_epoch_offsets, len(updates)]
+            report["training_epoch_batches"] = [
+                {
+                    "count": end - start,
+                    "total_seconds": sum(updates[start:end]),
+                    "median_seconds": median(updates[start:end]) if end > start else None,
+                }
+                for start, end in zip(bounds, bounds[1:])
+            ]
+        return report
 
 
 def _effective_patch(native: list[int], strides: list, requested: list[int] | None) -> list[int]:
@@ -316,6 +330,12 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
 
     if torch.cuda.device_count() != 1:
         raise RuntimeError("The paired comparison requires exactly one visible CUDA GPU.")
+    mode = getattr(args, "upstream_mode", "legacy_eager")
+    if mode == "cuda_default":
+        os.environ.pop("nnUNet_compile", None)
+    if mode != "legacy_eager":
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
     torch.manual_seed(args.seed)
     start = perf_counter()
     config, preprocessed = _prepare_upstream_plan(args, work, cases, splits, report)
@@ -331,6 +351,9 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
         trainer.num_epochs, trainer.num_iterations_per_epoch = args.epochs, args.train_steps
         trainer.num_val_iterations_per_epoch = args.val_steps
         trainer.initialize()
+        compiled = hasattr(trainer.network, "_orig_mod")
+        if compiled != (mode == "cuda_default"):
+            raise RuntimeError(f"Unexpected upstream torch.compile state for {mode}: {compiled}.")
         timings.stop("model_setup")
         training, validation = trainer.do_split()
         if (
@@ -375,7 +398,9 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
         optimizer_updates=len(updates),
         implementation_version=version("nnunetv2"),
         backend_version=torch.__version__,
-        jit_compile=False,
+        jit_compile=compiled,
+        upstream_mode=mode,
+        cudnn_benchmark=torch.backends.cudnn.benchmark,
         model_parameters=sum(p.numel() for p in trainer.network.parameters()),
     )
     arch = config["architecture"]["arch_kwargs"]
@@ -976,7 +1001,15 @@ def main() -> None:
         "--loader-stages", choices=("async", "sync", "aug_async", "aug_ready", "aug_substages")
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
+    parser.add_argument(
+        "--upstream-mode",
+        choices=("legacy_eager", "cuda_eager", "cuda_default"),
+        default="legacy_eager",
+        help="Opt into the upstream CLI's CUDA settings for this benchmark.",
+    )
     args = parser.parse_args()
+    if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
+        parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
         parser.error("Use at least four cases and a positive training budget.")
     if args.diagnose_jax_steps < 0:

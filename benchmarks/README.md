@@ -2180,3 +2180,24 @@ a subsequent fold with the cache enabled. Report preparation, cold startup,
 steady training, validation/export, and full workflow wall time separately.
 The v90 eager-upstream timing and the v99 padded-JAX timing are useful
 diagnostics, not a direct measurement of the remaining speed gap.
+
+Run the matched protocol in a fresh working directory with:
+
+```bash
+KERAS_BACKEND=jax python -m benchmarks.nnunet_workflow_timing \
+  --dataset-root /data/brats --work-dir /tmp/brats_timing --output-dir /tmp/brats_results
+```
+
+It runs upstream with its default CUDA compilation setting and with
+`torch.compile` disabled, both using the CLI's cuDNN autotuning setting. On
+MedicAI it times native JAX training with an empty cache and with executables
+seeded by a different fold, without the experimental decoder padding. All
+four timed arms use the same target split, 128-cubed patches, batch size two,
+and three epochs of 32 training batches. The fifth fit only seeds the cache;
+its training time is not part of the four-arm comparison. The MedicAI arm
+uses the existing BraTS benchmark's cubic and intensity recipe. Fit timings
+include input waits; process time includes planning, preprocessing, and
+holdout export but not notebook setup or cross-configuration search.
+`workflow_timing.json` records the stage timings, actual optimizer updates,
+and whether the training executable cache key was reused. Dice remains a
+smoke check rather than the timing study's acceptance target.
