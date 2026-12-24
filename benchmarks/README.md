@@ -1997,3 +1997,23 @@ explicit padding. At the largest output the allocator peak, including
 compilation and warmup, was about 1.9 GiB higher. Start with an opt-in
 full-model JAX training comparison on lower-resolution decoder stages;
 keep the highest-resolution and inference paths native in that first trial.
+
+#### Matched Full-Model Decoder Trial
+
+Prepare resident 3D BraTS batches using `benchmarks.nnunet_resident_step
+prepare`, then run `benchmarks.nnunet_jax_padded_fit` with the `freeze`,
+`native`, `padded`, and `compare` stages in separate processes sharing the
+same `--work-dir`. Use `KERAS_BACKEND=jax`, with GPU disabled for `freeze`.
+
+The recipe opts into `build_unet_from_config(..., jax_padded_upsampling=True)`
+only in the padded arm. Only isotropic stride-two 3D decoder stages below
+full resolution use explicit padding, and only during JAX training. Model
+weights, plan, 2D/anisotropic stages, other backends and inference remain
+unchanged; regular nnU-Net trainers do not opt in.
+
+Each arm starts with the same weights, resident patches, and default
+optimizer, losses and metrics. The probe times synchronized Keras training
+steps and records both sampled GPU usage and JAX's allocator high-water
+mark, including initialization and warmup. The comparison checks optimizer
+updates, loss agreement, initial training logits and gradients, and exactly
+matching inference output. It excludes loader and validation overhead.

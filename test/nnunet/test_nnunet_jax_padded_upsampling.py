@@ -1,0 +1,117 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import keras
+import numpy as np
+import pytest
+
+from medicai.trainers.nnunet.models.unet import UNet
+
+pytestmark = pytest.mark.unit
+
+
+def _network(enabled=False, pool=None, spatial_dims=3):
+    return UNet(
+        spatial_dims=spatial_dims,
+        n_pooling=2,
+        base_filters=4,
+        max_filters=16,
+        pool_op_kernel_sizes=pool,
+        jax_padded_upsampling=enabled,
+    )
+
+
+def test_padding_selection_does_not_change_highest_resolution_or_2d():
+    assert not any(block.jax_padded_upsampling for block in _network().decoder_blocks)
+    assert [block.jax_padded_upsampling for block in _network(True).decoder_blocks] == [True, False]
+    anisotropic = _network(True, pool=((2, 2, 2), (1, 2, 2)))
+    assert not any(block.jax_padded_upsampling for block in anisotropic.decoder_blocks)
+    assert not any(
+        block.jax_padded_upsampling for block in _network(True, spatial_dims=2).decoder_blocks
+    )
+    assert UNet.from_config(_network(True).get_config()).jax_padded_upsampling
+
+
+def test_workaround_uses_same_weights_and_preserves_inference():
+    from medicai.trainers.nnunet.models import blocks
+
+    image = np.random.default_rng(19).normal(size=(1, 8, 8, 8, 1)).astype("float32")
+    reference = _network()
+    reference(image, training=False)
+    candidate = _network(True)
+    with patch.object(
+        blocks, "_padded_conv3d_transpose", wraps=blocks._padded_conv3d_transpose
+    ) as spy:
+        # Build directly in training mode, as the pipeline's symbolic probe does.
+        candidate(keras.Input(shape=image.shape[1:]), training=True)
+        candidate.set_weights(reference.get_weights())
+        spy.reset_mock()
+        baseline = reference(image, training=True)
+        actual = candidate(image, training=True)
+        assert spy.call_count == int(keras.config.backend() == "jax")
+        assert tuple(actual) == tuple(baseline)
+        for key in actual:
+            np.testing.assert_allclose(
+                keras.ops.convert_to_numpy(actual[key]),
+                keras.ops.convert_to_numpy(baseline[key]),
+                atol=2e-5,
+                rtol=2e-5,
+            )
+        spy.reset_mock()
+        np.testing.assert_array_equal(
+            keras.ops.convert_to_numpy(candidate.predict_logits(image)),
+            keras.ops.convert_to_numpy(reference.predict_logits(image)),
+        )
+        spy.assert_not_called()
+
+
+def test_padded_workaround_runs_compiled_native_training_step(tmp_path):
+    if keras.config.backend() != "jax":
+        pytest.skip("Requires the JAX backend.")
+    from benchmarks.nnunet_jax_padded_fit import _compare, _compiled_model, _run_arm
+    from benchmarks.nnunet_matched_backend import _freeze
+    from benchmarks.nnunet_paired_brats import _write_json
+    from benchmarks.nnunet_resident_step import _read_batches
+    from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
+
+    source = tmp_path / "source"
+    source.mkdir()
+    config = NetworkConfig(
+        spatial_dims=3,
+        patch_size=[4, 4, 4],
+        n_pooling=2,
+        base_filters=2,
+        max_filters=8,
+        pool_op_kernel_sizes=[[2, 2, 2], [2, 2, 2]],
+        deep_supervision=True,
+        n_classes=3,
+        n_modalities=1,
+        output_activation="sigmoid",
+    )
+    nnUNetPlan(
+        task_type="region_based",
+        plan_3d_fullres=config,
+        output_channels=3,
+        selected_configuration="3d_fullres",
+        regions={"whole": [1, 2, 4], "core": [1, 4], "enhancing": [4]},
+        regions_class_order=[2, 1, 4],
+    ).to_json(source / "nnunet_plans.json")
+    rng = np.random.default_rng(19)
+    image = rng.standard_normal((1, 4, 4, 4, 1), dtype=np.float32)
+    mask = (rng.random((1, 4, 4, 4, 3)) > 0.8).astype(np.float32)
+    np.savez(tmp_path / "batch_0.npz", image=image, final=mask, aux_0=mask[:, ::2, ::2, ::2])
+    _, digests = _read_batches(tmp_path, 1)
+    _write_json(
+        tmp_path / "prepared.json",
+        {"inputs": digests, "effective_geometry": {"patch_size": [4, 4, 4]}},
+    )
+    keras.backend.clear_session()
+    _freeze(tmp_path, build_model=_compiled_model)
+    for stage in ("native", "padded"):
+        keras.backend.clear_session()
+        _run_arm(SimpleNamespace(stage=stage, device="cpu", batches=1, warmup=1, steps=2), tmp_path)
+    report = _compare(tmp_path)
+    assert report["passes"]
+    assert report["inference_matches"]
+    assert report["arms"]["padded"]["padded_decoder_stages"] == [0]
+    assert report["arms"]["padded"]["training_step"]["timed_optimizer_updates"] == 2

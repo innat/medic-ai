@@ -22,12 +22,17 @@ def build_unet_from_plan(
     return build_unet_from_config(plan.get_configuration(configuration))
 
 
-def build_unet_from_config(cfg):
+def build_unet_from_config(cfg: NetworkConfig, *, jax_padded_upsampling: bool = False) -> UNet:
     """
     Build a UNet from a NetworkConfig.
 
     This is the low-level factory used by ``build_unet_from_plan`` and by
     unit tests.
+
+    Args:
+        cfg: Planned network and decoder geometry.
+        jax_padded_upsampling: Opt into explicit padding for supported lower
+            resolution decoder stages during JAX training only.
     """
     conv_kernel_sizes = cfg.conv_kernel_sizes or _derive_conv_kernels(
         cfg.pool_op_kernel_sizes,
@@ -47,6 +52,7 @@ def build_unet_from_config(cfg):
         deep_supervision=cfg.deep_supervision,
         output_activation=cfg.output_activation,
         encoder_blocks_per_stage=cfg.encoder_blocks_per_stage,
+        jax_padded_upsampling=jax_padded_upsampling,
     )
 
 

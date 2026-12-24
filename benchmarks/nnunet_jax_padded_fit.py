@@ -1,0 +1,194 @@
+"""Compare resident 3D nnU-Net training with opt-in JAX decoder padding."""
+
+import argparse
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks.nnunet_fit_batches import _array_digest
+from benchmarks.nnunet_matched_backend import (
+    _freeze,
+    _jax_functions,
+    _relative_l2,
+    _restore,
+    _save_numerical_audit,
+)
+from benchmarks.nnunet_paired_brats import _CONFIG, _profile_fit, _read_json, _write_json
+from benchmarks.nnunet_resident_step import _jax_calls, _measure, _read_batches
+
+
+def _recipe(enabled):
+    from medicai.trainers.nnunet import nnUNetTrainer
+    from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+
+    class PaddedDecoderRecipe(nnUNetTrainer):
+        def create_network(self, network_context):
+            return build_unet_from_config(
+                network_context.plan_config, jax_padded_upsampling=self.enabled
+            )
+
+        def architecture_config(self, network_context):
+            return {
+                **super().architecture_config(network_context),
+                "jax_padded_upsampling": self.enabled,
+            }
+
+    recipe = PaddedDecoderRecipe()
+    recipe.enabled = enabled
+    return recipe
+
+
+def _compiled_model(root, enabled=False):
+    from medicai.trainers.nnunet import nnUNetPipeline
+    from medicai.trainers.nnunet.utils.config import TrainingConfig, nnUNetPlan
+
+    pipeline = nnUNetPipeline(root / "source", trainer=_recipe(enabled))
+    pipeline.set_configuration(_CONFIG)
+    trainer = pipeline._create_trainer(
+        plan=nnUNetPlan.from_json(pipeline.plan_path),
+        train_config=TrainingConfig(checkpoint_dir=str(pipeline.output_path)),
+        fold=0,
+    )
+    trainer.compile(jit_compile=True)
+    return trainer.model
+
+
+def _run_arm(args, root: Path) -> None:
+    import jax
+    import keras
+
+    devices = jax.devices(args.device)
+    if args.device == "gpu" and len(devices) != 1:
+        raise ValueError("Use one visible GPU per benchmark process.")
+    device = devices[0]
+    batches, digests = _read_batches(root, args.batches)
+    prepared = _read_json(root / "prepared.json")
+    if prepared["inputs"] != digests:
+        raise ValueError("The resident inputs do not match their prepared manifest.")
+    target_digests = [{key: _array_digest(value) for key, value in y.items()} for _, y in batches]
+    enabled = args.stage == "padded"
+    with keras.device(f"{args.device}:0"):
+        model = _compiled_model(root, enabled)
+        weights = _restore(root, model)
+        stages = [
+            index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
+        ]
+        if (enabled and not stages) or len(model.decoder_blocks) - 1 in stages:
+            raise ValueError("The workaround must select lower-resolution decoder stages only.")
+
+        resident = jax.device_put(batches, device)
+        train, ready, updates, train_forward, state = _jax_calls(model, resident)
+        report = {
+            "inputs": digests,
+            "targets": target_digests,
+            "weight_digests": weights,
+            "model_parameters": model.count_params(),
+            "geometry": prepared["effective_geometry"],
+            "precision": keras.mixed_precision.global_policy().name,
+            "device": device.device_kind,
+            "runtime": jax.__version__,
+            "padded_decoder_stages": stages,
+        }
+        with _profile_fit(report) if args.device == "gpu" else nullcontext():
+            report["training_step"] = _measure(
+                train,
+                ready,
+                batches=len(batches),
+                warmup=args.warmup,
+                steps=args.steps,
+                updates=updates,
+            )
+        report["allocator_peak_bytes_in_use"] = (device.memory_stats() or {}).get(
+            "peak_bytes_in_use"
+        )
+        del train, ready, updates, train_forward, state
+
+        # The JAX train function donates its argument buffers. Reload the initial
+        # weights for the same-point numerical audit instead of reading donated buffers.
+        _restore(root, model)
+        images = [image for image, _ in resident]
+        forward, gradient, ready = _jax_functions(model, images, device)
+        report["training_audit"] = _save_numerical_audit(
+            root, args.stage, model, forward, gradient, ready
+        )
+        report["inference_digest"] = _array_digest(np.asarray(model.predict_logits(images[0])))
+    _write_json(root / f"padded_fit_{args.stage}.json", report)
+
+
+def _compare(root: Path) -> dict:
+    arms = {name: _read_json(root / f"padded_fit_{name}.json") for name in ("native", "padded")}
+    native, padded = arms.values()
+    for key in (
+        "inputs",
+        "targets",
+        "weight_digests",
+        "model_parameters",
+        "geometry",
+        "precision",
+        "device",
+        "runtime",
+        "inference_digest",
+    ):
+        if native[key] != padded[key]:
+            raise ValueError(f"The matched training controls differ on {key}.")
+    if native["padded_decoder_stages"] or not padded["padded_decoder_stages"]:
+        raise ValueError("The two training arms did not select the intended decoder paths.")
+    for key in ("timed_calls", "warmup_calls", "timed_optimizer_updates"):
+        if native["training_step"][key] != padded["training_step"][key]:
+            raise ValueError(f"The training arms differ on {key}.")
+    left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in (native, padded))
+    loss_error = abs(left_loss - right_loss) / max(abs(left_loss), abs(right_loss), 1e-8)
+    with (
+        np.load(root / "native_audit.npz", allow_pickle=False) as left,
+        np.load(root / "padded_audit.npz", allow_pickle=False) as right,
+    ):
+        if set(left.files) != set(right.files):
+            raise ValueError("The training gradient structures differ.")
+        logit_error = _relative_l2(left, right, ["logits"])
+        gradient_error = _relative_l2(left, right, [key for key in left.files if key != "logits"])
+    return {
+        "arms": arms,
+        "inference_matches": True,
+        "logit_relative_l2": logit_error,
+        "gradient_relative_l2": gradient_error,
+        "final_training_loss_relative_difference": loss_error,
+        "passes": logit_error <= 0.01 and gradient_error <= 0.02 and loss_error <= 0.02,
+    }
+
+
+def main() -> None:
+    """Freeze one set of weights, time each JAX arm, then audit the comparison."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("freeze", "native", "padded", "compare"))
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
+    parser.add_argument("--batches", type=int, default=2)
+    parser.add_argument("--warmup", type=int, default=4)
+    parser.add_argument("--steps", type=int, default=16)
+    args = parser.parse_args()
+    if min(args.batches, args.warmup, args.steps) < 1:
+        parser.error("Use positive batch and timing counts.")
+    root = args.work_dir.resolve()
+    if args.stage == "compare":
+        audit = _compare(root)
+        _write_json(args.output or root / "padded_fit.json", audit)
+        if not audit["passes"]:
+            raise RuntimeError("The matched full-network numerical audit exceeded tolerance.")
+        return
+
+    import keras
+
+    if keras.config.backend() != "jax":
+        parser.error("Launch with KERAS_BACKEND=jax.")
+    keras.utils.set_random_seed(19)
+    keras.mixed_precision.set_global_policy("mixed_float16" if args.device == "gpu" else "float32")
+    if args.stage == "freeze":
+        _freeze(root, build_model=_compiled_model)
+    else:
+        _run_arm(args, root)
+
+
+if __name__ == "__main__":
+    main()

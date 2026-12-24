@@ -28,22 +28,9 @@ def _native_forward(image, weights):
 
 
 def _explicit_padding_forward(image, weights):
-    from jax import lax
-    from jax import numpy as jnp
+    from medicai.trainers.nnunet.models.jax_upsampling import _padded_conv3d_transpose
 
-    kernel, bias = (value.astype(image.dtype) for value in weights)
-    # For kernel 2, stride 2, SAME: insert zeros in place of lhs dilation.
-    # Work around jax-ml/jax#31662; retire this path if upstream fixes the lowering.
-    interior = ((0, 0, 1),) * 3
-    expanded = lax.pad(image, jnp.zeros((), image.dtype), ((0, 0, 0), *interior, (0, 0, 0)))
-    result = lax.conv_general_dilated(
-        expanded,
-        jnp.flip(kernel, axis=(0, 1, 2)).swapaxes(-1, -2),
-        window_strides=(1, 1, 1),
-        padding=((1, 1),) * 3,
-        dimension_numbers=("NDHWC", "DHWIO", "NDHWC"),
-    )
-    return result + bias.reshape((1, 1, 1, 1, -1))
+    return _padded_conv3d_transpose(image, *weights)
 
 
 def _compiled_memory(executable) -> dict | None:

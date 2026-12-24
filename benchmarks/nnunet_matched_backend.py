@@ -31,11 +31,11 @@ def _variables(model) -> list:
     ]
 
 
-def _freeze(root: Path) -> None:
+def _freeze(root: Path, *, build_model=_build_model) -> None:
     import keras
 
     with keras.device("cpu"):
-        model = _build_model(root)
+        model = build_model(root)
         weights = model.get_weights()
     np.savez(root / "shared_weights.npz", *weights)
     _write_json(

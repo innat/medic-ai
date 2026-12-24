@@ -33,6 +33,8 @@ class UNet(keras.Model):
     encoder_blocks_per_stage: optional residual blocks per encoder stage,
                               from full resolution through the bottleneck
     negative_slope      : LeakyReLU slope
+    jax_padded_upsampling: opt-in training-only workaround for isotropic 3D
+                           decoder stages below full resolution on JAX
     """
 
     def __init__(
@@ -49,6 +51,7 @@ class UNet(keras.Model):
         negative_slope=0.01,
         output_activation="softmax",
         encoder_blocks_per_stage: list[int] | None = None,
+        jax_padded_upsampling: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -61,6 +64,7 @@ class UNet(keras.Model):
         self.deep_supervision = deep_supervision
         self.negative_slope = negative_slope
         self.output_activation = output_activation
+        self.jax_padded_upsampling = jax_padded_upsampling
         self.encoder_blocks_per_stage = (
             list(encoder_blocks_per_stage) if encoder_blocks_per_stage is not None else None
         )
@@ -159,6 +163,7 @@ class UNet(keras.Model):
                 spatial_dims=spatial_dims,
                 negative_slope=negative_slope,
                 single_conv=self.encoder_blocks_per_stage is not None,
+                jax_padded_upsampling=jax_padded_upsampling and dec_stage > 0,
                 name=f"dec_{stage}",
             )
             self.decoder_blocks.append(block)
@@ -250,6 +255,8 @@ class UNet(keras.Model):
         )
         if self.encoder_blocks_per_stage is not None:
             config["encoder_blocks_per_stage"] = self.encoder_blocks_per_stage
+        if self.jax_padded_upsampling:
+            config["jax_padded_upsampling"] = True
         return config
 
 
