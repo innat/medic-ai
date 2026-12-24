@@ -2100,3 +2100,22 @@ loads every weight, and checks the ordered weight digests before inference.
 The report compares the two build paths for each arm as well as the
 independent native and padded processes within each path. This is a benchmark
 control, not a change to production checkpoint loading or the audit limit.
+
+[Kaggle v101](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/101)
+verified `c269d15` on one T4. All 43 tests passed, all six captures verified
+the same frozen weights, and every within-process repeat was bitwise exact.
+
+| Fresh-process comparison | Trainer-built cold relative L2 | Inference-only relative L2 |
+| --- | ---: | ---: |
+| Native A vs native B | 0.1158% | 0.1093% |
+| Native A vs padded | 0.1095% | 0.1093% |
+| Native B vs padded | 0.1159% | 0% |
+
+The native baseline can exceed the 0.100% audit limit without training or
+the trainer's shape probe. In the inference-only path, padded matched one
+native process exactly. That does not establish that the workaround is
+quality-neutral: these are raw logits from one batch and one frozen model,
+not source-space predictions from independently trained folds. Keep the
+workaround opt-in and the limit unchanged. Next, compare full-case Dice
+using paired native and padded training runs, with repeated native controls
+to put any differences in context.
