@@ -250,6 +250,15 @@ def _profile_fit(report: dict):
         nvml.nvmlShutdown()
 
 
+def _record_prediction_timing(report: dict, timings: _FitTimings, elapsed: float) -> None:
+    phases = timings.summary()
+    report["prediction_seconds"] = elapsed
+    report["prediction_phases"] = phases
+    report["prediction_other_seconds"] = max(
+        0.0, elapsed - sum(phase["total_seconds"] for phase in phases.values())
+    )
+
+
 def _prepare_upstream(work: Path, cases: dict, splits: list[dict]):
     from nnunetv2.dataset_conversion.Dataset137_BraTS21 import (
         copy_BraTS_segmentation_and_convert_labels_to_nnUNet,
@@ -325,6 +334,7 @@ def _prepare_upstream_plan(args, work: Path, cases: dict, splits: list[dict], re
 def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dict) -> None:
     _set_upstream_paths(work)
     import torch
+    from nnunetv2.inference import predict_from_raw_data as raw_inference
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
     from nnunetv2.run.run_training import get_trainer_from_args
 
@@ -423,18 +433,39 @@ def _run_upstream(args, work: Path, cases: dict, splits: list[dict], report: dic
     prediction_dir = work / "predictions"
     prediction_dir.mkdir()
     predictor = nnUNetPredictor(use_mirroring=False, device=torch.device("cuda"))
-    start = perf_counter()
-    predictor.initialize_from_trained_model_folder(model_dir, (args.fold,))
     holdouts = splits[args.fold]["val"]
     raw_images = work / "raw" / _DATASET / "imagesTr"
-    predictor.predict_from_files_sequential(
-        [
-            [str(raw_images / f"{case}_{index:04d}.nii.gz") for index in range(4)]
-            for case in holdouts
-        ],
-        [str(prediction_dir / case) for case in holdouts],
-    )
-    report["prediction_seconds"] = perf_counter() - start
+    prediction_times = _FitTimings()
+    with (
+        patch.object(
+            raw_inference,
+            "export_prediction_from_logits",
+            prediction_times.wrap(
+                "restore_and_export", raw_inference.export_prediction_from_logits
+            ),
+        ),
+        patch.object(
+            predictor,
+            "predict_logits_from_preprocessed_data",
+            prediction_times.wrap(
+                "sliding_window", predictor.predict_logits_from_preprocessed_data
+            ),
+        ),
+    ):
+        start = perf_counter()
+        load = prediction_times.wrap(
+            "checkpoint_load", predictor.initialize_from_trained_model_folder
+        )
+        load(model_dir, (args.fold,))
+        predictor.predict_from_files_sequential(
+            [
+                [str(raw_images / f"{case}_{index:04d}.nii.gz") for index in range(4)]
+                for case in holdouts
+            ],
+            [str(prediction_dir / case) for case in holdouts],
+        )
+        torch.cuda.synchronize()
+        _record_prediction_timing(report, prediction_times, perf_counter() - start)
 
 
 def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=None):
@@ -487,14 +518,36 @@ def _run_medicai(
     trainer=None,
     batch_trace: BatchTrace | None = None,
 ) -> dict:
-    import jax
     import keras
 
     from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory, nnUNetTrainer
     from medicai.trainers.nnunet import pipeline as pipeline_module
 
-    if keras.config.backend() != "jax" or len(jax.devices("gpu")) != 1:
-        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax with one GPU.")
+    backend = keras.config.backend()
+    jit_compile = backend == "jax"
+    if jit_compile:
+        import jax
+
+        gpu_count = len(jax.devices("gpu"))
+        runtime_version = jax.__version__
+    elif backend == "torch":
+        import torch
+
+        gpu_count = torch.cuda.device_count()
+        runtime_version = torch.__version__
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+        if (
+            args.diagnose_jax_steps
+            or args.trace_jax_fit
+            or args.loader_stages
+            or batch_trace is not None
+        ):
+            raise ValueError("The JAX timing and capture hooks require KERAS_BACKEND=jax.")
+    else:
+        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax or torch.")
+    if gpu_count != 1:
+        raise RuntimeError("The MedicAI arm requires exactly one visible CUDA GPU.")
     if batch_trace is not None and (args.diagnose_jax_steps or args.trace_jax_fit):
         raise ValueError("Use either batch capture or step timing in one fit, not both.")
     keras.utils.set_random_seed(args.seed)
@@ -531,6 +584,8 @@ def _run_medicai(
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
+            if backend == "torch" and self.model.weights[0].value.device.type != "cuda":
+                raise RuntimeError("The MedicAI Torch model must train on CUDA, not CPU.")
             if args.trace_jax_fit:
                 timings.mark("keras_fit_before_train_begin", since="keras_fit")
             report.update(training_batches=0, validation_batches=0)
@@ -626,7 +681,7 @@ def _run_medicai(
         ),
     ):
         timings.start("before_first_epoch")
-        pipeline.compile(jit_compile=True)
+        pipeline.compile(jit_compile=jit_compile)
         with patch.multiple(
             pipeline_module,
             _DEFAULT_STEPS_PER_EPOCH=args.train_steps,
@@ -640,6 +695,8 @@ def _run_medicai(
                 verbose=2,
                 callbacks=[PerFoldFactory(Audit)],
             )
+        if backend == "torch":
+            torch.cuda.synchronize()
     report["fit_phases"] = timings.summary()
     if len(history["loss"]) != args.epochs or not np.isfinite(history["loss"]).all():
         raise RuntimeError("The MedicAI arm did not complete the scheduled finite training epochs.")
@@ -696,16 +753,17 @@ def _run_medicai(
         raise RuntimeError("The MedicAI trainer did not use the planned patch size.")
     report.update(
         implementation_version=version("medicai"),
-        backend_version=jax.__version__,
+        backend=backend,
+        backend_version=runtime_version,
         keras_version=keras.__version__,
-        jit_compile=True,
+        jit_compile=jit_compile,
     )
     model = pipeline._compiled_trainer.model
+    report["padded_decoder_stages"] = [
+        index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
+    ]
     if batch_trace is not None:
         report["batch_digests"] = batch_trace.digests
-        report["padded_decoder_stages"] = [
-            index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
-        ]
     report["architecture_audit"] = _audit_plain_unet(
         model._filter_schedule,
         model.conv_kernel_sizes,
@@ -719,13 +777,40 @@ def _run_medicai(
         report["architecture_audit"]["accounted_parameters"] == report["model_parameters"]
     )
     _write_json(work / "fit.json", report)
-    start = perf_counter()
-    result = pipeline.evaluate(fold=args.fold, output_path=work / "predictions")
+    from medicai.trainers.nnunet import evaluation
+
+    prediction_times = _FitTimings()
+    with (
+        patch.object(
+            pipeline,
+            "_load_fold_model",
+            prediction_times.wrap("checkpoint_load", pipeline._load_fold_model),
+        ),
+        patch.object(
+            evaluation,
+            "_prepare_volume",
+            prediction_times.wrap("input_preparation", evaluation._prepare_volume),
+        ),
+        patch.object(
+            evaluation,
+            "_predict_volume",
+            prediction_times.wrap("sliding_window", evaluation._predict_volume),
+        ),
+        patch.object(
+            evaluation,
+            "_export_prediction",
+            prediction_times.wrap("restore_and_export", evaluation._export_prediction),
+        ),
+    ):
+        start = perf_counter()
+        result = pipeline.evaluate(fold=args.fold, output_path=work / "predictions")
+        if backend == "torch":
+            torch.cuda.synchronize()
+        _record_prediction_timing(report, prediction_times, perf_counter() - start)
     if result["source_provenance"] != "verified" or sorted(
         case["case_id"] for case in result["metric_per_case"]
     ) != sorted(splits[args.fold]["val"]):
         raise RuntimeError("The MedicAI holdout source or split verification did not complete.")
-    report["prediction_seconds"] = perf_counter() - start
     return result
 
 
@@ -1002,12 +1087,17 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
+        "--medicai-jax-padding", action="store_true", help="Opt in to padded JAX decoder training."
+    )
+    parser.add_argument(
         "--upstream-mode",
         choices=("legacy_eager", "cuda_eager", "cuda_default"),
         default="legacy_eager",
         help="Opt into the upstream CLI's CUDA settings for this benchmark.",
     )
     args = parser.parse_args()
+    if args.medicai_jax_padding and args.stage != "medicai":
+        parser.error("--medicai-jax-padding only applies to the medicai stage.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
         parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
@@ -1049,8 +1139,18 @@ def main() -> None:
         "requested_patch_size": args.patch_size,
         **{key: getattr(args, key) for key in _CONTROLS[3:]},
     }
-    run = _run_upstream if args.stage == "upstream" else _run_medicai
-    run(args, work, cases, splits, report)
+    if args.stage == "upstream":
+        _run_upstream(args, work, cases, splits, report)
+    elif args.medicai_jax_padding:
+        import keras
+
+        from benchmarks.nnunet_jax_padded_fit import _recipe
+
+        if keras.config.backend() != "jax":
+            parser.error("--medicai-jax-padding requires KERAS_BACKEND=jax.")
+        _run_medicai(args, work, cases, splits, report, trainer=_recipe(True))
+    else:
+        _run_medicai(args, work, cases, splits, report)
     _write_json(work / "fit.json", report)
 
 

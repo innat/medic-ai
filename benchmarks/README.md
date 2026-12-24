@@ -2225,3 +2225,20 @@ in this short run; they do not establish steady-state parity or show that
 cached JAX would win on a longer fit. Next, measure native versus padded
 JAX against compiled upstream in a longer matched warm run, and separate
 checkpoint loading, sliding-window prediction, and export timings.
+
+Add `--long-warm` to use six epochs and compare compiled and eager upstream
+CUDA, eager MedicAI Torch, and native and padded MedicAI JAX with separately
+seeded caches. Each target arm runs the same fold and 192 scheduled batches;
+the two cache seed fits use another fold. Only the padded JAX arm opts into
+the decoder workaround. The Torch arm uses the same MedicAI pipeline with
+`KERAS_BACKEND=torch`, not upstream's network or training loop. In particular,
+CPU augmentation retains the Torch recipe's non-JIT path, so these are
+workflow timings rather than isolated GPU kernel comparisons. Backend swaps
+do not imply identical initialization or augmentation across backends.
+
+Holdout timing now reports checkpoint initialization, sliding-window logits,
+and source-space restoration plus file export separately. MedicAI also
+reports input preparation explicitly; upstream's sequential prediction API
+includes that work in the unassigned time. Scoring and provenance checks
+can also contribute to the unassigned time. These are wall-clock stages, not
+synchronized per-window kernel profiles.

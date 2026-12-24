@@ -1,4 +1,5 @@
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -81,3 +82,48 @@ def test_arm_commands_use_fresh_processes_and_separate_cold_cache(tmp_path, monk
     assert "--fold" in seed[0] and seed[0][seed[0].index("--fold") + 1] == "0"
     flag = "JAX_COMPILATION_CACHE_DIR"
     assert seed[1][flag] == reused[1][flag] != cold[1][flag]
+
+
+def test_long_protocol_keeps_padded_cache_and_torch_backend_separate(tmp_path, monkeypatch):
+    calls = {}
+
+    def run(command, *, env, stdout, stderr, check):
+        name = Path(stdout.name).stem
+        calls[name] = (command, env)
+        assert command[command.index("--epochs") + 1] == "6"
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(timing.subprocess, "run", run)
+    for name in timing._LONG_ARMS:
+        timing._run_arm(name, tmp_path, tmp_path, tmp_path, {}, epochs=6)
+
+    flag = "JAX_COMPILATION_CACHE_DIR"
+    assert calls["jax_padded_seed"][1][flag] == calls["jax_padded_reused"][1][flag]
+    assert calls["jax_padded_seed"][1][flag] != calls["jax_seed"][1][flag]
+    assert "--medicai-jax-padding" in calls["jax_padded_reused"][0]
+    assert "--medicai-jax-padding" not in calls["jax_reused"][0]
+    command, env = calls["medicai_torch"]
+    assert env["KERAS_BACKEND"] == "torch"
+    assert "--diagnose-jax-steps" not in command
+
+
+def test_long_summary_audits_padded_cache_and_prediction_stages():
+    reused = {"fit": _fit(), "returncode": 0, "process_seconds": 160}
+    padded = deepcopy(reused)
+    padded["fit"].update(
+        padded_decoder_stages=[0],
+        prediction_phases={"checkpoint_load": {"total_seconds": 2}},
+        prediction_other_seconds=18,
+    )
+    padded["train_cache"] = {"persistent_cache_hits": ["padded"]}
+    seed = deepcopy(padded)
+    seed["fit"]["fold"] = 0
+    seed["train_cache"] = {"persistent_cache_misses": ["padded"]}
+    arms = {"jax_reused": reused, "jax_padded_seed": seed, "jax_padded_reused": padded}
+    result = timing._summarize(arms)
+    assert result["padded_cache_reuse_verified"]
+    assert "jax_padded_seed" not in result["timings"]
+    assert result["timings"]["jax_padded_reused"]["prediction_other_seconds"] == 18
+    padded["fit"]["padded_decoder_stages"] = []
+    with pytest.raises(ValueError, match="Unexpected decoder path"):
+        timing._summarize(arms)
