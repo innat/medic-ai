@@ -1801,3 +1801,23 @@ bitwise equivalence.
 This compares the JAX-compiled and Torch-eager Keras paths, including
 their operator and layout choices. It does not reproduce native
 PyTorch nnU-Net or isolate the cost of the compiler alone.
+
+[Kaggle v92](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/92)
+verified `b0146be` on one T4: all 20 tests passed. The starting weights
+and resident inputs matched exactly. Relative L2 errors were 0.22% for
+logits and 0.38% for gradients, within the diagnostic tolerances.
+
+| Same MedicAI model on T4 | JAX JIT | Keras Torch eager |
+| --- | ---: | ---: |
+| Warm forward, median | 0.223 s | 0.285 s |
+| Warm common-objective gradient, median | 1.112 s | 0.977 s |
+| First common-objective gradient call | 154.06 s | 1.05 s |
+| Peak sampled device memory | 9.07 GiB | 11.29 GiB |
+
+On the same model, JAX was faster in the warm forward pass but about
+14% slower in the warm gradient probe. Its first gradient call includes
+compilation. The warm difference is smaller than v91's comparison with
+upstream; switching the Keras backend does not account for the full
+gap. These runs do not assign the remainder to architecture, layout,
+or individual kernels. Profile the 3D convolution, transpose
+convolution, and normalization backward paths before changing the model.
