@@ -1780,3 +1780,24 @@ up the native MedicAI step in this run. The next control should use
 the same MedicAI network and starting weights on JAX and Torch to
 separate topology from backend execution, rather than changing the
 training objective or metrics.
+
+#### Same-Network Backend Control
+
+Prepare resident BraTS batches with `benchmarks.nnunet_resident_step
+prepare` on JAX CPU. In the same work directory, run
+`benchmarks.nnunet_matched_backend freeze` on CPU, then its `jax` and
+`torch` stages in separate GPU processes with the matching
+`KERAS_BACKEND`, then `compare`. The defaults use two resident batches,
+four warmup calls and 16 timed calls per measurement.
+
+Both arms restore the same Keras weight arrays, use the same
+channel-last MedicAI U-Net and FP32 mean-square objective on the final
+logits under mixed float16, and do not update parameters. The report
+checks model parameter counts, device and input identities, exact
+weight digests and aggregate logit/gradient agreement. The numeric
+tolerances are guards against a cross-backend mismatch, not evidence of
+bitwise equivalence.
+
+This compares the JAX-compiled and Torch-eager Keras paths, including
+their operator and layout choices. It does not reproduce native
+PyTorch nnU-Net or isolate the cost of the compiler alone.
