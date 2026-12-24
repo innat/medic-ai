@@ -2242,3 +2242,28 @@ reports input preparation explicitly; upstream's sequential prediction API
 includes that work in the unassigned time. Scoring and provenance checks
 can also contribute to the unassigned time. These are wall-clock stages, not
 synchronized per-window kernel profiles.
+
+[Kaggle v104](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/104)
+ran `2dc6fef` on a T4. All 31 protocol tests passed, but the notebook ended
+in error because MedicAI Torch hit a CPU/CUDA tensor mismatch in
+`_ForegroundDice.update_state` on its first training batch. There is no
+Torch timing. Both upstream fits and all four JAX fits completed, and both
+cross-fold cache hits were verified. Upstream applied 192 updates on the
+target fold; each reused-cache JAX fit applied 191.
+
+| Target-fold timing | Upstream compiled | Upstream eager | JAX native cached | JAX padded cached |
+| --- | ---: | ---: | ---: | ---: |
+| Mean training batch, epochs 2-6 | 0.646 s | 0.765 s | 1.087 s | 1.000 s |
+| Fit | 225.98 s | 182.36 s | 282.56 s | 265.71 s |
+| Holdout checkpoint initialization | 0.98 s | 0.95 s | 0.78 s | 0.85 s |
+| Holdout sliding window | 5.57 s | 5.47 s | 20.14 s | 20.40 s |
+| Holdout restore and export | 0.20 s | 0.19 s | 0.65 s | 0.65 s |
+| Total target-fold subprocess | 328.45 s | 262.63 s | 352.61 s | 336.85 s |
+
+Padding saved 8% per later batch relative to native JAX, but remained
+55% slower per batch than compiled upstream. Its total target-fold time
+was 3% higher than compiled upstream excluding JAX cache seeding. The
+largest prediction gap was sliding-window inference, especially the first
+volume (15.51 s native JAX vs. 3.39 s compiled-upstream arm). Fix and verify
+the Torch metric device placement with a targeted CUDA test before rerunning
+the Torch timing arm; profile first-volume and warm window work separately.
