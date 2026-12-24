@@ -2162,3 +2162,21 @@ padding versus a mean of 1,215 s for the two native controls (8.0% less).
 Keep the workaround opt-in. If evaluating it for default use, repeat this
 check with more seeds, additional holdouts, and a longer training budget,
 paying particular attention to enhancing-tumor Dice.
+
+#### Workflow And Speed Priorities
+
+Use small BraTS runs to catch broken stages and large score regressions, not
+to tune for tiny Dice differences. The workflow gate is a reproducible route
+from planning and preprocessing through held-out evaluation, configuration
+selection, optional ensembling and cleanup, and prediction of a new case
+back in its source geometry. Keep the cascade and interrupted-run recovery
+as separate end-to-end checks.
+
+For speed, rerun upstream and MedicAI in the same job on the same GPU, cases,
+folds, planned patch and batch size, precision, and training budget. Record
+upstream's default compiled CUDA path and keep the earlier eager path as a
+baseline. For JAX, record the first fit with an empty compilation cache and
+a subsequent fold with the cache enabled. Report preparation, cold startup,
+steady training, validation/export, and full workflow wall time separately.
+The v90 eager-upstream timing and the v99 padded-JAX timing are useful
+diagnostics, not a direct measurement of the remaining speed gap.
