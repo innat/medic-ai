@@ -2293,3 +2293,23 @@ input waits, so the 24x gap versus eager upstream is not a GPU kernel
 measurement. Next, compare the same MedicAI Torch fit with normal input
 and prebuilt batches and time the CPU augmentation separately. Keep JAX
 as the faster measured MedicAI training path for this BraTS recipe.
+
+#### Nightly Torch And TensorFlow Training Screen
+
+`benchmarks.nnunet_backend_training study` compares stable and nightly Keras
+Torch, stable Keras TensorFlow, and native JAX on the same BraTS fold. The
+nightly install is isolated with `--nightly-path`; each child prints its
+actual Keras version and import path. Each arm uses the same geometry,
+mixed precision, and two epochs of 12 training batches. There is no
+full-volume inference. JAX uses training JIT and its usual JIT augmentation;
+Torch runs eagerly and TensorFlow uses its normal non-XLA fit path, with
+eager CPU augmentation for both.
+
+Each Torch and TensorFlow arm also fits on repeated prebuilt training and
+validation batches. The replay arms share the same hashed host arrays,
+preserve deep-supervision targets, and keep Grain and `model.fit` without
+online sampling or augmentation. The training epochs are short because this
+is a performance diagnostic, not a segmentation quality study. Compare
+live second-epoch throughput first, then use the replay timing to see which
+differences remain when online data production is removed. Replay timings
+still include adapter work and host-to-device transfer.

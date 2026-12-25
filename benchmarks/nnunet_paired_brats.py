@@ -519,6 +519,7 @@ def _run_medicai(
     *,
     trainer=None,
     batch_trace: BatchTrace | None = None,
+    dataset_builder=None,
 ) -> dict | None:
     import keras
 
@@ -539,17 +540,25 @@ def _run_medicai(
         runtime_version = torch.__version__
         torch.backends.cudnn.deterministic = False
         torch.backends.cudnn.benchmark = True
-        if (
-            args.diagnose_jax_steps
-            or args.trace_jax_fit
-            or args.loader_stages
-            or batch_trace is not None
-        ):
-            raise ValueError("The JAX timing and capture hooks require KERAS_BACKEND=jax.")
+    elif backend == "tensorflow":
+        import tensorflow as tf
+
+        gpus = tf.config.list_physical_devices("GPU")
+        for gpu in gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
+        gpu_count = len(gpus)
+        runtime_version = tf.__version__
     else:
-        raise RuntimeError("The MedicAI arm requires KERAS_BACKEND=jax or torch.")
+        raise RuntimeError("The MedicAI arm requires the JAX, Torch, or TensorFlow backend.")
     if gpu_count != 1:
         raise RuntimeError("The MedicAI arm requires exactly one visible CUDA GPU.")
+    if not jit_compile and (
+        args.diagnose_jax_steps
+        or args.trace_jax_fit
+        or args.loader_stages
+        or batch_trace is not None
+    ):
+        raise ValueError("The JAX timing and capture hooks require KERAS_BACKEND=jax.")
     if batch_trace is not None and (args.diagnose_jax_steps or args.trace_jax_fit):
         raise ValueError("Use either batch capture or step timing in one fit, not both.")
     keras.utils.set_random_seed(args.seed)
@@ -588,6 +597,8 @@ def _run_medicai(
         def on_train_begin(self, logs=None):
             if backend == "torch" and self.model.weights[0].value.device.type != "cuda":
                 raise RuntimeError("The MedicAI Torch model must train on CUDA, not CPU.")
+            if backend == "tensorflow" and "GPU:" not in self.model.weights[0].value.device:
+                raise RuntimeError("The MedicAI TensorFlow model must train on CUDA, not CPU.")
             if args.trace_jax_fit:
                 timings.mark("keras_fit_before_train_begin", since="keras_fit")
             report.update(training_batches=0, validation_batches=0)
@@ -684,11 +695,15 @@ def _run_medicai(
     ):
         timings.start("before_first_epoch")
         pipeline.compile(jit_compile=jit_compile)
+        overrides = (
+            {"build_pygrain_dataset": dataset_builder} if dataset_builder is not None else {}
+        )
         with patch.multiple(
             pipeline_module,
             _DEFAULT_STEPS_PER_EPOCH=args.train_steps,
             _DEFAULT_VALIDATION_STEPS=args.val_steps,
             _DEFAULT_SEED=args.seed,
+            **overrides,
         ):
             history = pipeline.train(
                 fold=args.fold,
@@ -699,6 +714,8 @@ def _run_medicai(
             )
         if backend == "torch":
             torch.cuda.synchronize()
+        elif backend == "tensorflow":
+            tf.test.experimental.sync_devices()
     report["fit_phases"] = timings.summary()
     if len(history["loss"]) != args.epochs or not np.isfinite(history["loss"]).all():
         raise RuntimeError("The MedicAI arm did not complete the scheduled finite training epochs.")
