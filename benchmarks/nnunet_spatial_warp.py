@@ -168,18 +168,26 @@ def _verify(kernels: dict, inputs: dict, matrix, label_ids: tuple[int, ...]) -> 
     }
 
 
-def _profile(kernels: dict, inputs: dict, matrix, workers: list[int], repeats: int) -> dict:
+def _profile(
+    kernels: dict,
+    inputs: dict,
+    argument,
+    workers: list[int],
+    repeats: int,
+    *,
+    rate_key: str = "warps_per_second",
+) -> dict:
     import jax
 
     report = {}
     for name, kernel in kernels.items():
         start = perf_counter()
-        jax.block_until_ready(kernel(inputs, matrix))
+        jax.block_until_ready(kernel(inputs, argument))
         result = {"first_call_seconds": perf_counter() - start, "warm": {}}
 
         # Each worker runs one isolated kernel on the same ready arrays.
         def call(_):
-            jax.block_until_ready(kernel(inputs, matrix))
+            jax.block_until_ready(kernel(inputs, argument))
 
         for count in workers:
             samples = []
@@ -195,7 +203,7 @@ def _profile(kernels: dict, inputs: dict, matrix, workers: list[int], repeats: i
             result["warm"][str(count)] = {
                 "group_seconds": samples,
                 "median_group_seconds": median(samples),
-                "warps_per_second": count / median(samples),
+                rate_key: count / median(samples),
             }
         report[name] = result
     return report

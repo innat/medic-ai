@@ -2705,3 +2705,20 @@ NumPy conversion was waiting on CPU augmentation, not spending that time
 copying. Spatial work is still the larger of the two chain waits, but the
 intensity and flip chain is also substantial. Profile the current
 128-cubed patch kernels on matched inputs before changing either chain.
+
+Use `benchmarks.nnunet_augmentation_kernels` with `KERAS_BACKEND=jax` and
+`JAX_PLATFORMS=cpu` to profile those kernels in isolation. It prepares the
+same BraTS fold and captures eight real oversized crops from v118's slow
+sampler keys. The center-output image warp, categorical vote, optional
+normalization-mask warp, and joint warp use the same sampled matrix from
+the forced combined rotation-and-scale branch. The profile also measures
+the normal gated spatial chain, including its crop-only branch.
+
+Starting from that keyed spatial output, the benchmark replays each
+intensity and flip stage on the preceding stage's output. The split replay
+must match the compiled chain (exact label and mask values, image within
+tolerance). A stage with unchanged values may be skipped or an identity.
+One- and four-caller timings are isolated CPU measurements on ready inputs,
+not loader or training throughput. The first timed call for each kernel
+can include compilation; use warm timings to rank candidates. No fit,
+inference, or production changes are part of the experiment.
