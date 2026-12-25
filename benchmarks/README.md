@@ -2490,3 +2490,19 @@ cached lower-stage shuffle. This supports a matched cached live fit next,
 not a default change. A cache miss still has the higher measured device
 requirement for this workload, and the measurements do not identify which
 internal compiler or runtime allocation caused it.
+
+For the next live check, run `benchmarks.nnunet_workflow_timing
+--jax-highest-live` on the same 12-case BraTS fixture. Lower- and all-stage
+shuffle each seed their own cache on fold 0 and fit fold 1 in a fresh
+process. Require cache hits for the first training and patch-validation
+executables. Verify matching initial weights and first consumed training
+batch and that all-stage shuffle adds exactly the highest stage. The
+first-batch hash is a spot check and stays out of later-epoch timing.
+
+The same job fits compiled upstream on the target fold as a timing
+reference. Each fit has four epochs, 32 training and four patch-validation
+batches per epoch, and no full-volume inference. Compare epochs 2-4,
+actual update counts, fit wall time, and peak sampled GPU memory. The two
+cache-seeding fits are reported separately. Upstream and MedicAI share the
+geometry and training schedule, not their full augmentation pipelines or
+model implementations.

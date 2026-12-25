@@ -529,6 +529,7 @@ def _run_medicai(
 
     backend = keras.config.backend()
     jit_compile = backend == "jax"
+    audit_validation_cache = getattr(args, "audit_validation_cache", False)
     if jit_compile:
         import jax
 
@@ -557,10 +558,13 @@ def _run_medicai(
         args.diagnose_jax_steps
         or args.trace_jax_fit
         or args.loader_stages
+        or audit_validation_cache
         or batch_trace is not None
     ):
         raise ValueError("The JAX timing and capture hooks require KERAS_BACKEND=jax.")
-    if batch_trace is not None and (args.diagnose_jax_steps or args.trace_jax_fit):
+    if batch_trace is not None and (
+        args.diagnose_jax_steps or args.trace_jax_fit or audit_validation_cache
+    ):
         raise ValueError("Use either batch capture or step timing in one fit, not both.")
     keras.utils.set_random_seed(args.seed)
     keras.mixed_precision.set_global_policy("mixed_float16")
@@ -648,13 +652,13 @@ def _run_medicai(
 
         def on_test_begin(self, logs=None):
             timings.validation_start()
-            if args.trace_jax_fit:
+            if args.trace_jax_fit or audit_validation_cache:
                 records = report.setdefault("jax_validation_step_probe", [])
                 self.original_test_function = self.model.test_function
                 self.model.test_function = probe_jax_steps(
                     self.original_test_function,
                     records,
-                    limit=args.epochs * args.val_steps,
+                    limit=args.epochs * args.val_steps if args.trace_jax_fit else 1,
                     ready=jax.block_until_ready,
                     first_context=lambda: jax.log_compiles(True),
                     input_context=loader_context,
@@ -675,7 +679,7 @@ def _run_medicai(
 
         def on_test_end(self, logs=None):
             timings.stop("validation_epoch")
-            if args.trace_jax_fit or batch_trace is not None:
+            if args.trace_jax_fit or audit_validation_cache or batch_trace is not None:
                 self.model.test_function = self.original_test_function
 
         def on_train_end(self, logs=None):
@@ -791,6 +795,7 @@ def _run_medicai(
         jit_compile=jit_compile,
     )
     model = pipeline._compiled_trainer.model
+    report["highest_decoder_stage"] = len(model.decoder_blocks) - 1
     report["padded_decoder_stages"] = [
         index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
     ]
@@ -1121,6 +1126,11 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
+        "--audit-validation-cache",
+        action="store_true",
+        help="Log the first JAX patch-validation executable.",
+    )
+    parser.add_argument(
         "--audit-first-batch",
         action="store_true",
         help="Hash the first batch consumed by the JAX step probe.",
@@ -1137,6 +1147,11 @@ def main() -> None:
         action="store_true",
         help="Use the benchmark-only JAX decoder projection and shuffle.",
     )
+    decoder.add_argument(
+        "--medicai-jax-shuffle-all",
+        action="store_true",
+        help="Include the highest-resolution stage in benchmark-only shuffle.",
+    )
     parser.add_argument(
         "--upstream-mode",
         choices=("legacy_eager", "cuda_eager", "cuda_default"),
@@ -1146,9 +1161,21 @@ def main() -> None:
     args = parser.parse_args()
     if args.training_only and args.stage not in ("upstream", "medicai"):
         parser.error("--training-only requires a single training stage.")
-    custom_decoder = args.medicai_jax_padding or args.medicai_jax_shuffle
-    if custom_decoder and args.stage != "medicai":
+    decoder_override = (
+        "shuffle_all"
+        if args.medicai_jax_shuffle_all
+        else (
+            "shuffle"
+            if args.medicai_jax_shuffle
+            else "padded" if args.medicai_jax_padding else None
+        )
+    )
+    if decoder_override and args.stage != "medicai":
         parser.error("JAX decoder overrides only apply to the medicai stage.")
+    if args.medicai_jax_shuffle_all and not args.training_only:
+        parser.error("All-stage shuffle requires --training-only.")
+    if args.audit_validation_cache and args.stage != "medicai":
+        parser.error("--audit-validation-cache only applies to the medicai stage.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
         parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
@@ -1194,16 +1221,23 @@ def main() -> None:
     }
     if args.stage == "upstream":
         _run_upstream(args, work, cases, splits, report)
-    elif custom_decoder:
+    elif decoder_override:
         import keras
 
         from benchmarks.nnunet_jax_padded_fit import _decoder_implementation, _recipe
 
         if keras.config.backend() != "jax":
             parser.error("JAX decoder overrides require KERAS_BACKEND=jax.")
-        report["decoder_operator"] = "shuffle" if args.medicai_jax_shuffle else "padded"
-        with _decoder_implementation(report["decoder_operator"]):
-            _run_medicai(args, work, cases, splits, report, trainer=_recipe(True))
+        report["decoder_operator"] = decoder_override
+        with _decoder_implementation(decoder_override):
+            _run_medicai(
+                args,
+                work,
+                cases,
+                splits,
+                report,
+                trainer=_recipe(True, include_highest=decoder_override == "shuffle_all"),
+            )
     else:
         report["decoder_operator"] = "native"
         _run_medicai(args, work, cases, splits, report)

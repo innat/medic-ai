@@ -32,8 +32,17 @@ _DECODER_PAIRS = {
     "native": ("jax_seed", "jax_reused"),
     "padded": ("jax_padded_seed", "jax_padded_reused"),
     "shuffle": ("jax_shuffle_seed", "jax_shuffle_reused"),
+    "shuffle_all": ("jax_shuffle_all_seed", "jax_shuffle_all_reused"),
 }
-_DECODER_LIVE_ARMS = tuple(arm for pair in _DECODER_PAIRS.values() for arm in pair)
+_DECODER_LIVE_OPERATORS = ("native", "padded", "shuffle")
+_HIGHEST_LIVE_OPERATORS = ("shuffle", "shuffle_all")
+_DECODER_LIVE_ARMS = tuple(
+    arm for operator in _DECODER_LIVE_OPERATORS for arm in _DECODER_PAIRS[operator]
+)
+_HIGHEST_LIVE_ARMS = (
+    *(arm for operator in _HIGHEST_LIVE_OPERATORS for arm in _DECODER_PAIRS[operator]),
+    "upstream_compiled",
+)
 _SEEDS = {seed for seed, _ in _DECODER_PAIRS.values()}
 _TORCH_TRAINING_ARMS = ("medicai_torch", "upstream_eager", "upstream_compiled")
 
@@ -48,11 +57,13 @@ def _run_arm(
     epochs: int = 3,
     training_only: bool = False,
     audit_first_batch: bool = False,
+    audit_validation_cache: bool = False,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
     padded = name.startswith("jax_padded_")
     shuffle = name.startswith("jax_shuffle_")
+    shuffle_all = name.startswith("jax_shuffle_all_")
     engine = "upstream" if upstream else "medicai"
     fold = 0 if name in _SEEDS else 1
     env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "PYTHONHASHSEED": "0"}
@@ -91,19 +102,26 @@ def _run_arm(
             mode = "cuda_default" if name == "upstream_compiled" else "cuda_eager"
             command += ["--upstream-mode", mode]
         elif jax:
-            cache_name = (
-                "shuffle-cache" if shuffle else "padded-cache" if padded else "shared-cache"
-            )
+            if shuffle_all:
+                cache_name = "shuffle-all-cache"
+            else:
+                cache_name = (
+                    "shuffle-cache" if shuffle else "padded-cache" if padded else "shared-cache"
+                )
             cache = work / ("cold-cache" if name == "jax_cold" else cache_name)
             cache_arm = "seed_fold0" if name in _SEEDS else "cached_fold1"
             env = _arm_env(env, "cold_fold1" if name == "jax_cold" else cache_arm, cache)
             command += ["--audit-initial-weights", "--diagnose-jax-steps", "1"]
             if padded:
                 command.append("--medicai-jax-padding")
-            if shuffle:
+            if shuffle_all:
+                command.append("--medicai-jax-shuffle-all")
+            elif shuffle:
                 command.append("--medicai-jax-shuffle")
             if audit_first_batch:
                 command.append("--audit-first-batch")
+            if audit_validation_cache:
+                command.append("--audit-validation-cache")
         else:
             env["KERAS_BACKEND"] = "torch"
         if training_only:
@@ -121,9 +139,10 @@ def _run_arm(
         if path.exists():
             report["fit"] = _read_json(path)
         if jax:
-            report["train_cache"] = _step_log(
-                logfile.read_text(encoding="utf-8", errors="replace"), "train_step"
-            )
+            text = logfile.read_text(encoding="utf-8", errors="replace")
+            report["train_cache"] = _step_log(text, "train_step")
+            if audit_validation_cache:
+                report["validation_cache"] = _step_log(text, "test_step")
         if proc.returncode == 0 and not training_only:
             predictions = path.parent / "predictions"
             scores = {
@@ -178,7 +197,7 @@ def _summarize(arms: dict) -> dict:
         if name == "medicai_torch" and (fit["backend"] != "torch" or fit["jit_compile"]):
             raise ValueError("The MedicAI Torch arm must use the eager Torch backend.")
         if "padded_decoder_stages" in fit and bool(fit["padded_decoder_stages"]) != (
-            name in ("jax_padded_reused", "jax_shuffle_reused")
+            name in ("jax_padded_reused", "jax_shuffle_reused", "jax_shuffle_all_reused")
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")
     if {"jax_cold", "jax_reused"} <= target.keys():
@@ -188,24 +207,29 @@ def _summarize(arms: dict) -> dict:
         ):
             raise ValueError("Cold and reused target fits must start with the same weights.")
 
-    def verified(seed_name, target_name):
+    def verified(seed_name, target_name, cache="train_cache"):
         seed, reused = arms.get(seed_name), target.get(target_name)
         return bool(
             seed
             and reused
             and seed["returncode"] == 0
             and seed["fit"]["fold"] != reused["fit"]["fold"]
-            and _reused_executable(seed["train_cache"], reused["train_cache"])
+            and cache in seed
+            and cache in reused
+            and _reused_executable(seed[cache], reused[cache])
         )
 
     summary = {
         "timings": timings,
         "cross_fold_cache_reuse_verified": verified("jax_seed", "jax_reused"),
     }
-    if "jax_padded_reused" in arms:
-        summary["padded_cache_reuse_verified"] = verified("jax_padded_seed", "jax_padded_reused")
-    if "jax_shuffle_reused" in arms:
-        summary["shuffle_cache_reuse_verified"] = verified("jax_shuffle_seed", "jax_shuffle_reused")
+    for operator, (seed, target_name) in _DECODER_PAIRS.items():
+        if operator != "native" and target_name in arms:
+            summary[f"{operator}_cache_reuse_verified"] = verified(seed, target_name)
+        if "validation_cache" in arms.get(target_name, {}):
+            summary.setdefault("validation_cache_reuse_verified", {})[operator] = verified(
+                seed, target_name, "validation_cache"
+            )
     if {"jax_reused", "jax_padded_reused"} <= target.keys():
         if (
             target["jax_reused"]["fit"]["initial_weights_sha256"]
@@ -215,13 +239,8 @@ def _summarize(arms: dict) -> dict:
     return summary
 
 
-def _validate_decoder_live(arms: dict, summary: dict) -> None:
-    baseline = arms["jax_reused"]["fit"]
-    cache_flags = {
-        "native": "cross_fold_cache_reuse_verified",
-        "padded": "padded_cache_reuse_verified",
-        "shuffle": "shuffle_cache_reuse_verified",
-    }
+def _validate_decoder_live(arms: dict, summary: dict, *, operators=_DECODER_LIVE_OPERATORS) -> None:
+    baseline = arms[_DECODER_PAIRS[operators[0]][1]]["fit"]
     shared = (
         "initial_weights_sha256",
         "first_training_batch_digests",
@@ -229,8 +248,14 @@ def _validate_decoder_live(arms: dict, summary: dict) -> None:
         "backend_version",
         "keras_version",
     )
-    for operator, (_, target) in _DECODER_PAIRS.items():
-        if not summary[cache_flags[operator]]:
+    for operator in operators:
+        _, target = _DECODER_PAIRS[operator]
+        flag = (
+            "cross_fold_cache_reuse_verified"
+            if operator == "native"
+            else f"{operator}_cache_reuse_verified"
+        )
+        if not summary[flag]:
             raise ValueError(f"Training cache reuse was not verified for {operator}.")
         fit = arms[target]["fit"]
         if fit["decoder_operator"] != operator or fit["backend"] != "jax" or not fit["jit_compile"]:
@@ -240,8 +265,22 @@ def _validate_decoder_live(arms: dict, summary: dict) -> None:
         for key in shared:
             if not baseline.get(key) or fit.get(key) != baseline[key]:
                 raise ValueError(f"Unmatched {key}: {operator}.")
-    stages = arms["jax_padded_reused"]["fit"]["padded_decoder_stages"]
-    if not stages or stages != arms["jax_shuffle_reused"]["fit"]["padded_decoder_stages"]:
+    lower = arms["jax_shuffle_reused"]["fit"]
+    stages = lower["padded_decoder_stages"]
+    if "shuffle_all" in operators:
+        for operator in operators:
+            if not summary.get("validation_cache_reuse_verified", {}).get(operator):
+                raise ValueError(f"Patch-validation cache reuse was not verified for {operator}.")
+        all_stages = arms["jax_shuffle_all_reused"]["fit"]
+        highest = lower["highest_decoder_stage"]
+        if (
+            not stages
+            or highest in stages
+            or all_stages["highest_decoder_stage"] != highest
+            or all_stages["padded_decoder_stages"] != [*stages, highest]
+        ):
+            raise ValueError("All-stage shuffle must add exactly the highest decoder stage.")
+    elif not stages or stages != arms["jax_padded_reused"]["fit"]["padded_decoder_stages"]:
         raise ValueError("Padding and shuffle must operate on the same decoder stages.")
 
 
@@ -267,6 +306,11 @@ def main() -> None:
         action="store_true",
         help="Compare live, cached native, padded, and shuffle JAX fits without inference.",
     )
+    modes.add_argument(
+        "--jax-highest-live",
+        action="store_true",
+        help="Compare cached lower- and all-stage JAX shuffle and upstream CUDA training.",
+    )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -277,9 +321,13 @@ def main() -> None:
         names, epochs = _TORCH_TRAINING_ARMS, 6
     elif args.jax_decoder_live:
         names, epochs = _DECODER_LIVE_ARMS, 4
+    elif args.jax_highest_live:
+        names, epochs = _HIGHEST_LIVE_ARMS, 4
     else:
         names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
     for name in names:
+        decoder_live = args.jax_decoder_live or args.jax_highest_live
+        jax_arm = name.startswith("jax_")
         arms[name] = _run_arm(
             name,
             args.dataset_root,
@@ -287,8 +335,9 @@ def main() -> None:
             args.output_dir,
             cases,
             epochs=epochs,
-            training_only=args.torch_training or args.jax_decoder_live,
-            audit_first_batch=args.jax_decoder_live and name not in _SEEDS,
+            training_only=args.torch_training or decoder_live,
+            audit_first_batch=decoder_live and jax_arm and name not in _SEEDS,
+            audit_validation_cache=args.jax_highest_live and jax_arm,
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)
@@ -297,6 +346,8 @@ def main() -> None:
         raise RuntimeError(f"Timing arms failed: {failures}. See {output} and the per-arm logs.")
     if args.jax_decoder_live:
         _validate_decoder_live(arms, summary)
+    if args.jax_highest_live:
+        _validate_decoder_live(arms, summary, operators=_HIGHEST_LIVE_OPERATORS)
 
 
 if __name__ == "__main__":

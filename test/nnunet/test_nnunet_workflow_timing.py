@@ -168,7 +168,8 @@ def test_live_decoder_arms_keep_separate_seed_caches(tmp_path, monkeypatch):
         )
 
     dirs = set()
-    for seed, target in timing._DECODER_PAIRS.values():
+    for operator in timing._DECODER_LIVE_OPERATORS:
+        seed, target = timing._DECODER_PAIRS[operator]
         seed_args, seed_cache = commands[seed]
         target_args, target_cache = commands[target]
         assert seed_cache == target_cache
@@ -182,7 +183,8 @@ def test_live_decoder_arms_keep_separate_seed_caches(tmp_path, monkeypatch):
 
 def test_live_decoder_comparison_requires_matching_first_batch_and_warm_cache():
     arms = {}
-    for index, (operator, (seed, target)) in enumerate(timing._DECODER_PAIRS.items()):
+    for index, operator in enumerate(timing._DECODER_LIVE_OPERATORS):
+        seed, target = timing._DECODER_PAIRS[operator]
         fit = _fit()
         del fit["prediction_seconds"]
         fit.update(
@@ -216,3 +218,77 @@ def test_live_decoder_comparison_requires_matching_first_batch_and_warm_cache():
     arms["jax_shuffle_reused"]["fit"]["first_training_batch_digests"] = {"image": "different"}
     with pytest.raises(ValueError, match="Unmatched first_training_batch_digests"):
         timing._validate_decoder_live(arms, summary)
+
+
+def test_all_stage_arm_uses_a_separate_cache_and_probes_validation(tmp_path, monkeypatch):
+    observed = {}
+
+    def run(command, *, env, stdout, stderr, check):
+        observed[Path(stdout.name).stem] = (command, env["JAX_COMPILATION_CACHE_DIR"])
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(timing.subprocess, "run", run)
+    for operator in timing._HIGHEST_LIVE_OPERATORS:
+        for arm in timing._DECODER_PAIRS[operator]:
+            timing._run_arm(
+                arm,
+                tmp_path,
+                tmp_path,
+                tmp_path,
+                {},
+                training_only=True,
+                audit_validation_cache=True,
+            )
+
+    lower, all_stages = (observed[f"jax_{name}_reused"] for name in timing._HIGHEST_LIVE_OPERATORS)
+    assert lower[1] != all_stages[1] == observed["jax_shuffle_all_seed"][1]
+    assert "--medicai-jax-shuffle" in lower[0]
+    assert "--medicai-jax-shuffle-all" in all_stages[0]
+    assert "--audit-validation-cache" in all_stages[0]
+
+
+def test_all_stage_live_checks_validation_cache_and_only_adds_highest_stage():
+    arms = {}
+    for operator in timing._HIGHEST_LIVE_OPERATORS:
+        seed, target = timing._DECODER_PAIRS[operator]
+        fit = _fit()
+        del fit["prediction_seconds"]
+        fit.update(
+            decoder_operator=operator,
+            backend="jax",
+            jit_compile=True,
+            center_output_enabled=True,
+            highest_decoder_stage=2,
+            padded_decoder_stages=[0, 1] if operator == "shuffle" else [0, 1, 2],
+            model_parameters=100,
+            first_training_batch_digests={"image": "same"},
+            backend_version="same",
+            keras_version="same",
+        )
+        arms[seed] = {
+            "fit": {**fit, "fold": 0},
+            "returncode": 0,
+            "train_cache": {"persistent_cache_misses": [f"{operator}-train"]},
+            "validation_cache": {"persistent_cache_misses": [f"{operator}-val"]},
+        }
+        arms[target] = {
+            "fit": fit,
+            "returncode": 0,
+            "process_seconds": 160,
+            "train_cache": {"persistent_cache_hits": [f"{operator}-train"]},
+            "validation_cache": {"persistent_cache_hits": [f"{operator}-val"]},
+        }
+
+    selected = arms["jax_shuffle_all_reused"]
+    summary = timing._summarize(arms)
+    timing._validate_decoder_live(arms, summary, operators=timing._HIGHEST_LIVE_OPERATORS)
+    selected["fit"]["padded_decoder_stages"] = [0, 2]
+    with pytest.raises(ValueError, match="exactly the highest decoder stage"):
+        timing._validate_decoder_live(arms, summary, operators=timing._HIGHEST_LIVE_OPERATORS)
+    selected["validation_cache"]["persistent_cache_hits"] = ["unrelated"]
+    with pytest.raises(
+        ValueError, match="Patch-validation cache reuse was not verified for shuffle_all"
+    ):
+        timing._validate_decoder_live(
+            arms, timing._summarize(arms), operators=timing._HIGHEST_LIVE_OPERATORS
+        )
