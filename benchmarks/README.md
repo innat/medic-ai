@@ -2773,3 +2773,19 @@ v119. Next, use a benchmark-only switch for a matched live JAX fit with
 four readers. Verify seeded targets and output parity, warm throughput,
 loader stalls, and peak host/GPU memory before enabling the new vote in
 production.
+
+Use `benchmarks.nnunet_vote_live fit` for a training-only comparison on a
+single GPU. The reference and candidate use the same cached all-stage JAX
+decoder, four Grain readers, and default prefetch buffer. The new vote is
+scoped to 3D center-output label warps for the candidate only. Verify the
+first consumed batch including every target head, the ordered warm
+sampler keys in the traces, and matching optimizer updates. Compare the
+untraced warm epoch times and sampled host and GPU memory.
+
+Use `benchmarks.nnunet_vote_live loader` when only CPU is available. Fresh
+processes consume matched production Grain streams for four epochs, both
+as fast as possible and with a fixed 750 ms pause per batch. Both variants
+use one preprocessed cache and must match the sampler order and complete
+image/target digests for nine seeded batches. Report warm waits, delivery
+intervals, and peak RSS. This is a live loader measurement with a simulated
+consumer, not a model-training speed or GPU memory measurement.

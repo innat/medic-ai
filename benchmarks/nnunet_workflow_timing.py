@@ -119,6 +119,7 @@ def _run_arm(
     train_reader_threads: int | None = None,
     train_prefetch_buffer: int | None = None,
     warm_augmentation_readiness: str | None = None,
+    shared_neighbor_vote: bool = False,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -189,6 +190,8 @@ def _run_arm(
                 command.append("--trace-warm-loader")
             if warm_augmentation_readiness is not None:
                 command += ["--warm-augmentation-readiness", warm_augmentation_readiness]
+            if shared_neighbor_vote:
+                command.append("--shared-neighbor-vote")
             if train_reader_threads is not None:
                 command += ["--train-reader-threads", str(train_reader_threads)]
             if train_prefetch_buffer is not None:
@@ -278,6 +281,8 @@ def _summarize(arms: dict) -> dict:
                 *_READER_ARMS[1:],
                 *_PREFETCH_ARMS[1:],
                 *_PRODUCER_ARMS[1:],
+                "jax_shuffle_all_shared_vote",
+                "jax_shuffle_all_shared_vote_trace",
             )
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")

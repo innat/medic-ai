@@ -1,7 +1,10 @@
 """Benchmark an exact shared-neighbor categorical vote on JAX CPU."""
 
+from contextlib import contextmanager
+from functools import wraps
 from itertools import product
 from math import prod
+from unittest.mock import patch
 
 import numpy as np
 
@@ -79,6 +82,40 @@ def _shared_neighbor_vote(
     return jax.lax.fori_loop(
         0, len(class_ids), vote, (jnp.zeros_like(nearest, dtype=jnp.float32), nearest)
     )[1]
+
+
+@contextmanager
+def live_shared_neighbor_vote():
+    """Enable the benchmark candidate only for JAX center-output 3D labels."""
+    import keras
+
+    from medicai.trainers.nnunet.data.augmentation.spatial import _center_window, _LabelAwareAffine
+
+    if keras.config.backend() != "jax":
+        raise ValueError("The shared-neighbor benchmark path requires JAX.")
+    original = _LabelAwareAffine._apply_tensor
+    proof = {"shared_vote_traced": False}
+
+    @wraps(original)
+    def apply(affine, tensor, key, matrix):
+        if (
+            key != "label"
+            or key not in affine._categorical_ids
+            or affine._output_size is None
+            or len(tensor.shape) != 4
+        ):
+            return original(affine, tensor, key, matrix)
+        proof["shared_vote_traced"] = True
+        return _shared_neighbor_vote(
+            tensor[..., 0],
+            matrix[0],
+            affine._categorical_ids[key],
+            int(affine.fill_value[key]),
+            output_window=_center_window(tensor.shape[:-1], affine._output_size),
+        )[..., None]
+
+    with patch.object(_LabelAwareAffine, "_apply_tensor", apply):
+        yield proof
 
 
 def vote_kernels(affine, output_window: tuple[slice, ...]) -> dict:

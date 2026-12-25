@@ -658,6 +658,12 @@ def _run_medicai(
         from benchmarks.nnunet_center_fit import full_grid_augmentor
 
         center_context = patch.object(pipeline_module, "AugmentationPipeline", full_grid_augmentor)
+    use_shared_vote = getattr(args, "shared_neighbor_vote", False)
+    vote_context = nullcontext({"shared_vote_traced": False})
+    if use_shared_vote:
+        from benchmarks.nnunet_categorical_vote import live_shared_neighbor_vote
+
+        vote_context = live_shared_neighbor_vote()
 
     build_datasets = pipeline._build_datasets
 
@@ -778,6 +784,7 @@ def _run_medicai(
         _profile_fit(report, monitor_host=tune_loader),
         loader_probe.install() if loader_probe else nullcontext(),
         center_context,
+        vote_context as vote_proof,
         patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
         patch.object(pipeline, "compile", timings.wrap("model_setup", pipeline.compile)),
         patch.object(pipeline, "_build_datasets", timings.wrap("data_setup", audited_datasets)),
@@ -814,6 +821,10 @@ def _run_medicai(
         elif backend == "tensorflow":
             tf.test.experimental.sync_devices()
     report["fit_phases"] = timings.summary()
+    report["augmentation_vote"] = "shared" if use_shared_vote else "reference"
+    report.update(vote_proof)
+    if use_shared_vote and not vote_proof["shared_vote_traced"]:
+        raise RuntimeError("The live fit did not trace the shared-neighbor label vote.")
     if jit_compile:
         report["allocator_peak_bytes_in_use"] = (jax.devices("gpu")[0].memory_stats() or {}).get(
             "peak_bytes_in_use"
@@ -1205,6 +1216,7 @@ def main() -> None:
     parser.add_argument("--diagnose-jax-steps", type=int, default=0)
     parser.add_argument("--trace-jax-fit", action="store_true")
     parser.add_argument("--full-grid-reference", action="store_true")
+    parser.add_argument("--shared-neighbor-vote", action="store_true")
     parser.add_argument(
         "--loader-stages", choices=("async", "sync", "aug_async", "aug_ready", "aug_substages")
     )
@@ -1288,6 +1300,10 @@ def main() -> None:
         parser.error("All-stage shuffle requires --training-only.")
     if args.audit_validation_cache and args.stage != "medicai":
         parser.error("--audit-validation-cache only applies to the medicai stage.")
+    if args.shared_neighbor_vote and (
+        args.stage != "medicai" or not args.training_only or args.full_grid_reference
+    ):
+        parser.error("--shared-neighbor-vote requires live center-output MedicAI training.")
     if (args.train_reader_threads is not None or args.train_prefetch_buffer is not None) and (
         args.stage != "medicai" or not args.training_only
     ):
