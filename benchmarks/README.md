@@ -2355,3 +2355,24 @@ full device-resident training step, first-call cost, and peak memory, using
 the same initial weights, targets, and optimizer budget. The training logit,
 gradient, and final loss tolerances stay unchanged. This does not measure
 input production or validate a new default.
+
+[Kaggle v108](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/108)
+verified `f2f4482` on a T4 with JAX `0.12.1`. All 40 tests and both
+training audits passed. The three arms shared frozen weights, resident
+patches, and targets and each applied 24 timed optimizer updates. Both
+alternatives exercised the same four lower-resolution stages.
+
+| Resident JAX training | Native | Padded | Projection and shuffle |
+| --- | ---: | ---: | ---: |
+| Median warm step | 1.121 s | 0.922 s | 0.912 s |
+| First call | 188.03 s | 182.69 s | 176.04 s |
+| Peak JAX allocator | 4.717 GiB | 4.846 GiB | 4.717 GiB |
+| Peak sampled device use | 9.570 GiB | 9.570 GiB | 9.577 GiB |
+
+Shuffle used 18.7% less step time than native and 1.1% less than padding.
+Its peak JAX allocator usage was about 132 MiB below padding, while sampled
+device memory was effectively unchanged. Training logit and gradient
+relative L2 errors against native were 0.1175% and 0.1677%, respectively.
+The small timing difference between alternatives is not conclusive from one
+run. Verify the candidate in a matched live, cached JAX fit before changing
+any production path. No inference was run.
