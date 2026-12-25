@@ -2754,3 +2754,22 @@ score, score rounding, and tie rule. The benchmark requires exact label
 matches for both isolated votes and joint image/label warps before timing.
 Measured calls are already compiled by the parity check. Compare one- and
 four-caller warm times, not fit throughput. No production loader changes.
+
+[Kaggle v120](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/120)
+verified `7bea7b7` on a CPU-only host: 83 tests passed and one device
+placement test required a second device. All eight `128^3` outputs matched
+the reference labels exactly, in both the isolated vote and the joint warp.
+The prototype was faster on every crop and at both caller counts.
+
+| Warm timing | Reference | Shared neighbors |
+| --- | ---: | ---: |
+| Isolated vote, one caller | 785 ms | 328 ms |
+| Joint warp, one caller | 861 ms | 441 ms |
+| Isolated vote, four-caller group | 2,433 ms | 1,062 ms |
+| Joint warp, four-caller group | 2,756 ms | 1,391 ms |
+
+These are medians on the same v120 host; do not compare absolute times with
+v119. Next, use a benchmark-only switch for a matched live JAX fit with
+four readers. Verify seeded targets and output parity, warm throughput,
+loader stalls, and peak host/GPU memory before enabling the new vote in
+production.
