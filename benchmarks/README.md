@@ -2392,3 +2392,24 @@ trace of the whole stream. Use epochs 2-4 for steady training throughput:
 the first batch includes the audit overhead. Report actual optimizer
 updates, fit time, peak JAX allocator use, and sampled device memory. No
 inference is run, and shuffle remains a benchmark-only implementation.
+
+[Kaggle v109](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/109)
+verified `72d0c3d` on a T4. All 49 protocol tests and six fits passed.
+Each fit applied 128 optimizer updates, and all three target fits reused
+their seed fold's training executable. The initial weights and first
+consumed training batch matched across the target fits.
+
+| Cached live target fold | Native | Padded | Projection and shuffle |
+| --- | ---: | ---: | ---: |
+| Mean training batch, epochs 2-4 | 1.162 s | 0.973 s | 0.985 s |
+| Fit, with patch validation and checkpointing | 214.82 s | 190.14 s | 190.99 s |
+| Peak JAX allocator | 5035.6 MiB | 5167.2 MiB | 5035.6 MiB |
+| Peak sampled device use | 9799.2 MiB | 9799.2 MiB | 9807.2 MiB |
+
+Shuffle took 15.2% less time per warm batch than native, but about 1.2%
+more than padding. The small timing order reversed from the resident test,
+so neither alternative has a clear speed advantage over the other. Shuffle
+again lowered peak JAX allocator use by about 132 MiB versus padding, without
+lowering sampled device use. These data support the lower-resolution speedup,
+not a default change or an inference claim. Cache-seeding fits are excluded
+from the table.
