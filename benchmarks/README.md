@@ -2722,3 +2722,26 @@ One- and four-caller timings are isolated CPU measurements on ready inputs,
 not loader or training throughput. The first timed call for each kernel
 can include compilation; use warm timings to rank candidates. No fit,
 inference, or production changes are part of the experiment.
+
+[Kaggle v119](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/119)
+verified `7036628`: all 75 tests and all eight profiles passed. Isolated affine
+and split patch-chain outputs matched exactly on these crops. The source
+patch was `246^3`, and the current warp emitted a `128^3` center window.
+
+| Warm kernel | One caller | Four concurrent calls (group wall time) |
+| --- | ---: | ---: |
+| Image trilinear, forced affine | 108 ms | 368 ms |
+| Categorical vote, forced affine | 586 ms | 2,182 ms |
+| Joint forced affine | 663 ms | 2,457 ms |
+| Gated intensity and flips | 171 ms | 533 ms |
+
+The normal spatial chain's median was 520 ms on the four changed crops
+and 21 ms on the four unchanged crops. Among isolated intensity stages,
+gamma (~150 ms) and simulated low resolution (~81 ms) changed four of
+eight patches. Noise (~272 ms) and blur (~224 ms) changed only one each;
+those are individual active timings, not live averages.
+
+Categorical voting is the first optimization candidate. Benchmark reusing
+neighbor labels and interpolation weights across class votes. Require
+exact output IDs at boundaries, on ties, and on these keyed real crops
+before any live-fit comparison. Do not substitute nearest-neighbor labels.
