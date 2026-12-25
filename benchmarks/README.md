@@ -2431,3 +2431,25 @@ highest decoder stage was added. Compare median warm steps and both the
 JAX allocator and sampled device peaks; a faster step alone does not justify
 higher memory requirements. Completed timings are retained if the separate
 audit fails. No production or inference path changes.
+
+[Kaggle v110](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/110)
+verified `4fb0e35` on a T4. All 41 protocol tests and three training audits
+passed. Every arm applied 24 timed optimizer updates on matching resident
+inputs, and all-stage shuffle added only decoder stage 4.
+
+| Resident JAX training | Native | Lower-stage shuffle | All-stage shuffle |
+| --- | ---: | ---: | ---: |
+| Median warm step | 1.109 s | 0.911 s | 0.701 s |
+| First call | 185.60 s | 176.57 s | 146.95 s |
+| Peak JAX allocator | 4.717 GiB | 4.717 GiB | 4.514 GiB |
+| Peak sampled device use | 9.570 GiB | 9.577 GiB | 11.501 GiB |
+
+Adding the highest stage cut warm step time by 23.1% relative to lower-stage
+shuffle (36.8% relative to native). The incremental audit had zero logit
+relative L2 error and 0.0151% gradient relative L2 error. Peak sampled device
+use increased by 1970 MiB relative to lower-stage shuffle despite a lower
+JAX allocator peak. The device sampler covers the first compilation and
+the timed steps; this run does not establish when the extra memory peaks
+or whether it persists with a reused cache. Do not promote all-stage
+shuffle yet. Separate cold and warm device-memory measurements before
+considering a live fit or a rollout.
