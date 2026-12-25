@@ -2413,3 +2413,21 @@ again lowered peak JAX allocator use by about 132 MiB versus padding, without
 lowering sampled device use. These data support the lower-resolution speedup,
 not a default change or an inference claim. Cache-seeding fits are excluded
 from the table.
+
+#### Highest-Resolution Decoder Experiment
+
+Start with the resident benchmark rather than a live fit. Freeze the same
+patches and weights, then run `native`, `shuffle`, and `shuffle_all` in
+fresh processes with `--training-only`. `shuffle_all` is a benchmark-only
+override that also enables projection and shuffle on the highest-resolution
+stage. It rejects a highest stage that is not isotropic stride two.
+
+Use `compare --baseline shuffle --candidate shuffle_all --training-only`
+to isolate the cost of adding that stage. Also compare each shuffle arm
+against native. All comparisons check the same inputs, weights, geometry,
+and optimizer budget and keep the existing training logit, gradient, and
+final loss tolerances. The incremental comparison verifies that only the
+highest decoder stage was added. Compare median warm steps and both the
+JAX allocator and sampled device peaks; a faster step alone does not justify
+higher memory requirements. Completed timings are retained if the separate
+audit fails. No production or inference path changes.

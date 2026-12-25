@@ -19,6 +19,7 @@ from benchmarks.nnunet_paired_brats import _CONFIG, _profile_fit, _read_json, _w
 from benchmarks.nnunet_resident_step import _jax_calls, _measure, _read_batches
 
 _INFERENCE_RELATIVE_L2_LIMIT = 0.001
+_CANDIDATES = ("padded", "shuffle", "shuffle_all")
 
 
 def _shuffle_conv3d_transpose(image, kernel, bias):
@@ -41,37 +42,50 @@ def _shuffle_conv3d_transpose(image, kernel, bias):
 def _decoder_implementation(name: str):
     from medicai.trainers.nnunet.models import blocks
 
-    if name == "shuffle":
+    if name in ("shuffle", "shuffle_all"):
         return patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
     return nullcontext()
 
 
-def _recipe(enabled):
+def _recipe(enabled, *, include_highest=False):
     from medicai.trainers.nnunet import nnUNetTrainer
     from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 
     class PaddedDecoderRecipe(nnUNetTrainer):
         def create_network(self, network_context):
-            return build_unet_from_config(
+            model = build_unet_from_config(
                 network_context.plan_config, jax_padded_upsampling=self.enabled
             )
+            if self.include_highest:
+                block = model.decoder_blocks[-1]
+                if block.up_conv.strides != (2, 2, 2):
+                    raise ValueError(
+                        "Highest-stage shuffle requires an isotropic stride-two decoder."
+                    )
+                # Benchmark only; the production builder still excludes this stage.
+                block.jax_padded_upsampling = True
+            return model
 
         def architecture_config(self, network_context):
             return {
                 **super().architecture_config(network_context),
                 "jax_padded_upsampling": self.enabled,
+                **({"benchmark_shuffle_highest": True} if self.include_highest else {}),
             }
 
     recipe = PaddedDecoderRecipe()
     recipe.enabled = enabled
+    recipe.include_highest = include_highest
     return recipe
 
 
-def _compiled_model(root, enabled=False):
+def _compiled_model(root, enabled=False, *, include_highest=False):
     from medicai.trainers.nnunet import nnUNetPipeline
     from medicai.trainers.nnunet.utils.config import TrainingConfig, nnUNetPlan
 
-    pipeline = nnUNetPipeline(root / "source", trainer=_recipe(enabled))
+    pipeline = nnUNetPipeline(
+        root / "source", trainer=_recipe(enabled, include_highest=include_highest)
+    )
     pipeline.set_configuration(_CONFIG)
     trainer = pipeline._create_trainer(
         plan=nnUNetPlan.from_json(pipeline.plan_path),
@@ -95,15 +109,17 @@ def _run_arm(args, root: Path) -> None:
     if prepared["inputs"] != digests:
         raise ValueError("The resident inputs do not match their prepared manifest.")
     target_digests = [{key: _array_digest(value) for key, value in y.items()} for _, y in batches]
-    enabled = args.stage in ("padded", "shuffle")
+    enabled = args.stage in _CANDIDATES
+    include_highest = args.stage == "shuffle_all"
     with keras.device(f"{args.device}:0"), _decoder_implementation(args.stage):
-        model = _compiled_model(root, enabled)
+        model = _compiled_model(root, enabled, include_highest=include_highest)
         weights = _restore(root, model)
         stages = [
             index for index, block in enumerate(model.decoder_blocks) if block.jax_padded_upsampling
         ]
-        if (enabled and not stages) or len(model.decoder_blocks) - 1 in stages:
-            raise ValueError("The workaround must select lower-resolution decoder stages only.")
+        highest = len(model.decoder_blocks) - 1
+        if bool(stages) != enabled or (highest in stages) != include_highest:
+            raise ValueError(f"Unexpected decoder stages for {args.stage}: {stages}.")
 
         resident = jax.device_put(batches, device)
         train, ready, updates, train_forward, state = _jax_calls(model, resident)
@@ -116,6 +132,7 @@ def _run_arm(args, root: Path) -> None:
             "precision": keras.mixed_precision.global_policy().name,
             "device": device.device_kind,
             "runtime": jax.__version__,
+            "highest_decoder_stage": highest,
             "padded_decoder_stages": stages,
         }
         with _profile_fit(report) if args.device == "gpu" else nullcontext():
@@ -130,6 +147,8 @@ def _run_arm(args, root: Path) -> None:
         report["allocator_peak_bytes_in_use"] = (device.memory_stats() or {}).get(
             "peak_bytes_in_use"
         )
+        # Preserve completed step timings if the separate audit runs out of memory.
+        _write_json(root / f"padded_fit_{args.stage}.json", report)
         del train, ready, updates, train_forward, state
 
         # The JAX train function donates its argument buffers. Reload the initial
@@ -147,14 +166,14 @@ def _run_arm(args, root: Path) -> None:
     _write_json(root / f"padded_fit_{args.stage}.json", report)
 
 
-def _compare_inference(root: Path, arms: dict, candidate: str) -> dict:
+def _compare_inference(root: Path, arms: dict, baseline: str, candidate: str) -> dict:
     arrays = {}
     for name, arm in arms.items():
         output = np.load(root / f"{name}_inference.npy", mmap_mode="r", allow_pickle=False)
         if _array_digest(output) != arm["inference_digest"]:
             raise ValueError(f"The {name} inference artifact does not match its digest.")
         arrays[name] = output
-    return _inference_drift(arrays["native"], arrays[candidate])
+    return _inference_drift(arrays[baseline], arrays[candidate])
 
 
 def _inference_drift(left, right) -> dict:
@@ -169,9 +188,11 @@ def _inference_drift(left, right) -> dict:
     }
 
 
-def _compare(root: Path, *, candidate: str = "padded", training_only: bool = False) -> dict:
-    arms = {name: _read_json(root / f"padded_fit_{name}.json") for name in ("native", candidate)}
-    native, alternative = arms.values()
+def _compare(
+    root: Path, *, baseline: str = "native", candidate: str = "padded", training_only: bool = False
+) -> dict:
+    arms = {name: _read_json(root / f"padded_fit_{name}.json") for name in (baseline, candidate)}
+    reference, alternative = arms.values()
     for key in (
         "inputs",
         "targets",
@@ -182,18 +203,28 @@ def _compare(root: Path, *, candidate: str = "padded", training_only: bool = Fal
         "device",
         "runtime",
     ):
-        if native[key] != alternative[key]:
+        if reference[key] != alternative[key]:
             raise ValueError(f"The matched training controls differ on {key}.")
-    if native["padded_decoder_stages"] or not alternative["padded_decoder_stages"]:
+    reference_stages = reference["padded_decoder_stages"]
+    alternative_stages = alternative["padded_decoder_stages"]
+    if bool(reference_stages) != (baseline == "shuffle") or not alternative_stages:
         raise ValueError("The two training arms did not select the intended decoder paths.")
+    if candidate == "shuffle_all":
+        highest = alternative["highest_decoder_stage"]
+        if highest not in alternative_stages or reference["highest_decoder_stage"] != highest:
+            raise ValueError(
+                "The all-stage comparison must include the same highest-resolution stage."
+            )
+        if baseline == "shuffle" and alternative_stages != [*reference_stages, highest]:
+            raise ValueError("The highest-resolution stage must be the only added shuffle stage.")
     for key in ("timed_calls", "warmup_calls", "timed_optimizer_updates"):
-        if native["training_step"][key] != alternative["training_step"][key]:
+        if reference["training_step"][key] != alternative["training_step"][key]:
             raise ValueError(f"The training arms differ on {key}.")
     left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in arms.values())
     loss_error = abs(left_loss - right_loss) / max(abs(left_loss), abs(right_loss), 1e-8)
-    inference = {} if training_only else _compare_inference(root, arms, candidate)
+    inference = {} if training_only else _compare_inference(root, arms, baseline, candidate)
     with (
-        np.load(root / "native_audit.npz", allow_pickle=False) as left,
+        np.load(root / f"{baseline}_audit.npz", allow_pickle=False) as left,
         np.load(root / f"{candidate}_audit.npz", allow_pickle=False) as right,
     ):
         if set(left.files) != set(right.files):
@@ -216,8 +247,9 @@ def _compare(root: Path, *, candidate: str = "padded", training_only: bool = Fal
 def main() -> None:
     """Freeze one set of weights, time each JAX arm, then audit the comparison."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("freeze", "native", "padded", "shuffle", "compare"))
-    parser.add_argument("--candidate", choices=("padded", "shuffle"), default="padded")
+    parser.add_argument("stage", choices=("freeze", "native", *_CANDIDATES, "compare"))
+    parser.add_argument("--baseline", choices=("native", "shuffle"), default="native")
+    parser.add_argument("--candidate", choices=_CANDIDATES, default="padded")
     parser.add_argument("--training-only", action="store_true", help="Skip the inference audit.")
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
@@ -226,11 +258,19 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=4)
     parser.add_argument("--steps", type=int, default=16)
     args = parser.parse_args()
+    if args.stage == "compare" and args.baseline == "shuffle" and args.candidate != "shuffle_all":
+        parser.error("The shuffle baseline is only for comparison with shuffle_all.")
+    if (
+        args.stage == "shuffle_all" or (args.stage == "compare" and args.candidate == "shuffle_all")
+    ) and not args.training_only:
+        parser.error("The all-stage shuffle experiment requires --training-only.")
     if min(args.batches, args.warmup, args.steps) < 1:
         parser.error("Use positive batch and timing counts.")
     root = args.work_dir.resolve()
     if args.stage == "compare":
-        audit = _compare(root, candidate=args.candidate, training_only=args.training_only)
+        audit = _compare(
+            root, baseline=args.baseline, candidate=args.candidate, training_only=args.training_only
+        )
         _write_json(args.output or root / "padded_fit.json", audit)
         if not audit["passes"]:
             raise RuntimeError("The matched full-network numerical audit exceeded tolerance.")

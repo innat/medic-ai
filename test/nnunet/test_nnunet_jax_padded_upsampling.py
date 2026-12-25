@@ -213,3 +213,24 @@ def test_padded_workaround_runs_compiled_native_training_step(tmp_path):
     assert "inference_matches" not in training_report
     assert not (tmp_path / "shuffle_inference.npy").exists()
     assert training_report["arms"]["shuffle"]["training_step"]["timed_optimizer_updates"] == 2
+
+    keras.backend.clear_session()
+    _run_arm(
+        SimpleNamespace(
+            stage="shuffle_all", device="cpu", batches=1, warmup=1, steps=2, training_only=True
+        ),
+        tmp_path,
+    )
+    incremental = _compare(
+        tmp_path, baseline="shuffle", candidate="shuffle_all", training_only=True
+    )
+    assert incremental["passes"]
+    assert incremental["arms"]["shuffle_all"]["padded_decoder_stages"] == [0, 1]
+    assert incremental["arms"]["shuffle_all"]["training_step"]["timed_optimizer_updates"] == 2
+    assert not (tmp_path / "shuffle_all_inference.npy").exists()
+
+    candidate = incremental["arms"]["shuffle_all"]
+    candidate["padded_decoder_stages"] = [1]
+    _write_json(tmp_path / "padded_fit_shuffle_all.json", candidate)
+    with pytest.raises(ValueError, match="must be the only added shuffle stage"):
+        _compare(tmp_path, baseline="shuffle", candidate="shuffle_all", training_only=True)
