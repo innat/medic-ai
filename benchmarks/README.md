@@ -2603,3 +2603,24 @@ augmentation, not just copying. These results point to producer work
 not staying ahead of consumption, not slow transfer submission. The
 controls still show only about a 1% all-stage speedup. The corrected
 report can be checked on the saved traces before tuning the producer.
+
+[Kaggle v115](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/115)
+verified `3841d04`: all 65 tests and six fits passed with 128 updates per
+fit. Both traced target fits recorded 96 consumed batches, 95 matched
+fetches and one buffered final batch. All four target fits reused the
+training and validation caches, and sampled GPU peak memory was 9.58 GiB.
+
+| Warm target-fold metric | Lower-stage shuffle | All-stage shuffle |
+| --- | ---: | ---: |
+| Untraced mean batch, epochs 2-4 | 1.085 s | 1.058 s |
+| Traced mean batch, epochs 2-4 | 1.055 s | 1.071 s |
+| Matched input fetches taking at least 250 ms | 8/95 | 22/95 |
+| Mean input wait across matched fetches | 0.114 s | 0.309 s |
+| Median input wait across matched fetches | 0.011 s | 0.012 s |
+
+Every slow fetch still waited on an unfinished producer. The absolute
+stall counts changed versus v114, and the end-to-end all-stage speedup
+remains small. Next, compare two versus the current four Grain reader
+threads for the same all-stage decoder, leaving prefetch depth fixed.
+Check warm throughput in untraced fits, tail waits in traced fits, sampled
+batch order, and host and GPU memory before changing a default.
