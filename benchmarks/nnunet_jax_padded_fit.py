@@ -3,6 +3,7 @@
 import argparse
 from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -18,6 +19,23 @@ from benchmarks.nnunet_paired_brats import _CONFIG, _profile_fit, _read_json, _w
 from benchmarks.nnunet_resident_step import _jax_calls, _measure, _read_batches
 
 _INFERENCE_RELATIVE_L2_LIMIT = 0.001
+
+
+def _shuffle_conv3d_transpose(image, kernel, bias):
+    """Project eight disjoint output voxels per input voxel, then interleave them."""
+    from jax import numpy as jnp
+
+    batch, depth, height, width, in_channels = image.shape
+    out_channels = bias.shape[0]
+    # Keras stores transpose kernels as (kd, kh, kw, out, in).
+    projection = kernel.astype(image.dtype).transpose(4, 0, 1, 2, 3)
+    projection = projection.reshape(in_channels, 8 * out_channels)
+    voxels = jnp.matmul(image, projection)
+    voxels = voxels.reshape(batch, depth, height, width, 2, 2, 2, out_channels)
+    voxels = voxels.transpose(0, 1, 4, 2, 5, 3, 6, 7)
+    return voxels.reshape(batch, 2 * depth, 2 * height, 2 * width, out_channels) + bias.astype(
+        image.dtype
+    )
 
 
 def _recipe(enabled):
@@ -60,6 +78,8 @@ def _run_arm(args, root: Path) -> None:
     import jax
     import keras
 
+    from medicai.trainers.nnunet.models import blocks
+
     devices = jax.devices(args.device)
     if args.device == "gpu" and len(devices) != 1:
         raise ValueError("Use one visible GPU per benchmark process.")
@@ -69,8 +89,13 @@ def _run_arm(args, root: Path) -> None:
     if prepared["inputs"] != digests:
         raise ValueError("The resident inputs do not match their prepared manifest.")
     target_digests = [{key: _array_digest(value) for key, value in y.items()} for _, y in batches]
-    enabled = args.stage == "padded"
-    with keras.device(f"{args.device}:0"):
+    enabled = args.stage in ("padded", "shuffle")
+    implementation = (
+        patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
+        if args.stage == "shuffle"
+        else nullcontext()
+    )
+    with keras.device(f"{args.device}:0"), implementation:
         model = _compiled_model(root, enabled)
         weights = _restore(root, model)
         stages = [
@@ -114,20 +139,21 @@ def _run_arm(args, root: Path) -> None:
         report["training_audit"] = _save_numerical_audit(
             root, args.stage, model, forward, gradient, ready
         )
-        inference = np.asarray(model.predict_logits(images[0]))
-        report["inference_digest"] = _array_digest(inference)
-        np.save(root / f"{args.stage}_inference.npy", inference, allow_pickle=False)
+        if not getattr(args, "training_only", False):
+            inference = np.asarray(model.predict_logits(images[0]))
+            report["inference_digest"] = _array_digest(inference)
+            np.save(root / f"{args.stage}_inference.npy", inference, allow_pickle=False)
     _write_json(root / f"padded_fit_{args.stage}.json", report)
 
 
-def _compare_inference(root: Path, arms: dict) -> dict:
+def _compare_inference(root: Path, arms: dict, candidate: str) -> dict:
     arrays = {}
     for name, arm in arms.items():
         output = np.load(root / f"{name}_inference.npy", mmap_mode="r", allow_pickle=False)
         if _array_digest(output) != arm["inference_digest"]:
             raise ValueError(f"The {name} inference artifact does not match its digest.")
         arrays[name] = output
-    return _inference_drift(arrays["native"], arrays["padded"])
+    return _inference_drift(arrays["native"], arrays[candidate])
 
 
 def _inference_drift(left, right) -> dict:
@@ -142,9 +168,9 @@ def _inference_drift(left, right) -> dict:
     }
 
 
-def _compare(root: Path) -> dict:
-    arms = {name: _read_json(root / f"padded_fit_{name}.json") for name in ("native", "padded")}
-    native, padded = arms.values()
+def _compare(root: Path, *, candidate: str = "padded", training_only: bool = False) -> dict:
+    arms = {name: _read_json(root / f"padded_fit_{name}.json") for name in ("native", candidate)}
+    native, alternative = arms.values()
     for key in (
         "inputs",
         "targets",
@@ -155,19 +181,19 @@ def _compare(root: Path) -> dict:
         "device",
         "runtime",
     ):
-        if native[key] != padded[key]:
+        if native[key] != alternative[key]:
             raise ValueError(f"The matched training controls differ on {key}.")
-    if native["padded_decoder_stages"] or not padded["padded_decoder_stages"]:
+    if native["padded_decoder_stages"] or not alternative["padded_decoder_stages"]:
         raise ValueError("The two training arms did not select the intended decoder paths.")
     for key in ("timed_calls", "warmup_calls", "timed_optimizer_updates"):
-        if native["training_step"][key] != padded["training_step"][key]:
+        if native["training_step"][key] != alternative["training_step"][key]:
             raise ValueError(f"The training arms differ on {key}.")
     left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in (native, padded))
     loss_error = abs(left_loss - right_loss) / max(abs(left_loss), abs(right_loss), 1e-8)
-    inference = _compare_inference(root, arms)
+    inference = {} if training_only else _compare_inference(root, arms, candidate)
     with (
         np.load(root / "native_audit.npz", allow_pickle=False) as left,
-        np.load(root / "padded_audit.npz", allow_pickle=False) as right,
+        np.load(root / f"{candidate}_audit.npz", allow_pickle=False) as right,
     ):
         if set(left.files) != set(right.files):
             raise ValueError("The training gradient structures differ.")
@@ -179,7 +205,7 @@ def _compare(root: Path) -> dict:
         "logit_relative_l2": logit_error,
         "gradient_relative_l2": gradient_error,
         "final_training_loss_relative_difference": loss_error,
-        "passes": inference["inference_matches"]
+        "passes": inference.get("inference_matches", True)
         and logit_error <= 0.01
         and gradient_error <= 0.02
         and loss_error <= 0.02,
@@ -189,7 +215,9 @@ def _compare(root: Path) -> dict:
 def main() -> None:
     """Freeze one set of weights, time each JAX arm, then audit the comparison."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("freeze", "native", "padded", "compare"))
+    parser.add_argument("stage", choices=("freeze", "native", "padded", "shuffle", "compare"))
+    parser.add_argument("--candidate", choices=("padded", "shuffle"), default="padded")
+    parser.add_argument("--training-only", action="store_true", help="Skip the inference audit.")
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
@@ -201,7 +229,7 @@ def main() -> None:
         parser.error("Use positive batch and timing counts.")
     root = args.work_dir.resolve()
     if args.stage == "compare":
-        audit = _compare(root)
+        audit = _compare(root, candidate=args.candidate, training_only=args.training_only)
         _write_json(args.output or root / "padded_fit.json", audit)
         if not audit["passes"]:
             raise RuntimeError("The matched full-network numerical audit exceeded tolerance.")

@@ -2336,3 +2336,22 @@ case reads and sampling as well as augmentation, so it does not isolate an
 individual transform. The successful nightly and TensorFlow arms did not
 close the live gap. Keep JAX as the performance priority for this recipe;
 keep the other backends supported without continuing this speed investigation.
+
+#### JAX Decoder Projection And Shuffle
+
+The lower-resolution isotropic decoder stages use `2 x 2 x 2` kernels and
+strides. Their input neighborhoods do not overlap in output space, so the
+transpose convolution can also be expressed as a channel projection followed
+by a reshape and spatial interleave. The benchmark reuses the existing kernel
+and bias and only swaps the implementation in the lower-resolution training
+stages. It does not change the shipped model, highest-resolution stage, or
+inference path.
+
+After preparing and freezing the inputs as in the padded decoder benchmark,
+run `native`, `padded`, and `shuffle` in fresh GPU processes with
+`--training-only`. Compare each alternative with `compare --candidate padded`
+or `compare --candidate shuffle`, also with `--training-only`. Measure the
+full device-resident training step, first-call cost, and peak memory, using
+the same initial weights, targets, and optimizer budget. The training logit,
+gradient, and final loss tolerances stay unchanged. This does not measure
+input production or validate a new default.

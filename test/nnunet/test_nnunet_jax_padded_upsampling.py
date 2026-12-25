@@ -65,6 +65,45 @@ def test_workaround_uses_same_weights_and_preserves_inference():
         spy.assert_not_called()
 
 
+def test_projection_shuffle_matches_native_values_and_pullback():
+    if keras.config.backend() != "jax":
+        pytest.skip("Requires the JAX backend.")
+    import jax
+    import jax.numpy as jnp
+
+    from benchmarks.nnunet_jax_padded_fit import _shuffle_conv3d_transpose
+
+    rng = np.random.default_rng(27)
+    args = tuple(
+        jnp.asarray(rng.normal(size=shape), dtype="float32")
+        for shape in (
+            (1, 2, 3, 4, 3),
+            (2, 2, 2, 5, 3),
+            (5,),
+        )
+    )
+    cotangent = jnp.asarray(rng.normal(size=(1, 4, 6, 8, 5)), dtype="float32")
+
+    def native(image, kernel, bias):
+        return (
+            jax.lax.conv_transpose(
+                image,
+                kernel,
+                strides=(2, 2, 2),
+                padding="SAME",
+                dimension_numbers=("NDHWC", "DHWIO", "NDHWC"),
+                transpose_kernel=True,
+            )
+            + bias
+        )
+
+    expected, expected_pullback = jax.vjp(jax.jit(native), *args)
+    actual, pullback = jax.vjp(jax.jit(_shuffle_conv3d_transpose), *args)
+    np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
+    for gradient, reference in zip(pullback(cotangent), expected_pullback(cotangent), strict=True):
+        np.testing.assert_allclose(gradient, reference, atol=2e-5, rtol=2e-5)
+
+
 @pytest.mark.parametrize("difference, passes", [(0.001, True), (0.5, False)])
 def test_training_comparison_measures_inference_drift(tmp_path, difference, passes):
     from benchmarks.nnunet_fit_batches import _array_digest
@@ -161,3 +200,16 @@ def test_padded_workaround_runs_compiled_native_training_step(tmp_path):
     assert report["inference_matches"]
     assert report["arms"]["padded"]["padded_decoder_stages"] == [0]
     assert report["arms"]["padded"]["training_step"]["timed_optimizer_updates"] == 2
+
+    keras.backend.clear_session()
+    _run_arm(
+        SimpleNamespace(
+            stage="shuffle", device="cpu", batches=1, warmup=1, steps=2, training_only=True
+        ),
+        tmp_path,
+    )
+    training_report = _compare(tmp_path, candidate="shuffle", training_only=True)
+    assert training_report["passes"]
+    assert "inference_matches" not in training_report
+    assert not (tmp_path / "shuffle_inference.npy").exists()
+    assert training_report["arms"]["shuffle"]["training_step"]["timed_optimizer_updates"] == 2
