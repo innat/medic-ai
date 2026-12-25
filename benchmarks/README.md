@@ -2745,3 +2745,12 @@ Categorical voting is the first optimization candidate. Benchmark reusing
 neighbor labels and interpolation weights across class votes. Require
 exact output IDs at boundaries, on ties, and on these keyed real crops
 before any live-fit comparison. Do not substitute nearest-neighbor labels.
+
+Add `--compare-vote` to `benchmarks.nnunet_augmentation_kernels` to test
+the benchmark-only shared-neighbor implementation. Both kernels receive the
+same eight keyed BraTS crops, center output window, and affine matrices.
+The prototype gathers each corner once but retains the original padding
+score, score rounding, and tie rule. The benchmark requires exact label
+matches for both isolated votes and joint image/label warps before timing.
+Measured calls are already compiled by the parity check. Compare one- and
+four-caller warm times, not fit throughput. No production loader changes.

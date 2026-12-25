@@ -23,15 +23,20 @@ def _keyed(augmentor, compose):
     return run
 
 
-def _build_probes(augmentor) -> tuple:
-    from medicai.transforms import Compose
-
+def _combined_affine(augmentor):
     if not augmentor._uses_center_output or augmentor.patch_transform is None:
         raise ValueError("Expected the live center-output and intensity recipe.")
     (choice,) = augmentor.transform.transforms
     affine = choice.transforms[-1]
     if len(choice.transforms) != 3 or affine._output_size != augmentor.patch_size:
         raise ValueError("Expected the combined rotation and scale center-output affine.")
+    return affine
+
+
+def _build_probes(augmentor) -> tuple:
+    from medicai.transforms import Compose
+
+    affine = _combined_affine(augmentor)
     warps = _kernels(affine, tuple(affine.keys))
     del warps["categorical_nearest_control"]
     names = [stage["transform"] for stage in augmentor.intensity_recipe["stages"]]
@@ -61,11 +66,10 @@ def _same_values(before: dict, after: dict) -> bool:
     return all(np.array_equal(before[key], after[key]) for key in before)
 
 
-def _profile_patch(augmentor, probes: tuple, captured: dict, key: tuple, workers, repeats) -> dict:
+def _affine_inputs(augmentor, affine, captured: dict, key: tuple) -> tuple:
     import jax
     import keras
 
-    affine, warps, stages = probes
     if set(captured) != set(affine.keys):
         raise ValueError("The raw crop did not capture the live affine inputs.")
     inputs = {
@@ -76,7 +80,14 @@ def _profile_patch(augmentor, probes: tuple, captured: dict, key: tuple, workers
     }
     with keras.device("cpu"), augmentor._patch_random_state(key):
         _, matrix, _ = affine._matrices(captured["label"].shape, 1)
-    jax.block_until_ready((inputs, matrix))
+    return jax.block_until_ready((inputs, matrix))
+
+
+def _profile_patch(augmentor, probes: tuple, captured: dict, key: tuple, workers, repeats) -> dict:
+    import jax
+
+    affine, warps, stages = probes
+    inputs, matrix = _affine_inputs(augmentor, affine, captured, key)
 
     def measure(kernels, values, argument):
         return _profile(kernels, values, argument, workers, repeats, rate_key="calls_per_second")
@@ -134,6 +145,11 @@ def main() -> None:
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 4])
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--patch-size", type=int, nargs=3, default=[128, 128, 128])
+    parser.add_argument(
+        "--compare-vote",
+        action="store_true",
+        help="Compare the reference vote and a shared-neighbor prototype on the same crops.",
+    )
     args = parser.parse_args()
     if (
         min(args.indices) < 0
@@ -173,16 +189,33 @@ def main() -> None:
             fold=1, cross_validation=CrossValidationConfig(splits=splits), seed=args.seed
         )
     augmentor = dataset.augmentor
-    probes = _build_probes(augmentor)
     report["initial_patch_size"] = augmentor.initial_patch_size
     report["normalization_mask_channels"] = augmentor.normalization_mask_channels
+    if args.compare_vote:
+        from benchmarks.nnunet_categorical_vote import profile_vote_kernels, vote_kernels
+
+        affine = _combined_affine(augmentor)
+        window = _center_window(augmentor.initial_patch_size, augmentor.patch_size)
+        votes = vote_kernels(affine, window)
+        report["comparison"] = "shared_neighbor_vote"
+        report["class_ids"] = affine._categorical_ids["label"]
+        report["fill_id"] = affine.fill_value["label"]
+    else:
+        probes = _build_probes(augmentor)
     for offset, index in enumerate(args.indices):
         slot = offset % args.batch_size
         captured = _capture_patch(dataset, index, args.seed, slot)
         key = (args.seed, index, slot)
-        report["patches"].append(
-            _profile_patch(augmentor, probes, captured, key, args.workers, args.repeats)
-        )
+        if args.compare_vote:
+            inputs, matrix = _affine_inputs(augmentor, affine, captured, key)
+            result = profile_vote_kernels(
+                votes, inputs, matrix, args.workers, args.repeats, reverse=bool(slot)
+            )
+            row = {"sampler_key": list(key), **result}
+            del inputs, matrix
+        else:
+            row = _profile_patch(augmentor, probes, captured, key, args.workers, args.repeats)
+        report["patches"].append(row)
         _write_json(args.report, report)
         print(f"Profiled augmentation for sampler key {key}", flush=True)
         del captured
