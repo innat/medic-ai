@@ -2653,3 +2653,21 @@ whether a limit of 16 queued training batches preserves the throughput of
 the 500-batch control while reducing host memory. Both arms retain four
 training readers and unchanged validation settings. The report applies the
 same cache, sampler-order, wait, and memory checks as the reader study.
+
+[Kaggle v117](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/117)
+verified `c9d3085`: all 87 tests and five fits passed with 128 updates per
+fit. All four target fits reused the training and validation caches, and
+both traces matched the same 95 fetches and one buffered final batch.
+
+| Warm metric | 16-batch buffer | 500-batch buffer |
+| --- | ---: | ---: |
+| Untraced seconds per batch | 1.003 | 0.964 |
+| Traced seconds per batch | 1.000 | 0.971 |
+| Fetches taking at least 250 ms | 21/95 | 20/95 |
+| Untraced peak process RSS | 8.213 GiB | 8.218 GiB |
+| Untraced sampled GPU peak | 9.577 GiB | 9.577 GiB |
+
+The smaller buffer was about 4% slower untraced and saved about 5 MiB of
+peak host RSS. All 41 slow fetches still waited for producers to finish.
+Do not lower the default based on this workload; another queue-depth
+comparison is lower priority than isolating the producer's CPU work.
