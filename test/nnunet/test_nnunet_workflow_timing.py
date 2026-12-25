@@ -405,7 +405,7 @@ def test_warm_loader_rejects_a_missing_fetch_before_the_final_batch():
         timing._summarize_warm_loader(arms)
 
 
-@pytest.mark.parametrize("mode", ["reader-threads", "prefetch-buffer"])
+@pytest.mark.parametrize("mode", ["reader-threads", "prefetch-buffer", "producer"])
 def test_grain_protocol_shares_one_cache_and_only_traces_the_trace_arms(
     tmp_path, monkeypatch, mode
 ):
@@ -428,7 +428,7 @@ def test_grain_protocol_shares_one_cache_and_only_traces_the_trace_arms(
             str(tmp_path),
             "--work-dir",
             str(tmp_path / "work"),
-            f"--jax-compare-{mode}",
+            "--jax-profile-producer" if mode == "producer" else f"--jax-compare-{mode}",
         ],
     )
     with pytest.raises(RuntimeError, match="Timing arms failed"):
@@ -436,6 +436,8 @@ def test_grain_protocol_shares_one_cache_and_only_traces_the_trace_arms(
 
     is_prefetch = mode == "prefetch-buffer"
     traces = timing._PREFETCH_TRACES if is_prefetch else timing._READER_TRACES
+    if mode == "producer":
+        traces = timing._PRODUCER_TARGETS
     assert len(calls) == 5
     assert len({cache for _, cache in calls.values()}) == 1
     for name, (command, _) in calls.items():
@@ -452,6 +454,12 @@ def test_grain_protocol_shares_one_cache_and_only_traces_the_trace_arms(
             )
         else:
             assert "--train-prefetch-buffer" not in command
+        if name in timing._PRODUCER_WAITS:
+            flag = command.index("--warm-augmentation-readiness")
+            assert command[flag + 1] == timing._PRODUCER_WAITS[name]
+        else:
+            assert "--warm-augmentation-readiness" not in command
+        assert "--loader-stages" not in command and "--trace-jax-fit" not in command
 
 
 @pytest.mark.parametrize("option", ["num_threads", "prefetch_buffer_size"])
@@ -493,3 +501,47 @@ def test_grain_comparison_checks_fixed_settings_and_reports_timing_and_memory(op
     fit["grain_read_options"]["train"][fixed] = 8
     with pytest.raises(ValueError, match="Grain prefetch or reader settings"):
         report()
+
+
+def test_producer_report_aligns_to_the_async_slow_keys_and_checks_cpu_readiness():
+    existing = _warm_loader_arms()
+    seed, control = timing._DECODER_PAIRS["shuffle_all"]
+    arms = {seed: existing[seed], control: existing[control]}
+    options = {
+        split: {"num_threads": 4, "prefetch_buffer_size": 500} for split in ("train", "validation")
+    }
+    arms[control]["fit"]["grain_read_options"] = options
+    for mode, name in timing._PRODUCER_TARGETS.items():
+        arms[name] = deepcopy(existing[timing._LOADER_TARGETS["shuffle_all"]])
+        fit = arms[name]["fit"]
+        fit.update(warm_augmentation_readiness=mode, grain_read_options=options)
+        for row in fit["jax_warm_loader_probe"]:
+            producer = row["loader_reads"][0]["adapter_reads"][0]["producer"]
+            if mode != "async":
+                row["input_wait_seconds"] = 0.03
+            for patch in producer["patches"]:
+                patch.update(
+                    spatial_chain_call_seconds=0.01,
+                    image_and_flip_chain_call_seconds=0.01,
+                    numpy_conversion_calls=2,
+                    numpy_conversion_seconds=0.02,
+                    after_augmentation_seconds=0.03,
+                )
+                if mode != "async":
+                    patch["augmentation_readiness_seconds"] = 0.1
+                if mode == "chains":
+                    patch["spatial_chain_readiness_seconds"] = 0.2
+                    patch["image_and_flip_chain_readiness_seconds"] = 0.1
+    timing._summarize(arms)
+    report = timing._summarize_producer_readiness(arms)
+    assert report["async_slow_producer_keys"] == [(12, 4)]
+    assert report["loader"]["chains"]["slow_read_stages"]["matched_producers"] == 0
+    assert report["aligned_async_slow_producers"]["chains"]["matched_producers"] == 1
+    assert (
+        report["aligned_async_slow_producers"]["chains"]["spatial_chain_readiness_seconds"] == 0.4
+    )
+    fit = arms[timing._PRODUCER_TARGETS["chains"]]["fit"]
+    producer = fit["jax_warm_loader_probe"][0]["loader_reads"][0]["adapter_reads"][0]["producer"]
+    del producer["patches"][0]["spatial_chain_readiness_seconds"]
+    with pytest.raises(ValueError, match="Incomplete augmentation and materialization trace"):
+        timing._summarize_producer_readiness(arms)

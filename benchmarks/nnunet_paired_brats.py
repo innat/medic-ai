@@ -581,6 +581,7 @@ def _run_medicai(
     train_prefetch_buffer = getattr(args, "train_prefetch_buffer", None)
     tune_loader = train_reader_threads is not None or train_prefetch_buffer is not None
     trace_warm_loader = getattr(args, "trace_warm_loader", False)
+    warm_augmentation_readiness = getattr(args, "warm_augmentation_readiness", None)
     warm_stride = 1 if trace_warm_loader else getattr(args, "profile_warm_every", 0)
     if jit_compile:
         import jax
@@ -633,15 +634,20 @@ def _run_medicai(
         )
 
     timings = _FitTimings()
+    if trace_warm_loader:
+        report["warm_augmentation_readiness"] = warm_augmentation_readiness or "async"
     loader_probe = (
         LoaderStageProbe(
             device_ready=jax.block_until_ready if args.loader_stages == "sync" else None,
             augmentation_ready=(
                 jax.block_until_ready
                 if args.loader_stages in ("aug_ready", "aug_substages")
+                or warm_augmentation_readiness is not None
                 else None
             ),
-            split_augmentation=args.loader_stages == "aug_substages",
+            split_augmentation=(
+                args.loader_stages == "aug_substages" or warm_augmentation_readiness == "chains"
+            ),
         )
         if args.loader_stages or trace_warm_loader
         else None
@@ -1227,6 +1233,11 @@ def main() -> None:
         help="Attribute later JAX training batches to loader stages without added device fences.",
     )
     parser.add_argument(
+        "--warm-augmentation-readiness",
+        choices=("exit", "chains"),
+        help="Wait for CPU augmentation at its exit or after each chain in a warm loader trace.",
+    )
+    parser.add_argument(
         "--audit-validation-cache",
         action="store_true",
         help="Log the first JAX patch-validation executable.",
@@ -1315,6 +1326,8 @@ def main() -> None:
         or args.diagnose_jax_steps > 1
     ):
         parser.error("Warm loader tracing requires a MedicAI fit and no other warm step probe.")
+    if args.warm_augmentation_readiness and not args.trace_warm_loader:
+        parser.error("--warm-augmentation-readiness requires --trace-warm-loader.")
     if args.audit_first_batch and (args.stage != "medicai" or not args.diagnose_jax_steps):
         parser.error("--audit-first-batch requires the MedicAI JAX training-step probe.")
     random.seed(args.seed)

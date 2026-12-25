@@ -2671,3 +2671,19 @@ The smaller buffer was about 4% slower untraced and saved about 5 MiB of
 peak host RSS. All 41 slow fetches still waited for producers to finish.
 Do not lower the default based on this workload; another queue-depth
 comparison is lower priority than isolating the producer's CPU work.
+
+Use `benchmarks.nnunet_workflow_timing --jax-profile-producer` to revisit
+the v83 readiness attribution on the current center-output warp. The
+protocol uses one cache seed and four target fits: an untraced control,
+normal asynchronous tracing, a CPU wait at augmentation exit, and waits
+at the spatial and intensity-plus-mirroring chain boundaries and exit.
+All fits use the same all-stage JAX decoder and four training readers at
+the default prefetch depth. The diagnostic waits are only on augmentation
+outputs; warm model steps and GPU transfers are not fenced.
+
+Compare CPU producer timings for the same sampler keys that stalled the
+asynchronous fit, even if they do not stall the other arms. If the
+explicit wait shifts time out of NumPy conversion, it was waiting for
+augmentation rather than spending that time on conversion. The waits
+change producer scheduling, so use the untraced fit for throughput and
+do not sum overlapping producer times as if they were fit wall time.

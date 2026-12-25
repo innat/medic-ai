@@ -9,8 +9,14 @@ from statistics import mean, median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from benchmarks.nnunet_jax_compile_comparison import _arm_env, _reused_executable, _step_log
-from benchmarks.nnunet_loader_stages import summarize_loader_steps
+from benchmarks.nnunet_jax_compile_comparison import (
+    _arm_env,
+    _producer_key,
+    _reused_executable,
+    _staged_producers,
+    _step_log,
+)
+from benchmarks.nnunet_loader_stages import summarize_loader_steps, summarize_producers
 from benchmarks.nnunet_paired_brats import (
     _CONTROLS,
     _find_cases,
@@ -88,6 +94,13 @@ _PREFETCH_ARMS = (
     _PREFETCH_TRACES["16"],
     _PREFETCH_TRACES["500"],
 )
+_PRODUCER_TARGETS = {
+    "async": _LOADER_TARGETS["shuffle_all"],
+    "exit": "jax_shuffle_all_augmentation_exit",
+    "chains": "jax_shuffle_all_augmentation_chains",
+}
+_PRODUCER_ARMS = (*_DECODER_PAIRS["shuffle_all"], *_PRODUCER_TARGETS.values())
+_PRODUCER_WAITS = {_PRODUCER_TARGETS[mode]: mode for mode in ("exit", "chains")}
 
 
 def _run_arm(
@@ -105,6 +118,7 @@ def _run_arm(
     trace_warm_loader: bool = False,
     train_reader_threads: int | None = None,
     train_prefetch_buffer: int | None = None,
+    warm_augmentation_readiness: str | None = None,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -173,6 +187,8 @@ def _run_arm(
                 command += ["--profile-warm-every", str(profile_warm_every)]
             if trace_warm_loader:
                 command.append("--trace-warm-loader")
+            if warm_augmentation_readiness is not None:
+                command += ["--warm-augmentation-readiness", warm_augmentation_readiness]
             if train_reader_threads is not None:
                 command += ["--train-reader-threads", str(train_reader_threads)]
             if train_prefetch_buffer is not None:
@@ -261,6 +277,7 @@ def _summarize(arms: dict) -> dict:
                 *_LOADER_TARGETS.values(),
                 *_READER_ARMS[1:],
                 *_PREFETCH_ARMS[1:],
+                *_PRODUCER_ARMS[1:],
             )
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")
@@ -517,6 +534,71 @@ def _summarize_reader_threads(arms: dict, timings: dict) -> dict:
     )
 
 
+def _summarize_producer_readiness(arms: dict, *, slow_seconds: float = 0.25) -> dict:
+    seed, control = _DECODER_PAIRS["shuffle_all"]
+    control_fit = arms[control]["fit"]
+    options = control_fit["grain_read_options"]
+    if (
+        control_fit["decoder_operator"] != "shuffle_all"
+        or control_fit["backend"] != "jax"
+        or not control_fit["jit_compile"]
+        or options["train"]["num_threads"] != 4
+    ):
+        raise ValueError("Producer attribution requires cached all-stage JAX and four readers.")
+    _validate_warm_target(arms[seed], arms[control], arms[control], control)
+    if "jax_warm_loader_probe" in control_fit:
+        raise ValueError("Producer attribution requires an untraced throughput control.")
+
+    loader = _summarize_warm_loader(
+        arms,
+        slow_seconds=slow_seconds,
+        targets=_PRODUCER_TARGETS,
+        controls=dict.fromkeys(_PRODUCER_TARGETS, (seed, control)),
+    )
+    ready_fields = {
+        "augmentation_readiness_seconds",
+        "spatial_chain_readiness_seconds",
+        "image_and_flip_chain_readiness_seconds",
+    }
+    expected = {"async": set(), "exit": {"augmentation_readiness_seconds"}, "chains": ready_fields}
+    async_rows = arms[_PRODUCER_TARGETS["async"]]["fit"]["jax_warm_loader_probe"]
+    slow_keys = {
+        _producer_key(producer)
+        for producer in _staged_producers(
+            [row for row in async_rows if row["input_wait_seconds"] >= slow_seconds]
+        )
+    }
+    aligned = {}
+    for mode, name in _PRODUCER_TARGETS.items():
+        fit = arms[name]["fit"]
+        if (
+            fit["backend"] != "jax"
+            or fit["warm_augmentation_readiness"] != mode
+            or fit["grain_read_options"] != options
+        ):
+            raise ValueError(f"Unmatched producer attribution settings for {name}.")
+        producers = _staged_producers(fit["jax_warm_loader_probe"])
+        for producer in producers:
+            for patch in producer["patches"]:
+                if (
+                    ready_fields.intersection(patch) != expected[mode]
+                    or patch.get("numpy_conversion_calls") != 2
+                    or "numpy_conversion_seconds" not in patch
+                    or "after_augmentation_seconds" not in patch
+                    or "spatial_chain_call_seconds" not in patch
+                    or "image_and_flip_chain_call_seconds" not in patch
+                ):
+                    raise ValueError(f"Incomplete augmentation and materialization trace: {name}.")
+        aligned[mode] = summarize_producers(
+            [producer for producer in producers if _producer_key(producer) in slow_keys]
+        )
+    return {
+        "loader": loader,
+        "async_slow_producer_keys": sorted(slow_keys),
+        "aligned_async_slow_producers": aligned,
+    }
+
+
 def main() -> None:
     """Run fresh processes and save each arm before comparing speed."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -564,6 +646,11 @@ def main() -> None:
         action="store_true",
         help="Compare prefetch depths of 16 and 500 on the same cached JAX decoder.",
     )
+    modes.add_argument(
+        "--jax-profile-producer",
+        action="store_true",
+        help="Separate CPU augmentation readiness from NumPy conversion during warm training.",
+    )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -584,16 +671,24 @@ def main() -> None:
         names, epochs = _READER_ARMS, 4
     elif args.jax_compare_prefetch_buffer:
         names, epochs = _PREFETCH_ARMS, 4
+    elif args.jax_profile_producer:
+        names, epochs = _PRODUCER_ARMS, 4
     else:
         names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
     highest_live = args.jax_highest_live or args.jax_profile_live or args.jax_trace_live_loader
-    grain_comparison = args.jax_compare_reader_threads or args.jax_compare_prefetch_buffer
-    decoder_live = args.jax_decoder_live or highest_live or grain_comparison
+    audit_grain = (
+        args.jax_compare_reader_threads
+        or args.jax_compare_prefetch_buffer
+        or args.jax_profile_producer
+    )
+    decoder_live = args.jax_decoder_live or highest_live or audit_grain
     loader_targets = _LOADER_TARGETS
     if args.jax_compare_reader_threads:
         loader_targets = _READER_TRACES
     elif args.jax_compare_prefetch_buffer:
         loader_targets = _PREFETCH_TRACES
+    elif args.jax_profile_producer:
+        loader_targets = _PRODUCER_TARGETS
     for name in names:
         jax_arm = name.startswith("jax_")
         prefetch_buffer = None
@@ -609,11 +704,12 @@ def main() -> None:
             epochs=epochs,
             training_only=args.torch_training or decoder_live,
             audit_first_batch=decoder_live and jax_arm and name not in _SEEDS,
-            audit_validation_cache=(highest_live or grain_comparison) and jax_arm,
+            audit_validation_cache=(highest_live or audit_grain) and jax_arm,
             profile_warm_every=_WARM_PROFILE_EVERY if name in _PROFILE_TARGETS.values() else 0,
             trace_warm_loader=name in loader_targets.values(),
-            train_reader_threads=_reader_count(name) if grain_comparison else None,
+            train_reader_threads=_reader_count(name) if audit_grain else None,
             train_prefetch_buffer=prefetch_buffer,
+            warm_augmentation_readiness=_PRODUCER_WAITS.get(name),
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)
@@ -642,6 +738,9 @@ def main() -> None:
             option="prefetch_buffer_size",
         )
         _write_json(output, {"arms": arms, **summary, "prefetch_buffer": prefetch})
+    if args.jax_profile_producer:
+        producer = _summarize_producer_readiness(arms)
+        _write_json(output, {"arms": arms, **summary, "producer_readiness": producer})
 
 
 if __name__ == "__main__":
