@@ -212,7 +212,7 @@ def _audit_plain_unet(features, kernels, strides, inputs, outputs, *, conv_bias,
 
 
 @contextmanager
-def _profile_fit(report: dict):
+def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2):
     # Compare sampled total device usage, not framework-specific allocator counters.
     import pynvml as nvml
 
@@ -225,7 +225,7 @@ def _profile_fit(report: dict):
         stop = Event()
 
         def sample():
-            while not stop.wait(0.2):
+            while not stop.wait(sample_interval_seconds):
                 samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
 
         monitor = Thread(target=sample, daemon=True)
@@ -237,15 +237,16 @@ def _profile_fit(report: dict):
             report["fit_seconds"] = perf_counter() - start
             stop.set()
             monitor.join()
-        samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
-        report["gpu"] = {
-            "name": name.decode() if isinstance(name, bytes) else name,
-            "total_bytes": int(first.total),
-            "baseline_device_bytes": samples[0],
-            "peak_sampled_device_bytes": max(samples),
-            "memory_samples": len(samples),
-            "sample_interval_seconds": 0.2,
-        }
+            samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+            report["gpu"] = {
+                "name": name.decode() if isinstance(name, bytes) else name,
+                "total_bytes": int(first.total),
+                "baseline_device_bytes": samples[0],
+                "end_device_bytes": samples[-1],
+                "peak_sampled_device_bytes": max(samples),
+                "memory_samples": len(samples),
+                "sample_interval_seconds": sample_interval_seconds,
+            }
     finally:
         nvml.nvmlShutdown()
 

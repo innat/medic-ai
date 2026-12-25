@@ -96,7 +96,7 @@ def _compiled_model(root, enabled=False, *, include_highest=False):
     return trainer.model
 
 
-def _run_arm(args, root: Path) -> None:
+def _run_arm(args, root: Path, *, measure_training=None, report_path: Path | None = None) -> None:
     import jax
     import keras
 
@@ -105,6 +105,7 @@ def _run_arm(args, root: Path) -> None:
         raise ValueError("Use one visible GPU per benchmark process.")
     device = devices[0]
     batches, digests = _read_batches(root, args.batches)
+    report_path = report_path or root / f"padded_fit_{args.stage}.json"
     prepared = _read_json(root / "prepared.json")
     if prepared["inputs"] != digests:
         raise ValueError("The resident inputs do not match their prepared manifest.")
@@ -135,6 +136,12 @@ def _run_arm(args, root: Path) -> None:
             "highest_decoder_stage": highest,
             "padded_decoder_stages": stages,
         }
+        if measure_training is not None:
+            try:
+                report["training_step"] = measure_training(train, ready, updates, device, report)
+            finally:
+                _write_json(report_path, report)
+            return
         with _profile_fit(report) if args.device == "gpu" else nullcontext():
             report["training_step"] = _measure(
                 train,
@@ -148,7 +155,7 @@ def _run_arm(args, root: Path) -> None:
             "peak_bytes_in_use"
         )
         # Preserve completed step timings if the separate audit runs out of memory.
-        _write_json(root / f"padded_fit_{args.stage}.json", report)
+        _write_json(report_path, report)
         del train, ready, updates, train_forward, state
 
         # The JAX train function donates its argument buffers. Reload the initial
@@ -163,7 +170,7 @@ def _run_arm(args, root: Path) -> None:
             inference = np.asarray(model.predict_logits(images[0]))
             report["inference_digest"] = _array_digest(inference)
             np.save(root / f"{args.stage}_inference.npy", inference, allow_pickle=False)
-    _write_json(root / f"padded_fit_{args.stage}.json", report)
+    _write_json(report_path, report)
 
 
 def _compare_inference(root: Path, arms: dict, baseline: str, candidate: str) -> dict:

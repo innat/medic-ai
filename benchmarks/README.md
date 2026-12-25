@@ -2453,3 +2453,20 @@ the timed steps; this run does not establish when the extra memory peaks
 or whether it persists with a reused cache. Do not promote all-stage
 shuffle yet. Separate cold and warm device-memory measurements before
 considering a live fit or a rollout.
+
+To separate first-call memory from steady memory, prepare and freeze the
+same resident batches, then run `benchmarks.nnunet_jax_decoder_memory study
+--work-dir ... --output-dir ...`. The lower-stage and all-stage shuffle
+variants each use a fresh cache and then a separate process that must load
+the same training executable. Each process follows one training trajectory:
+first training call, remaining warmup, then 24 synchronized timed updates.
+This is training only and relies on v110's numerical audit; it does not run
+the separate inference or gradient audit again.
+
+Each phase reports NVML device memory at the start, sampled peak, and end.
+The 20 ms sampling can still miss shorter spikes. JAX allocator snapshots
+include current bytes and a process-wide high-water mark, not a resettable
+per-phase peak. Retained device reservations can show up in the next phase's
+baseline, so use the fresh reused-cache process, not just the cold run's
+steady phase, to distinguish retained compilation memory from the cost of
+executing the cached workload.
