@@ -113,6 +113,37 @@ def test_resumed_grain_stream_skips_earlier_epochs(tmp_path, monkeypatch, augmen
     assert sorted(requested) == list(range(len(dataset), 3 * len(dataset)))
 
 
+def test_bounded_grain_prefetch_preserves_shuffled_samples(tmp_path, monkeypatch):
+    grain = pytest.importorskip("grain.python")
+    convert = grain.MapDataset.to_iter_dataset
+    observed = []
+
+    def record_options(self, read_options=None, **kwargs):
+        observed.append(read_options)
+        return convert(self, read_options=read_options, **kwargs)
+
+    monkeypatch.setattr(grain.MapDataset, "to_iter_dataset", record_options)
+    dataset = _dataset(tmp_path, (5, 6), foreground=True)
+    settings = dict(shuffle=True, seed=27, num_threads=4, num_epochs=2)
+    baseline = list(build_pygrain_dataset(dataset, **settings))
+    bounded = list(build_pygrain_dataset(dataset, prefetch_buffer_size=4, **settings))
+
+    assert len(baseline) == 2 * len(dataset)
+    assert observed == [
+        grain.ReadOptions(num_threads=4),
+        grain.ReadOptions(num_threads=4, prefetch_buffer_size=4),
+    ]
+    for actual, expected in zip(bounded, baseline, strict=True):
+        for value, reference in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(value, reference)
+
+
+@pytest.mark.parametrize("size", [0, -1, 1.5, True])
+def test_grain_prefetch_rejects_nonpositive_or_noninteger_size(size):
+    with pytest.raises(ValueError, match="prefetch_buffer_size must be a positive integer"):
+        build_pygrain_dataset(None, prefetch_buffer_size=size)
+
+
 @pytest.mark.parametrize("patch_size", [(5, 6), (4, 5, 6)], ids=["slice", "volume"])
 @pytest.mark.parametrize("intensity", [False, True], ids=["spatial", "intensity"])
 def test_seeded_augmentation_survives_probes_and_reader_changes(tmp_path, patch_size, intensity):

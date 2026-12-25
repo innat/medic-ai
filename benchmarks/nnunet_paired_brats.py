@@ -532,15 +532,23 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=Non
     return pipeline, config
 
 
-def _with_training_reader_threads(builder, *, num_threads: int, report: dict):
+def _with_training_grain_options(
+    builder, *, num_threads: int | None, prefetch_buffer_size: int | None = None, report: dict
+):
     from grain.python import ReadOptions
 
     @wraps(builder)
     def build(patch_dataset, **kwargs):
         split = "train" if patch_dataset.augment else "validation"
         if split == "train":
-            kwargs["num_threads"] = num_threads
-        options = ReadOptions(num_threads=kwargs["num_threads"])
+            if num_threads is not None:
+                kwargs["num_threads"] = num_threads
+            if prefetch_buffer_size is not None:
+                kwargs["prefetch_buffer_size"] = prefetch_buffer_size
+        read_kwargs = {"num_threads": kwargs["num_threads"]}
+        if "prefetch_buffer_size" in kwargs:
+            read_kwargs["prefetch_buffer_size"] = kwargs["prefetch_buffer_size"]
+        options = ReadOptions(**read_kwargs)
         report.setdefault("grain_read_options", {})[split] = {
             "num_threads": options.num_threads,
             "prefetch_buffer_size": options.prefetch_buffer_size,
@@ -570,6 +578,8 @@ def _run_medicai(
     jit_compile = backend == "jax"
     audit_validation_cache = getattr(args, "audit_validation_cache", False)
     train_reader_threads = getattr(args, "train_reader_threads", None)
+    train_prefetch_buffer = getattr(args, "train_prefetch_buffer", None)
+    tune_loader = train_reader_threads is not None or train_prefetch_buffer is not None
     trace_warm_loader = getattr(args, "trace_warm_loader", False)
     warm_stride = 1 if trace_warm_loader else getattr(args, "profile_warm_every", 0)
     if jit_compile:
@@ -612,11 +622,14 @@ def _run_medicai(
     keras.utils.set_random_seed(args.seed)
     keras.mixed_precision.set_global_policy("mixed_float16")
     pipeline, _ = _prepare_medicai(args, work, cases, report, trainer=trainer)
-    if train_reader_threads is not None:
+    if tune_loader:
         if dataset_builder is not None:
             raise ValueError("The reader comparison requires the live Grain dataset builder.")
-        dataset_builder = _with_training_reader_threads(
-            pipeline_module.build_pygrain_dataset, num_threads=train_reader_threads, report=report
+        dataset_builder = _with_training_grain_options(
+            pipeline_module.build_pygrain_dataset,
+            num_threads=train_reader_threads,
+            prefetch_buffer_size=train_prefetch_buffer,
+            report=report,
         )
 
     timings = _FitTimings()
@@ -756,7 +769,7 @@ def _run_medicai(
             report["model_parameters"] = self.model.count_params()
 
     with (
-        _profile_fit(report, monitor_host=train_reader_threads is not None),
+        _profile_fit(report, monitor_host=tune_loader),
         loader_probe.install() if loader_probe else nullcontext(),
         center_context,
         patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
@@ -1197,6 +1210,12 @@ def main() -> None:
         help="Set only the training Grain reader count for the benchmark.",
     )
     parser.add_argument(
+        "--train-prefetch-buffer",
+        type=int,
+        choices=(16, 500),
+        help="Set only the training Grain prefetch buffer size for the benchmark.",
+    )
+    parser.add_argument(
         "--profile-warm-every",
         type=int,
         default=0,
@@ -1258,10 +1277,10 @@ def main() -> None:
         parser.error("All-stage shuffle requires --training-only.")
     if args.audit_validation_cache and args.stage != "medicai":
         parser.error("--audit-validation-cache only applies to the medicai stage.")
-    if args.train_reader_threads is not None and (
+    if (args.train_reader_threads is not None or args.train_prefetch_buffer is not None) and (
         args.stage != "medicai" or not args.training_only
     ):
-        parser.error("--train-reader-threads requires the medicai stage and --training-only.")
+        parser.error("Grain reader overrides require the medicai stage and --training-only.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
         parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:

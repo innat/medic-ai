@@ -2634,3 +2634,22 @@ includes warm seconds per batch plus sampled process RSS and GPU peaks.
 Compare untraced throughput first: fewer stalls in a traced run are not
 enough to justify a change. No full-volume inference or production defaults
 are changed.
+
+[Kaggle v116](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/116)
+verified `dae073f`: all 68 tests and five fits passed, with the same
+cached decoder, validation settings and 500-batch prefetch depth.
+
+| Warm metric | Two readers | Four readers |
+| --- | ---: | ---: |
+| Untraced seconds per batch | 1.278 | 1.045 |
+| Traced seconds per batch | 1.333 | 1.037 |
+| Fetches taking at least 250 ms | 52/95 | 19/95 |
+| Untraced peak process RSS | 6.76 GiB | 8.56 GiB |
+| Untraced sampled GPU peak | 9.58 GiB | 9.58 GiB |
+
+Keep four readers for this workload. Run
+`benchmarks.nnunet_workflow_timing --jax-compare-prefetch-buffer` to check
+whether a limit of 16 queued training batches preserves the throughput of
+the 500-batch control while reducing host memory. Both arms retain four
+training readers and unchanged validation settings. The report applies the
+same cache, sampler-order, wait, and memory checks as the reader study.

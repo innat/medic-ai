@@ -35,7 +35,8 @@ def test_paired_fold_uses_three_holdouts_and_partitions_all_cases():
         assert sorted(split["train"] + split["val"]) == cases
 
 
-def test_training_reader_override_preserves_validation_and_prefetch():
+@pytest.mark.parametrize("override_buffer", [None, 16], ids=["default-buffer", "bounded-buffer"])
+def test_training_grain_options_preserve_validation(override_buffer):
     grain = pytest.importorskip("grain.python")
     report = {}
     calls = []
@@ -44,23 +45,22 @@ def test_training_reader_override_preserves_validation_and_prefetch():
         calls.append(kwargs)
         return dataset
 
-    wrapped = paired._with_training_reader_threads(build, num_threads=2, report=report)
+    wrapped = paired._with_training_grain_options(
+        build, num_threads=2, prefetch_buffer_size=override_buffer, report=report
+    )
     train = SimpleNamespace(augment=True)
     validation = SimpleNamespace(augment=False)
     assert wrapped(train, num_threads=4, seed=19) is train
     assert wrapped(validation, num_threads=4, seed=19) is validation
-    assert calls == [{"num_threads": 2, "seed": 19}, {"num_threads": 4, "seed": 19}]
+    train_options = {"num_threads": 2, "seed": 19}
+    if override_buffer is not None:
+        train_options["prefetch_buffer_size"] = override_buffer
+    assert calls == [train_options, {"num_threads": 4, "seed": 19}]
+    default_buffer = grain.ReadOptions(num_threads=4).prefetch_buffer_size
     assert report["grain_read_options"] == {
-        split: {
-            "num_threads": count,
-            "prefetch_buffer_size": grain.ReadOptions(num_threads=count).prefetch_buffer_size,
-        }
-        for split, count in (("train", 2), ("validation", 4))
+        "train": {"num_threads": 2, "prefetch_buffer_size": override_buffer or default_buffer},
+        "validation": {"num_threads": 4, "prefetch_buffer_size": default_buffer},
     }
-    assert (
-        report["grain_read_options"]["train"]["prefetch_buffer_size"]
-        == report["grain_read_options"]["validation"]["prefetch_buffer_size"]
-    )
 
 
 def test_paired_dataset_finds_both_nifti_extensions(tmp_path):

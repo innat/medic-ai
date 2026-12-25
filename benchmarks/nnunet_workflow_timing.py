@@ -76,6 +76,18 @@ _READER_ARMS = (
     _READER_TRACES["2"],
     _READER_TRACES["4"],
 )
+_PREFETCH_CONTROLS = {
+    "500": _READER_CONTROLS["4"],
+    "16": (_READER_SEED, "jax_shuffle_all_prefetch16"),
+}
+_PREFETCH_TRACES = {"500": _READER_TRACES["4"], "16": "jax_shuffle_all_prefetch16_trace"}
+_PREFETCH_ARMS = (
+    _READER_SEED,
+    _PREFETCH_CONTROLS["500"][1],
+    _PREFETCH_CONTROLS["16"][1],
+    _PREFETCH_TRACES["16"],
+    _PREFETCH_TRACES["500"],
+)
 
 
 def _run_arm(
@@ -92,6 +104,7 @@ def _run_arm(
     profile_warm_every: int = 0,
     trace_warm_loader: bool = False,
     train_reader_threads: int | None = None,
+    train_prefetch_buffer: int | None = None,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -162,6 +175,8 @@ def _run_arm(
                 command.append("--trace-warm-loader")
             if train_reader_threads is not None:
                 command += ["--train-reader-threads", str(train_reader_threads)]
+            if train_prefetch_buffer is not None:
+                command += ["--train-prefetch-buffer", str(train_prefetch_buffer)]
         else:
             env["KERAS_BACKEND"] = "torch"
         if training_only:
@@ -245,6 +260,7 @@ def _summarize(arms: dict) -> dict:
                 *_PROFILE_TARGETS.values(),
                 *_LOADER_TARGETS.values(),
                 *_READER_ARMS[1:],
+                *_PREFETCH_ARMS[1:],
             )
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")
@@ -449,42 +465,56 @@ def _reader_count(name: str) -> int:
     return 2 if name in (_READER_CONTROLS["2"][1], _READER_TRACES["2"]) else 4
 
 
-def _summarize_reader_threads(arms: dict, timings: dict) -> dict:
-    reference = arms[_READER_CONTROLS["4"][1]]
+def _summarize_grain_comparison(
+    arms: dict, timings: dict, *, controls: dict, traces: dict, option: str
+) -> dict:
+    reference = arms[next(iter(controls.values()))[1]]
     reference_fit = reference["fit"]
     if reference_fit["decoder_operator"] != "shuffle_all" or reference_fit["backend"] != "jax":
         raise ValueError("The reader comparison requires the all-stage JAX shuffle decoder.")
     if not reference_fit["jit_compile"]:
         raise ValueError("The reader comparison requires JAX JIT compilation.")
     ref_options = reference_fit["grain_read_options"]
-    for name in _READER_ARMS[1:]:
-        arm = arms[name]
-        _validate_warm_target(arms[_READER_SEED], reference, arm, name)
-        fit = arm["fit"]
-        options = fit["grain_read_options"]
-        if options["validation"] != ref_options["validation"] or options["train"] != {
-            **ref_options["train"],
-            "num_threads": _reader_count(name),
-        }:
-            raise ValueError(
-                f"Grain prefetch or reader settings did not match the protocol: {name}."
-            )
-        if fit["backend"] != "jax" or fit["model_parameters"] != reference_fit["model_parameters"]:
-            raise ValueError(f"Unmatched backend or model parameter count: {name}.")
-    loader = _summarize_warm_loader(arms, targets=_READER_TRACES, controls=_READER_CONTROLS)
+    if option == "prefetch_buffer_size" and ref_options["train"]["num_threads"] != 4:
+        raise ValueError("The prefetch comparison requires four training readers.")
+    for setting, (seed, control) in controls.items():
+        for name in (control, traces[setting]):
+            arm = arms[name]
+            _validate_warm_target(arms[seed], reference, arm, name)
+            fit = arm["fit"]
+            options = fit["grain_read_options"]
+            if options["validation"] != ref_options["validation"] or options["train"] != {
+                **ref_options["train"],
+                option: int(setting),
+            }:
+                raise ValueError(
+                    f"Grain prefetch or reader settings did not match the protocol: {name}."
+                )
+            if (
+                fit["backend"] != "jax"
+                or fit["model_parameters"] != reference_fit["model_parameters"]
+            ):
+                raise ValueError(f"Unmatched backend or model parameter count: {name}.")
+    loader = _summarize_warm_loader(arms, targets=traces, controls=controls)
     result = {}
-    for count, (_, control) in _READER_CONTROLS.items():
-        result[count] = {"loader": loader[count]}
-        for label, name in (("untraced", control), ("traced", _READER_TRACES[count])):
+    for setting, (_, control) in controls.items():
+        result[setting] = {"loader": loader[setting]}
+        for label, name in (("untraced", control), ("traced", traces[setting])):
             fit = arms[name]["fit"]
             epochs = timings[name]["training_epochs"][1:]
-            result[count][label] = {
+            result[setting][label] = {
                 "warm_seconds_per_batch": sum(e["total_seconds"] for e in epochs)
                 / sum(e["count"] for e in epochs),
                 "peak_host_rss_bytes": fit["host_memory"]["peak_sampled_rss_bytes"],
                 "peak_gpu_bytes": fit["gpu"]["peak_sampled_device_bytes"],
             }
     return result
+
+
+def _summarize_reader_threads(arms: dict, timings: dict) -> dict:
+    return _summarize_grain_comparison(
+        arms, timings, controls=_READER_CONTROLS, traces=_READER_TRACES, option="num_threads"
+    )
 
 
 def main() -> None:
@@ -529,6 +559,11 @@ def main() -> None:
         action="store_true",
         help="Compare two and four live Grain training readers with the same cached JAX decoder.",
     )
+    modes.add_argument(
+        "--jax-compare-prefetch-buffer",
+        action="store_true",
+        help="Compare prefetch depths of 16 and 500 on the same cached JAX decoder.",
+    )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -547,13 +582,24 @@ def main() -> None:
         names, epochs = _LOADER_LIVE_ARMS, 4
     elif args.jax_compare_reader_threads:
         names, epochs = _READER_ARMS, 4
+    elif args.jax_compare_prefetch_buffer:
+        names, epochs = _PREFETCH_ARMS, 4
     else:
         names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
     highest_live = args.jax_highest_live or args.jax_profile_live or args.jax_trace_live_loader
-    decoder_live = args.jax_decoder_live or highest_live or args.jax_compare_reader_threads
-    loader_targets = _READER_TRACES if args.jax_compare_reader_threads else _LOADER_TARGETS
+    grain_comparison = args.jax_compare_reader_threads or args.jax_compare_prefetch_buffer
+    decoder_live = args.jax_decoder_live or highest_live or grain_comparison
+    loader_targets = _LOADER_TARGETS
+    if args.jax_compare_reader_threads:
+        loader_targets = _READER_TRACES
+    elif args.jax_compare_prefetch_buffer:
+        loader_targets = _PREFETCH_TRACES
     for name in names:
         jax_arm = name.startswith("jax_")
+        prefetch_buffer = None
+        if args.jax_compare_prefetch_buffer:
+            bounded = name in (_PREFETCH_CONTROLS["16"][1], _PREFETCH_TRACES["16"])
+            prefetch_buffer = 16 if bounded else 500
         arms[name] = _run_arm(
             name,
             args.dataset_root,
@@ -563,10 +609,11 @@ def main() -> None:
             epochs=epochs,
             training_only=args.torch_training or decoder_live,
             audit_first_batch=decoder_live and jax_arm and name not in _SEEDS,
-            audit_validation_cache=(highest_live or args.jax_compare_reader_threads) and jax_arm,
+            audit_validation_cache=(highest_live or grain_comparison) and jax_arm,
             profile_warm_every=_WARM_PROFILE_EVERY if name in _PROFILE_TARGETS.values() else 0,
             trace_warm_loader=name in loader_targets.values(),
-            train_reader_threads=_reader_count(name) if args.jax_compare_reader_threads else None,
+            train_reader_threads=_reader_count(name) if grain_comparison else None,
+            train_prefetch_buffer=prefetch_buffer,
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)
@@ -586,6 +633,15 @@ def main() -> None:
     if args.jax_compare_reader_threads:
         reader_threads = _summarize_reader_threads(arms, summary["timings"])
         _write_json(output, {"arms": arms, **summary, "reader_threads": reader_threads})
+    if args.jax_compare_prefetch_buffer:
+        prefetch = _summarize_grain_comparison(
+            arms,
+            summary["timings"],
+            controls=_PREFETCH_CONTROLS,
+            traces=_PREFETCH_TRACES,
+            option="prefetch_buffer_size",
+        )
+        _write_json(output, {"arms": arms, **summary, "prefetch_buffer": prefetch})
 
 
 if __name__ == "__main__":

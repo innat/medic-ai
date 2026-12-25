@@ -405,7 +405,10 @@ def test_warm_loader_rejects_a_missing_fetch_before_the_final_batch():
         timing._summarize_warm_loader(arms)
 
 
-def test_reader_protocol_shares_one_cache_and_only_traces_the_trace_arms(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["reader-threads", "prefetch-buffer"])
+def test_grain_protocol_shares_one_cache_and_only_traces_the_trace_arms(
+    tmp_path, monkeypatch, mode
+):
     calls = {}
 
     def run(command, *, env, stdout, stderr, check):
@@ -413,54 +416,80 @@ def test_reader_protocol_shares_one_cache_and_only_traces_the_trace_arms(tmp_pat
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(timing.subprocess, "run", run)
-    for name in timing._READER_ARMS:
-        timing._run_arm(
-            name,
-            tmp_path,
-            tmp_path,
-            tmp_path,
-            {},
-            training_only=True,
-            audit_validation_cache=True,
-            trace_warm_loader=name in timing._READER_TRACES.values(),
-            train_reader_threads=timing._reader_count(name),
-        )
+    monkeypatch.setattr(timing, "_find_cases", lambda *_: {})
+    monkeypatch.setattr(
+        timing.sys,
+        "argv",
+        [
+            "timing",
+            "--dataset-root",
+            str(tmp_path),
+            "--output-dir",
+            str(tmp_path),
+            "--work-dir",
+            str(tmp_path / "work"),
+            f"--jax-compare-{mode}",
+        ],
+    )
+    with pytest.raises(RuntimeError, match="Timing arms failed"):
+        timing.main()
+
+    is_prefetch = mode == "prefetch-buffer"
+    traces = timing._PREFETCH_TRACES if is_prefetch else timing._READER_TRACES
+    assert len(calls) == 5
     assert len({cache for _, cache in calls.values()}) == 1
     for name, (command, _) in calls.items():
         assert "--medicai-jax-shuffle-all" in command
         assert "--training-only" in command
         assert "--audit-validation-cache" in command
-        assert ("--trace-warm-loader" in command) == (name in timing._READER_TRACES.values())
+        assert ("--trace-warm-loader" in command) == (name in traces.values())
         assert command[command.index("--train-reader-threads") + 1] == (
             "2" if "threads2" in name else "4"
         )
+        if is_prefetch:
+            assert command[command.index("--train-prefetch-buffer") + 1] == (
+                "16" if "prefetch16" in name else "500"
+            )
+        else:
+            assert "--train-prefetch-buffer" not in command
 
 
-def test_reader_comparison_checks_prefetch_and_reports_timing_and_memory():
+@pytest.mark.parametrize("option", ["num_threads", "prefetch_buffer_size"])
+def test_grain_comparison_checks_fixed_settings_and_reports_timing_and_memory(option):
     existing = _warm_loader_arms()
     seed, reference = timing._DECODER_PAIRS["shuffle_all"]
     arms = {seed: existing[seed]}
-    for count, (_, control) in timing._READER_CONTROLS.items():
-        trace = timing._READER_TRACES[count]
+    is_prefetch = option == "prefetch_buffer_size"
+    controls = timing._PREFETCH_CONTROLS if is_prefetch else timing._READER_CONTROLS
+    traces = timing._PREFETCH_TRACES if is_prefetch else timing._READER_TRACES
+    for setting, (_, control) in controls.items():
+        trace = traces[setting]
         arms[control] = deepcopy(existing[reference])
         arms[trace] = deepcopy(existing[timing._LOADER_TARGETS["shuffle_all"]])
         for name in (control, trace):
             fit = arms[name]["fit"]
             fit["grain_read_options"] = {
-                "train": {"num_threads": int(count), "prefetch_buffer_size": 16},
-                "validation": {"num_threads": 4, "prefetch_buffer_size": 16},
+                "train": {"num_threads": 4, "prefetch_buffer_size": 500, option: int(setting)},
+                "validation": {"num_threads": 4, "prefetch_buffer_size": 500},
             }
             fit["host_memory"] = {"peak_sampled_rss_bytes": 12800}
             fit["gpu"]["peak_sampled_device_bytes"] = 9000
     summary = timing._summarize(arms)
-    report = timing._summarize_reader_threads(arms, summary["timings"])
-    assert report["2"]["untraced"] == {
+
+    def report():
+        return timing._summarize_grain_comparison(
+            arms, summary["timings"], controls=controls, traces=traces, option=option
+        )
+
+    baseline, compared = controls
+    assert report()[compared]["untraced"] == {
         "warm_seconds_per_batch": 5,
         "peak_host_rss_bytes": 12800,
         "peak_gpu_bytes": 9000,
     }
-    assert report["4"]["loader"]["matched_fetches"] == 2
-    fit = arms[timing._READER_TRACES["2"]]["fit"]
-    fit["grain_read_options"]["train"]["prefetch_buffer_size"] = 8
+    assert report()[baseline]["loader"]["matched_fetches"] == 2
+    fit = arms[traces[compared]]["fit"]
+    fixed = "num_threads" if is_prefetch else "prefetch_buffer_size"
+    fit["grain_read_options"]["train"][fixed] = 8
     with pytest.raises(ValueError, match="Grain prefetch or reader settings"):
-        timing._summarize_reader_threads(arms, summary["timings"])
+        report()
