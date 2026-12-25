@@ -2313,3 +2313,26 @@ is a performance diagnostic, not a segmentation quality study. Compare
 live second-epoch throughput first, then use the replay timing to see which
 differences remain when online data production is removed. Replay timings
 still include adapter work and host-to-device transfer.
+
+[Kaggle v106](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/106)
+ran `52d8ae0` on a T4. All 18 protocol tests passed. Six arms completed
+24 updates each; stable Torch with live augmentation exited with `-9`
+after starting epoch 1, without a traceback. The cause was not established.
+Nightly Torch used Keras `3.17.0.dev2026122203`; all other arms used
+`3.16.0`. The three replay reports used identical input digests.
+
+| Mean batch time in epoch 2 | Live input | Prebuilt replay |
+| --- | ---: | ---: |
+| Stable Torch | Not completed | 0.967 s |
+| Nightly Torch | 9.447 s | 0.955 s |
+| TensorFlow | 30.634 s | 1.171 s |
+| JAX | 1.016 s | Not run |
+
+Nightly was roughly 1% faster than stable Torch on replay, not a material
+difference in this short test. The much larger live-versus-replay gaps for
+nightly Torch and TensorFlow point to online data production and its
+interaction with fit, not an intrinsically slow model step. Replay removes
+case reads and sampling as well as augmentation, so it does not isolate an
+individual transform. The successful nightly and TensorFlow arms did not
+close the live gap. Keep JAX as the performance priority for this recipe;
+keep the other backends supported without continuing this speed investigation.
