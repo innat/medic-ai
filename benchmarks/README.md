@@ -2687,3 +2687,21 @@ explicit wait shifts time out of NumPy conversion, it was waiting for
 augmentation rather than spending that time on conversion. The waits
 change producer scheduling, so use the untraced fit for throughput and
 do not sum overlapping producer times as if they were fit wall time.
+
+[Kaggle v118](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/118)
+verified `d693831`: all 73 tests and five fits passed at 128 updates each.
+All four target fits reused training and validation caches. The traces
+matched the same 95 fetches, with 24 slow fetches in the asynchronous arm.
+Untraced and asynchronous warm training both took 0.972 s/batch.
+
+| Producer time on the same 48 patches | Async | Wait at exit | Wait at chains and exit |
+| --- | ---: | ---: | ---: |
+| NumPy conversion | 57.52 s | 0.018 s | 0.012 s |
+| Wait at augmentation exit | Not measured | 57.83 s | 0.62 s |
+| Spatial chain wait | Not measured | Not measured | 32.36 s |
+| Intensity and flip chain wait | Not measured | Not measured | 23.60 s |
+
+NumPy conversion was waiting on CPU augmentation, not spending that time
+copying. Spatial work is still the larger of the two chain waits, but the
+intensity and flip chain is also substantial. Profile the current
+128-cubed patch kernels on matched inputs before changing either chain.
