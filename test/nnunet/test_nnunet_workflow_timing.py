@@ -403,3 +403,64 @@ def test_warm_loader_rejects_a_missing_fetch_before_the_final_batch():
     first["loader_reads"] = [{"adapter_reads": [], "device_staging_calls": []}]
     with pytest.raises(ValueError, match="did not match each fetch"):
         timing._summarize_warm_loader(arms)
+
+
+def test_reader_protocol_shares_one_cache_and_only_traces_the_trace_arms(tmp_path, monkeypatch):
+    calls = {}
+
+    def run(command, *, env, stdout, stderr, check):
+        calls[Path(stdout.name).stem] = (command, env["JAX_COMPILATION_CACHE_DIR"])
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(timing.subprocess, "run", run)
+    for name in timing._READER_ARMS:
+        timing._run_arm(
+            name,
+            tmp_path,
+            tmp_path,
+            tmp_path,
+            {},
+            training_only=True,
+            audit_validation_cache=True,
+            trace_warm_loader=name in timing._READER_TRACES.values(),
+            train_reader_threads=timing._reader_count(name),
+        )
+    assert len({cache for _, cache in calls.values()}) == 1
+    for name, (command, _) in calls.items():
+        assert "--medicai-jax-shuffle-all" in command
+        assert "--training-only" in command
+        assert "--audit-validation-cache" in command
+        assert ("--trace-warm-loader" in command) == (name in timing._READER_TRACES.values())
+        assert command[command.index("--train-reader-threads") + 1] == (
+            "2" if "threads2" in name else "4"
+        )
+
+
+def test_reader_comparison_checks_prefetch_and_reports_timing_and_memory():
+    existing = _warm_loader_arms()
+    seed, reference = timing._DECODER_PAIRS["shuffle_all"]
+    arms = {seed: existing[seed]}
+    for count, (_, control) in timing._READER_CONTROLS.items():
+        trace = timing._READER_TRACES[count]
+        arms[control] = deepcopy(existing[reference])
+        arms[trace] = deepcopy(existing[timing._LOADER_TARGETS["shuffle_all"]])
+        for name in (control, trace):
+            fit = arms[name]["fit"]
+            fit["grain_read_options"] = {
+                "train": {"num_threads": int(count), "prefetch_buffer_size": 16},
+                "validation": {"num_threads": 4, "prefetch_buffer_size": 16},
+            }
+            fit["host_memory"] = {"peak_sampled_rss_bytes": 12800}
+            fit["gpu"]["peak_sampled_device_bytes"] = 9000
+    summary = timing._summarize(arms)
+    report = timing._summarize_reader_threads(arms, summary["timings"])
+    assert report["2"]["untraced"] == {
+        "warm_seconds_per_batch": 5,
+        "peak_host_rss_bytes": 12800,
+        "peak_gpu_bytes": 9000,
+    }
+    assert report["4"]["loader"]["matched_fetches"] == 2
+    fit = arms[timing._READER_TRACES["2"]]["fit"]
+    fit["grain_read_options"]["train"]["prefetch_buffer_size"] = 8
+    with pytest.raises(ValueError, match="Grain prefetch or reader settings"):
+        timing._summarize_reader_threads(arms, summary["timings"])

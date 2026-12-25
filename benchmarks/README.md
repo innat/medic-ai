@@ -2624,3 +2624,13 @@ remains small. Next, compare two versus the current four Grain reader
 threads for the same all-stage decoder, leaving prefetch depth fixed.
 Check warm throughput in untraced fits, tail waits in traced fits, sampled
 batch order, and host and GPU memory before changing a default.
+
+Run `benchmarks.nnunet_workflow_timing --jax-compare-reader-threads` for
+the reader study. One fit seeds the training and patch-validation caches;
+four target fits reuse them (two/four readers, traced/untraced). Only
+training reader concurrency varies. The report verifies identical Grain
+prefetch depth, validation reader settings and fetched sampler keys, and
+includes warm seconds per batch plus sampled process RSS and GPU peaks.
+Compare untraced throughput first: fewer stalls in a traced run are not
+enough to justify a change. No full-volume inference or production defaults
+are changed.

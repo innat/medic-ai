@@ -218,9 +218,15 @@ def _audit_plain_unet(features, kernels, strides, inputs, outputs, *, conv_bias,
 
 
 @contextmanager
-def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2):
+def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2, monitor_host: bool = False):
     # Compare sampled total device usage, not framework-specific allocator counters.
     import pynvml as nvml
+
+    if monitor_host:
+        import psutil
+
+        process = psutil.Process()
+        rss = [process.memory_info().rss]
 
     nvml.nvmlInit()
     try:
@@ -233,6 +239,8 @@ def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2):
         def sample():
             while not stop.wait(sample_interval_seconds):
                 samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+                if monitor_host:
+                    rss.append(process.memory_info().rss)
 
         monitor = Thread(target=sample, daemon=True)
         monitor.start()
@@ -244,6 +252,13 @@ def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2):
             stop.set()
             monitor.join()
             samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+            if monitor_host:
+                rss.append(process.memory_info().rss)
+                report["host_memory"] = {
+                    "baseline_rss_bytes": rss[0],
+                    "peak_sampled_rss_bytes": max(rss),
+                    "memory_samples": len(rss),
+                }
             report["gpu"] = {
                 "name": name.decode() if isinstance(name, bytes) else name,
                 "total_bytes": int(first.total),
@@ -517,6 +532,24 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=Non
     return pipeline, config
 
 
+def _with_training_reader_threads(builder, *, num_threads: int, report: dict):
+    from grain.python import ReadOptions
+
+    @wraps(builder)
+    def build(patch_dataset, **kwargs):
+        split = "train" if patch_dataset.augment else "validation"
+        if split == "train":
+            kwargs["num_threads"] = num_threads
+        options = ReadOptions(num_threads=kwargs["num_threads"])
+        report.setdefault("grain_read_options", {})[split] = {
+            "num_threads": options.num_threads,
+            "prefetch_buffer_size": options.prefetch_buffer_size,
+        }
+        return builder(patch_dataset, **kwargs)
+
+    return build
+
+
 def _run_medicai(
     args,
     work: Path,
@@ -536,6 +569,7 @@ def _run_medicai(
     backend = keras.config.backend()
     jit_compile = backend == "jax"
     audit_validation_cache = getattr(args, "audit_validation_cache", False)
+    train_reader_threads = getattr(args, "train_reader_threads", None)
     trace_warm_loader = getattr(args, "trace_warm_loader", False)
     warm_stride = 1 if trace_warm_loader else getattr(args, "profile_warm_every", 0)
     if jit_compile:
@@ -578,6 +612,12 @@ def _run_medicai(
     keras.utils.set_random_seed(args.seed)
     keras.mixed_precision.set_global_policy("mixed_float16")
     pipeline, _ = _prepare_medicai(args, work, cases, report, trainer=trainer)
+    if train_reader_threads is not None:
+        if dataset_builder is not None:
+            raise ValueError("The reader comparison requires the live Grain dataset builder.")
+        dataset_builder = _with_training_reader_threads(
+            pipeline_module.build_pygrain_dataset, num_threads=train_reader_threads, report=report
+        )
 
     timings = _FitTimings()
     loader_probe = (
@@ -716,7 +756,7 @@ def _run_medicai(
             report["model_parameters"] = self.model.count_params()
 
     with (
-        _profile_fit(report),
+        _profile_fit(report, monitor_host=train_reader_threads is not None),
         loader_probe.install() if loader_probe else nullcontext(),
         center_context,
         patch.object(keras.Model, "fit", timings.wrap("keras_fit", keras.Model.fit)),
@@ -1151,6 +1191,12 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
+        "--train-reader-threads",
+        type=int,
+        choices=(2, 4),
+        help="Set only the training Grain reader count for the benchmark.",
+    )
+    parser.add_argument(
         "--profile-warm-every",
         type=int,
         default=0,
@@ -1212,6 +1258,10 @@ def main() -> None:
         parser.error("All-stage shuffle requires --training-only.")
     if args.audit_validation_cache and args.stage != "medicai":
         parser.error("--audit-validation-cache only applies to the medicai stage.")
+    if args.train_reader_threads is not None and (
+        args.stage != "medicai" or not args.training_only
+    ):
+        parser.error("--train-reader-threads requires the medicai stage and --training-only.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
         parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:

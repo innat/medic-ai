@@ -35,6 +35,34 @@ def test_paired_fold_uses_three_holdouts_and_partitions_all_cases():
         assert sorted(split["train"] + split["val"]) == cases
 
 
+def test_training_reader_override_preserves_validation_and_prefetch():
+    grain = pytest.importorskip("grain.python")
+    report = {}
+    calls = []
+
+    def build(dataset, **kwargs):
+        calls.append(kwargs)
+        return dataset
+
+    wrapped = paired._with_training_reader_threads(build, num_threads=2, report=report)
+    train = SimpleNamespace(augment=True)
+    validation = SimpleNamespace(augment=False)
+    assert wrapped(train, num_threads=4, seed=19) is train
+    assert wrapped(validation, num_threads=4, seed=19) is validation
+    assert calls == [{"num_threads": 2, "seed": 19}, {"num_threads": 4, "seed": 19}]
+    assert report["grain_read_options"] == {
+        split: {
+            "num_threads": count,
+            "prefetch_buffer_size": grain.ReadOptions(num_threads=count).prefetch_buffer_size,
+        }
+        for split, count in (("train", 2), ("validation", 4))
+    }
+    assert (
+        report["grain_read_options"]["train"]["prefetch_buffer_size"]
+        == report["grain_read_options"]["validation"]["prefetch_buffer_size"]
+    )
+
+
 def test_paired_dataset_finds_both_nifti_extensions(tmp_path):
     root = tmp_path / "nested" / "training"
     for index in range(1, 5):

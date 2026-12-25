@@ -63,6 +63,19 @@ _LOADER_LIVE_ARMS = (
     "jax_shuffle_all_loader_trace",
     "jax_shuffle_loader_trace",
 )
+_READER_SEED = _DECODER_PAIRS["shuffle_all"][0]
+_READER_CONTROLS = {
+    "4": (_READER_SEED, "jax_shuffle_all_reused"),
+    "2": (_READER_SEED, "jax_shuffle_all_threads2"),
+}
+_READER_TRACES = {"4": _LOADER_TARGETS["shuffle_all"], "2": "jax_shuffle_all_threads2_trace"}
+_READER_ARMS = (
+    _READER_SEED,
+    _READER_CONTROLS["4"][1],
+    _READER_CONTROLS["2"][1],
+    _READER_TRACES["2"],
+    _READER_TRACES["4"],
+)
 
 
 def _run_arm(
@@ -78,6 +91,7 @@ def _run_arm(
     audit_validation_cache: bool = False,
     profile_warm_every: int = 0,
     trace_warm_loader: bool = False,
+    train_reader_threads: int | None = None,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -146,6 +160,8 @@ def _run_arm(
                 command += ["--profile-warm-every", str(profile_warm_every)]
             if trace_warm_loader:
                 command.append("--trace-warm-loader")
+            if train_reader_threads is not None:
+                command += ["--train-reader-threads", str(train_reader_threads)]
         else:
             env["KERAS_BACKEND"] = "torch"
         if training_only:
@@ -228,6 +244,7 @@ def _summarize(arms: dict) -> dict:
                 "jax_shuffle_all_reused",
                 *_PROFILE_TARGETS.values(),
                 *_LOADER_TARGETS.values(),
+                *_READER_ARMS[1:],
             )
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")
@@ -315,9 +332,7 @@ def _validate_decoder_live(arms: dict, summary: dict, *, operators=_DECODER_LIVE
         raise ValueError("Padding and shuffle must operate on the same decoder stages.")
 
 
-def _matched_warm_rows(arms: dict, operator: str, name: str, key: str, stride: int) -> list[dict]:
-    seed, control = (arms[arm] for arm in _DECODER_PAIRS[operator])
-    traced = arms[name]
+def _validate_warm_target(seed: dict, control: dict, traced: dict, name: str) -> None:
     for cache in ("train_cache", "validation_cache"):
         if not _reused_executable(seed[cache], traced[cache]):
             raise ValueError(f"{name} did not reuse {cache}.")
@@ -336,6 +351,14 @@ def _matched_warm_rows(arms: dict, operator: str, name: str, key: str, stride: i
             raise ValueError(f"Unmatched {field} for {name}.")
     if "prediction_seconds" in fit or not fit["center_output_enabled"]:
         raise ValueError(f"Expected training only with live augmentation: {name}.")
+
+
+def _matched_warm_rows(
+    arms: dict, pair: tuple[str, str], name: str, key: str, stride: int
+) -> list[dict]:
+    seed, control = (arms[arm] for arm in pair)
+    _validate_warm_target(seed, control, arms[name], name)
+    fit = arms[name]["fit"]
     rows = fit[key]
     expected = [
         (epoch, batch, 1)
@@ -350,7 +373,9 @@ def _matched_warm_rows(arms: dict, operator: str, name: str, key: str, stride: i
 def _summarize_warm_profiles(arms: dict, *, stride: int = _WARM_PROFILE_EVERY) -> dict:
     result = {}
     for operator, name in _PROFILE_TARGETS.items():
-        rows = _matched_warm_rows(arms, operator, name, "jax_warm_step_probe", stride)
+        rows = _matched_warm_rows(
+            arms, _DECODER_PAIRS[operator], name, "jax_warm_step_probe", stride
+        )
         durations = {
             "input_wait_seconds": [r["input_wait_seconds"] for r in rows],
             "step_excluding_input_seconds": [
@@ -369,11 +394,13 @@ def _summarize_warm_profiles(arms: dict, *, stride: int = _WARM_PROFILE_EVERY) -
     return result
 
 
-def _summarize_warm_loader(arms: dict, *, slow_seconds: float = 0.25) -> dict:
+def _summarize_warm_loader(
+    arms: dict, *, slow_seconds: float = 0.25, targets=_LOADER_TARGETS, controls=_DECODER_PAIRS
+) -> dict:
     result = {}
     baseline_keys = None
-    for operator, name in _LOADER_TARGETS.items():
-        rows = _matched_warm_rows(arms, operator, name, "jax_warm_loader_probe", 1)
+    for operator, name in targets.items():
+        rows = _matched_warm_rows(arms, controls[operator], name, "jax_warm_loader_probe", 1)
         keys = []
         fetched = []
         for row in rows:
@@ -418,6 +445,48 @@ def _summarize_warm_loader(arms: dict, *, slow_seconds: float = 0.25) -> dict:
     return result
 
 
+def _reader_count(name: str) -> int:
+    return 2 if name in (_READER_CONTROLS["2"][1], _READER_TRACES["2"]) else 4
+
+
+def _summarize_reader_threads(arms: dict, timings: dict) -> dict:
+    reference = arms[_READER_CONTROLS["4"][1]]
+    reference_fit = reference["fit"]
+    if reference_fit["decoder_operator"] != "shuffle_all" or reference_fit["backend"] != "jax":
+        raise ValueError("The reader comparison requires the all-stage JAX shuffle decoder.")
+    if not reference_fit["jit_compile"]:
+        raise ValueError("The reader comparison requires JAX JIT compilation.")
+    ref_options = reference_fit["grain_read_options"]
+    for name in _READER_ARMS[1:]:
+        arm = arms[name]
+        _validate_warm_target(arms[_READER_SEED], reference, arm, name)
+        fit = arm["fit"]
+        options = fit["grain_read_options"]
+        if options["validation"] != ref_options["validation"] or options["train"] != {
+            **ref_options["train"],
+            "num_threads": _reader_count(name),
+        }:
+            raise ValueError(
+                f"Grain prefetch or reader settings did not match the protocol: {name}."
+            )
+        if fit["backend"] != "jax" or fit["model_parameters"] != reference_fit["model_parameters"]:
+            raise ValueError(f"Unmatched backend or model parameter count: {name}.")
+    loader = _summarize_warm_loader(arms, targets=_READER_TRACES, controls=_READER_CONTROLS)
+    result = {}
+    for count, (_, control) in _READER_CONTROLS.items():
+        result[count] = {"loader": loader[count]}
+        for label, name in (("untraced", control), ("traced", _READER_TRACES[count])):
+            fit = arms[name]["fit"]
+            epochs = timings[name]["training_epochs"][1:]
+            result[count][label] = {
+                "warm_seconds_per_batch": sum(e["total_seconds"] for e in epochs)
+                / sum(e["count"] for e in epochs),
+                "peak_host_rss_bytes": fit["host_memory"]["peak_sampled_rss_bytes"],
+                "peak_gpu_bytes": fit["gpu"]["peak_sampled_device_bytes"],
+            }
+    return result
+
+
 def main() -> None:
     """Run fresh processes and save each arm before comparing speed."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -455,6 +524,11 @@ def main() -> None:
         action="store_true",
         help="Compare live cached JAX shuffle fits with and without warm loader tracing.",
     )
+    modes.add_argument(
+        "--jax-compare-reader-threads",
+        action="store_true",
+        help="Compare two and four live Grain training readers with the same cached JAX decoder.",
+    )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -471,10 +545,13 @@ def main() -> None:
         names, epochs = _PROFILE_LIVE_ARMS, 4
     elif args.jax_trace_live_loader:
         names, epochs = _LOADER_LIVE_ARMS, 4
+    elif args.jax_compare_reader_threads:
+        names, epochs = _READER_ARMS, 4
     else:
         names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
     highest_live = args.jax_highest_live or args.jax_profile_live or args.jax_trace_live_loader
-    decoder_live = args.jax_decoder_live or highest_live
+    decoder_live = args.jax_decoder_live or highest_live or args.jax_compare_reader_threads
+    loader_targets = _READER_TRACES if args.jax_compare_reader_threads else _LOADER_TARGETS
     for name in names:
         jax_arm = name.startswith("jax_")
         arms[name] = _run_arm(
@@ -486,9 +563,10 @@ def main() -> None:
             epochs=epochs,
             training_only=args.torch_training or decoder_live,
             audit_first_batch=decoder_live and jax_arm and name not in _SEEDS,
-            audit_validation_cache=highest_live and jax_arm,
+            audit_validation_cache=(highest_live or args.jax_compare_reader_threads) and jax_arm,
             profile_warm_every=_WARM_PROFILE_EVERY if name in _PROFILE_TARGETS.values() else 0,
-            trace_warm_loader=name in _LOADER_TARGETS.values(),
+            trace_warm_loader=name in loader_targets.values(),
+            train_reader_threads=_reader_count(name) if args.jax_compare_reader_threads else None,
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)
@@ -505,6 +583,9 @@ def main() -> None:
         )
     if args.jax_trace_live_loader:
         _write_json(output, {"arms": arms, **summary, "warm_loader": _summarize_warm_loader(arms)})
+    if args.jax_compare_reader_threads:
+        reader_threads = _summarize_reader_threads(arms, summary["timings"])
+        _write_json(output, {"arms": arms, **summary, "reader_threads": reader_threads})
 
 
 if __name__ == "__main__":
