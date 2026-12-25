@@ -2564,3 +2564,14 @@ the unprofiled arms remained only about 1% apart. Keep production unchanged.
 Next, match the slow reads to their sampler and augmentation work and test
 whether a bounded loader change reduces the stalls without raising peak
 memory or changing batch order.
+
+Use `benchmarks.nnunet_workflow_timing --jax-trace-live-loader` to run the
+two cached control fits alongside their loader-traced counterparts. It
+links all 96 training input reads in epochs 2-4 to their Grain producer and
+device-transfer submission, checks consumed sampler keys across the two
+decoders, and reports slow reads (at least 250 ms) separately. Producer work
+can overlap the consumer wait, so these timings should not be added together.
+The probe adds no device fences to warm steps. Host submission is not transfer
+completion or GPU compute. Compare later epoch times with the untraced fits
+before attributing a speed difference to the loader. Full-volume inference
+and production settings are unchanged.

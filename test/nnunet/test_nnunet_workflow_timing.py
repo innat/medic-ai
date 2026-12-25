@@ -320,3 +320,50 @@ def test_warm_profiles_compare_synchronized_samples_to_matched_controls():
     arms["jax_shuffle_all_profiled"]["fit"]["jax_warm_step_probe"][0]["batch"] = 1
     with pytest.raises(ValueError, match="samples don't match the schedule"):
         timing._summarize_warm_profiles(arms, stride=2)
+
+
+def test_warm_loader_matches_sampler_order_and_summarizes_tail_reads():
+    arms = _highest_live_arms()
+    for operator, name in timing._LOADER_TARGETS.items():
+        _, baseline = timing._DECODER_PAIRS[operator]
+        arms[name] = deepcopy(arms[baseline])
+        arms[name]["fit"]["jax_warm_loader_probe"] = [
+            {
+                "epoch": 2,
+                "batch": batch,
+                "batches_read": 1,
+                "input_wait_seconds": wait,
+                "loader_reads": [
+                    {
+                        "adapter_reads": [
+                            {
+                                "adapter_next_seconds": wait - 0.01,
+                                "producer": {
+                                    "batch_index": batch + 2,
+                                    "seed": 10 + batch,
+                                    "patches": [{"case_load_seconds": 0.04}, {}],
+                                    "producer_seconds": 0.1,
+                                    "batch_assembly_seconds": 0.01,
+                                },
+                            }
+                        ],
+                        "device_staging_calls": [{"submission_seconds": 0.01}],
+                    }
+                ],
+            }
+            for batch, wait in enumerate((0.02, 0.4), start=1)
+        ]
+    timing._summarize(arms)
+    report = timing._summarize_warm_loader(arms)["shuffle"]
+    assert report["slow_read_wait_seconds"] == 0.4
+    assert report["slow_read_stages"]["matched_producers"] == 1
+    assert report["slow_read_stages"]["case_load_seconds"] == 0.04
+    assert report["other_read_stages"]["matched_producers"] == 1
+    row = arms["jax_shuffle_all_loader_trace"]["fit"]["jax_warm_loader_probe"][0]
+    adapter = row["loader_reads"][0]["adapter_reads"][0]
+    adapter["producer"]["seed"] = -1
+    with pytest.raises(ValueError, match="Different consumed sampler keys"):
+        timing._summarize_warm_loader(arms)
+    del adapter["producer"]
+    with pytest.raises(ValueError, match="did not match each consumed batch"):
+        timing._summarize_warm_loader(arms)

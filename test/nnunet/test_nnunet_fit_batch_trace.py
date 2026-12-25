@@ -109,6 +109,37 @@ def test_warm_probe_excludes_queued_work_and_only_fences_selected_calls():
     assert len(records) == 1 and len(waits) == 2
 
 
+def test_warm_loader_trace_reads_inputs_without_fencing_model_state():
+    records = []
+    position = (1, 2)
+
+    @contextmanager
+    def input_context():
+        yield {"adapter_reads": ["consumed"]}
+
+    def step(state, iterator):
+        return state + next(iterator)
+
+    observed = probe_warm_jax_steps(
+        step,
+        records,
+        stride=1,
+        limit=2,
+        position=lambda: position,
+        ready=None,
+        input_context=input_context,
+    )
+    assert observed(2, iter([3])) == 5
+    assert records == []
+    position = (2, 1)
+    iterator = iter([3, 4])
+    assert observed(2, iterator) == 5
+    assert next(iterator) == 4
+    assert records[0]["batches_read"] == 1
+    assert records[0]["loader_reads"] == [{"adapter_reads": ["consumed"]}]
+    assert "preceding_wait_seconds" not in records[0]
+
+
 def test_jax_probe_partitions_blocking_input_and_model_wall_without_extra_reads():
     now = 0
     records, events = [], []

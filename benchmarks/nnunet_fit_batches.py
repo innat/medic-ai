@@ -69,7 +69,8 @@ def probe_jax_steps(
 
     The input wait includes adapter work and transfer submission. The remaining
     wall time includes any pending transfer, tracing, compilation, and executing
-    the model, optimizer, and metrics. Probed calls synchronize once at the end.
+    the model, optimizer, and metrics when ``ready`` synchronizes the result.
+    With ``ready=None``, the timing only covers host work and dispatch.
     An optional input context captures work that happens inside each read.
     An optional observer runs only for the first consumed batch, outside its
     input wait timer but inside the first step's wall time.
@@ -102,7 +103,8 @@ def probe_jax_steps(
             start = clock()
             result = step(state, consume())
             returned = clock()
-            ready(result)
+            if ready is not None:
+                ready(result)
             end = clock()
         records.append(
             {
@@ -120,20 +122,27 @@ def probe_jax_steps(
     return timed
 
 
-def probe_warm_jax_steps(step, records, *, stride, limit, position, ready, clock=perf_counter):
-    """Sample later steps without charging outstanding work to the current batch."""
-    timed = probe_jax_steps(step, records, limit=limit, ready=ready, clock=clock)
+def probe_warm_jax_steps(
+    step, records, *, stride, limit, position, ready, input_context=nullcontext, clock=perf_counter
+):
+    """Sample later steps, or trace input only without added fences if ``ready=None``."""
+    timed = probe_jax_steps(
+        step, records, limit=limit, ready=ready, input_context=input_context, clock=clock
+    )
 
     @wraps(step)
     def selected(state, iterator):
         epoch, batch = position()
         if epoch < 2 or batch % stride or len(records) >= limit:
             return step(state, iterator)
-        started = clock()
-        ready(state)
-        preceding_wait = clock() - started
+        if ready is not None:
+            started = clock()
+            ready(state)
+            preceding_wait = clock() - started
         result = timed(state, iterator)
-        records[-1].update(epoch=epoch, batch=batch, preceding_wait_seconds=preceding_wait)
+        records[-1].update(epoch=epoch, batch=batch)
+        if ready is not None:
+            records[-1]["preceding_wait_seconds"] = preceding_wait
         return result
 
     return selected
