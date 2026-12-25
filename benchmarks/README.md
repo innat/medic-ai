@@ -2789,3 +2789,23 @@ use one preprocessed cache and must match the sampler order and complete
 image/target digests for nine seeded batches. Report warm waits, delivery
 intervals, and peak RSS. This is a live loader measurement with a simulated
 consumer, not a model-training speed or GPU memory measurement.
+
+[Kaggle v121](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/121)
+verified `fe9545e` on CPU. All 85 tests and four loader runs passed. Both
+pairs matched all 128 sampler keys and exact image and target digests for
+nine audited batches, including the final head and all four auxiliary heads.
+
+| Warm loader metric | Reference | Shared neighbors |
+| --- | ---: | ---: |
+| Saturated delivery interval | 1.582 s | 1.144 s |
+| Saturated input-wait p95 | 5.075 s | 3.319 s |
+| Saturated peak process RSS | 4.672 GiB | 4.490 GiB |
+| Paced delivery interval (includes 750 ms pause) | 1.317 s | 1.167 s |
+| Paced input-wait p95 | 2.861 s | 1.714 s |
+| Paced peak process RSS | 4.840 GiB | 4.519 GiB |
+
+The delivery interval fell by about 28% saturated and 11% paced. Waits
+over the 250 ms threshold were more frequent (58 to 66 saturated, 29 to
+38 paced), but the total wait and the p95 both fell. This confirms a CPU
+loader improvement, not yet a GPU training speedup. Keep the shared vote
+benchmark-only until the matched GPU fit confirms throughput and memory.
