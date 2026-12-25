@@ -2274,3 +2274,22 @@ the same six-epoch target fold, preserving patch validation and checkpoint
 saving but skipping full-volume prediction and export. Compare the first
 batch, later batches, fit time, and actual optimizer updates rather than
 treating the process wall time as a pure GPU measurement.
+
+[Kaggle v105](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/105)
+verified `01fff71` on a T4. The old metric reproduced the mixed-device
+error; all six CUDA regression cases passed after the fix. All 16 protocol
+tests and three fits passed, with 192 updates per fit and PyTorch 2.11.0
+in each arm. Full-volume inference was not run.
+
+| Training timing | MedicAI Torch eager | Upstream eager | Upstream compiled |
+| --- | ---: | ---: | ---: |
+| First training batch | 39.20 s | 14.44 s | 66.00 s |
+| Mean training batch, epochs 2-6 | 17.119 s | 0.708 s | 0.594 s |
+| Fit, with patch validation and checkpointing | 4035.03 s | 173.55 s | 223.69 s |
+
+Switching to Torch did not close the workflow gap. MedicAI Torch used the
+eager, full-grid CPU augmentation path. Its later batch intervals include
+input waits, so the 24x gap versus eager upstream is not a GPU kernel
+measurement. Next, compare the same MedicAI Torch fit with normal input
+and prebuilt batches and time the CPU augmentation separately. Keep JAX
+as the faster measured MedicAI training path for this BraTS recipe.
