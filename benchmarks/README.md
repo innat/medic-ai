@@ -2470,3 +2470,23 @@ per-phase peak. Retained device reservations can show up in the next phase's
 baseline, so use the fresh reused-cache process, not just the cold run's
 steady phase, to distinguish retained compilation memory from the cost of
 executing the cached workload.
+
+[Kaggle v111](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/111)
+verified `bcfd272` on a T4. All 44 tests and four fits passed. Both reused
+processes verified a hit for their training executable and completed the same
+24 timed optimizer updates as their cold controls.
+
+| Resident JAX metric | Lower-stage cold | All-stage cold | Lower-stage reused | All-stage reused |
+| --- | ---: | ---: | ---: | ---: |
+| First-call sampled device peak | 9.575 GiB | 11.499 GiB | 9.572 GiB | 9.570 GiB |
+| Steady sampled device peak | 9.577 GiB | 11.501 GiB | 9.573 GiB | 9.571 GiB |
+| Median steady step | 0.880 s | 0.667 s | 0.891 s | 0.713 s |
+
+The extra 1970 MiB appeared on the cold first call and remained visible
+through warmup and timed steps in that process. It did not carry over to
+the fresh reused-cache process: the two peak values were within 2 MiB at
+every phase. Cached all-stage shuffle took 19.9% less time per step than
+cached lower-stage shuffle. This supports a matched cached live fit next,
+not a default change. A cache miss still has the higher measured device
+requirement for this workload, and the measurements do not identify which
+internal compiler or runtime allocation caused it.
