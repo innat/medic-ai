@@ -2540,3 +2540,27 @@ it is not an isolated GPU kernel time. The unfenced fits show whether
 sampling itself changes throughput. All fits keep live augmentation and
 patch validation, verify training and validation cache hits on the
 target fold, and skip full-volume inference.
+
+[Kaggle v113](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/113)
+verified `b8986cf` on a T4. All 53 tests and six fits passed with 128
+optimizer updates per arm. All four target fits verified training and
+validation cache reuse. Each profiled fit recorded 24 matched positions.
+
+| Live target-fold metric | Lower-stage shuffle | All-stage shuffle |
+| --- | ---: | ---: |
+| Unprofiled mean batch, epochs 2-4 | 0.979 s | 0.968 s |
+| Profiled mean batch, epochs 2-4 | 1.020 s | 0.997 s |
+| Sampled mean input wait | 0.110 s | 0.189 s |
+| Sampled median input wait | 0.013 s | 0.016 s |
+| Sampled mean synchronized step excluding input | 0.916 s | 0.745 s |
+| Sampled mean wait for preceding work | 0.00054 s | 0.00046 s |
+
+The synchronized step excluding input took 18.7% less time with all-stage
+shuffle. Input wait was usually small, but late stalls pushed epoch 4's
+sampled mean to 0.289 s for lower-stage and 0.425 s for all-stage. This
+offset part of the step gain in the sampled data; it does not fully explain
+the unprofiled fits. Sampling made later batches 3-4% slower overall, and
+the unprofiled arms remained only about 1% apart. Keep production unchanged.
+Next, match the slow reads to their sampler and augmentation work and test
+whether a bounded loader change reduces the stalls without raising peak
+memory or changing batch order.
