@@ -188,7 +188,7 @@ def _compare(root: Path, *, candidate: str = "padded", training_only: bool = Fal
     for key in ("timed_calls", "warmup_calls", "timed_optimizer_updates"):
         if native["training_step"][key] != alternative["training_step"][key]:
             raise ValueError(f"The training arms differ on {key}.")
-    left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in (native, padded))
+    left_loss, right_loss = (arm["training_step"]["final_loss"] for arm in arms.values())
     loss_error = abs(left_loss - right_loss) / max(abs(left_loss), abs(right_loss), 1e-8)
     inference = {} if training_only else _compare_inference(root, arms, candidate)
     with (
