@@ -2506,3 +2506,25 @@ actual update counts, fit wall time, and peak sampled GPU memory. The two
 cache-seeding fits are reported separately. Upstream and MedicAI share the
 geometry and training schedule, not their full augmentation pipelines or
 model implementations.
+
+[Kaggle v112](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/112)
+verified `45ce5a4` on a T4. All 51 tests and five fits passed with 128
+optimizer updates per fit. Both JAX target fits verified training and
+patch-validation cache hits and had identical starting weights and first
+training batch digests. The all-stage arm added only the highest stage.
+
+| Live target fold | Lower-stage shuffle | All-stage shuffle | Upstream compiled |
+| --- | ---: | ---: | ---: |
+| Mean training batch, epochs 2-4 | 1.078 s | 1.067 s | 0.753 s |
+| Fit, with patch validation and checkpointing | 208.46 s | 208.12 s | 204.99 s |
+| Peak sampled device use | 9.577 GiB | 9.577 GiB | 7.283 GiB |
+
+The cached target fit was only about 1% faster per later batch with all-stage
+shuffle, with virtually identical fit wall time; it did not reproduce v111's
+resident speedup. Its warm batches still took 42% longer than compiled
+upstream, despite similar fit wall time on this short budget. The all-stage
+seed again peaked about 1.92 GiB higher than the lower-stage seed, but that
+increase did not carry over to the cached target fit. Keep the production
+path unchanged. Time consumed-batch input waits and synchronized training
+work in later epochs before attributing the missing live gain to the loader
+or model. The table excludes the seed fits, preparation, and inference.
