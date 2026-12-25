@@ -2575,3 +2575,29 @@ The probe adds no device fences to warm steps. Host submission is not transfer
 completion or GPU compute. Compare later epoch times with the untraced fits
 before attributing a speed difference to the loader. Full-volume inference
 and production settings are unchanged.
+
+[Kaggle v114](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/114)
+ran `8f2cb5a` on a T4. All 61 tests and six fits passed (128 optimizer
+updates each), with training and validation cache hits in all four target
+fits. The notebook failed in the final report: Keras stages one batch
+ahead on GPU, so the last training step consumed a buffered batch without
+an adapter read or transfer submission. The raw trace has 96 warm training
+steps and 95 matched input fetches per decoder, with identical sampler
+keys across the two traces. The table excludes the buffered final step
+from input-fetch metrics only.
+
+| Warm target-fold metric | Lower-stage shuffle | All-stage shuffle |
+| --- | ---: | ---: |
+| Untraced mean batch, epochs 2-4 | 1.070 s | 1.060 s |
+| Traced mean batch, epochs 2-4 | 1.044 s | 1.058 s |
+| Matched input fetches taking at least 250 ms | 14/95 | 31/95 |
+| Mean input wait across matched fetches | 0.234 s | 0.434 s |
+| Mean transfer submission for slow fetches | 0.013 s | 0.011 s |
+
+All 45 slow fetches finished waiting for a producer that was still
+working when the read began. NumPy materialization took longer on the
+slow batches; its timing includes any wait for asynchronous CPU
+augmentation, not just copying. These results point to producer work
+not staying ahead of consumption, not slow transfer submission. Fix the
+report to distinguish fetch from consumption before trying to tune the
+producer. The controls still show only about a 1% all-stage speedup.
