@@ -21,7 +21,7 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
-from benchmarks.nnunet_fit_batches import BatchTrace, probe_jax_steps
+from benchmarks.nnunet_fit_batches import BatchTrace, _array_digest, _batch_arrays, probe_jax_steps
 from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
 
 _DATASET = "Dataset901_BraTS2020Paired"
@@ -593,6 +593,11 @@ def _run_medicai(
         report["center_output_enabled"] = result[3]._uses_center_output
         return result
 
+    def audit_first_batch(batch):
+        report["first_training_batch_digests"] = {
+            key: _array_digest(value) for key, value in _batch_arrays(batch).items()
+        }
+
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             if backend == "torch" and self.model.weights[0].value.device.type != "cuda":
@@ -620,6 +625,9 @@ def _run_medicai(
                     ready=jax.block_until_ready,
                     first_context=lambda: jax.log_compiles(True),
                     input_context=loader_context,
+                    observe_first_input=(
+                        audit_first_batch if getattr(args, "audit_first_batch", False) else None
+                    ),
                 )
             if batch_trace is not None:
                 self.original_train_function = self.model.train_function
@@ -717,6 +725,10 @@ def _run_medicai(
         elif backend == "tensorflow":
             tf.test.experimental.sync_devices()
     report["fit_phases"] = timings.summary()
+    if jit_compile:
+        report["allocator_peak_bytes_in_use"] = (jax.devices("gpu")[0].memory_stats() or {}).get(
+            "peak_bytes_in_use"
+        )
     if len(history["loss"]) != args.epochs or not np.isfinite(history["loss"]).all():
         raise RuntimeError("The MedicAI arm did not complete the scheduled finite training epochs.")
     if (report["training_batches"], report["validation_batches"]) != (
@@ -1108,10 +1120,21 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
-        "--training-only", action="store_true", help="Skip full-volume holdout inference after fit."
+        "--audit-first-batch",
+        action="store_true",
+        help="Hash the first batch consumed by the JAX step probe.",
     )
     parser.add_argument(
+        "--training-only", action="store_true", help="Skip full-volume holdout inference after fit."
+    )
+    decoder = parser.add_mutually_exclusive_group()
+    decoder.add_argument(
         "--medicai-jax-padding", action="store_true", help="Opt in to padded JAX decoder training."
+    )
+    decoder.add_argument(
+        "--medicai-jax-shuffle",
+        action="store_true",
+        help="Use the benchmark-only JAX decoder projection and shuffle.",
     )
     parser.add_argument(
         "--upstream-mode",
@@ -1122,8 +1145,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.training_only and args.stage not in ("upstream", "medicai"):
         parser.error("--training-only requires a single training stage.")
-    if args.medicai_jax_padding and args.stage != "medicai":
-        parser.error("--medicai-jax-padding only applies to the medicai stage.")
+    custom_decoder = args.medicai_jax_padding or args.medicai_jax_shuffle
+    if custom_decoder and args.stage != "medicai":
+        parser.error("JAX decoder overrides only apply to the medicai stage.")
     if args.stage != "upstream" and args.upstream_mode != "legacy_eager":
         parser.error("--upstream-mode only applies to the upstream stage.")
     if args.cases < 4 or min(args.epochs, args.batch_size, args.train_steps, args.val_steps) < 1:
@@ -1140,6 +1164,8 @@ def main() -> None:
         parser.error("A study requires explicit matched geometry and distinct folds.")
     if args.trace_jax_fit:
         args.diagnose_jax_steps = args.epochs * args.train_steps
+    if args.audit_first_batch and (args.stage != "medicai" or not args.diagnose_jax_steps):
+        parser.error("--audit-first-batch requires the MedicAI JAX training-step probe.")
     random.seed(args.seed)
     np.random.seed(args.seed)
     cases = _find_cases(args.dataset_root.resolve(), args.cases)
@@ -1167,15 +1193,18 @@ def main() -> None:
     }
     if args.stage == "upstream":
         _run_upstream(args, work, cases, splits, report)
-    elif args.medicai_jax_padding:
+    elif custom_decoder:
         import keras
 
-        from benchmarks.nnunet_jax_padded_fit import _recipe
+        from benchmarks.nnunet_jax_padded_fit import _decoder_implementation, _recipe
 
         if keras.config.backend() != "jax":
-            parser.error("--medicai-jax-padding requires KERAS_BACKEND=jax.")
-        _run_medicai(args, work, cases, splits, report, trainer=_recipe(True))
+            parser.error("JAX decoder overrides require KERAS_BACKEND=jax.")
+        report["decoder_operator"] = "shuffle" if args.medicai_jax_shuffle else "padded"
+        with _decoder_implementation(report["decoder_operator"]):
+            _run_medicai(args, work, cases, splits, report, trainer=_recipe(True))
     else:
+        report["decoder_operator"] = "native"
         _run_medicai(args, work, cases, splits, report)
     _write_json(work / "fit.json", report)
 

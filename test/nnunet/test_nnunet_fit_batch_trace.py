@@ -43,6 +43,21 @@ def test_replay_records_only_consumed_batches_in_order(tmp_path, deep_supervisio
         replay_dataset(capture_dir, "train", 3, num_threads=1)
 
 
+def test_jax_probe_observes_only_first_consumed_batch():
+    observed, records = [], []
+
+    def step(_, iterator):
+        return next(iterator), next(iterator)
+
+    timed = probe_jax_steps(
+        step, records, limit=2, ready=lambda _: None, observe_first_input=observed.append
+    )
+    assert timed(None, iter([1, 2])) == (1, 2)
+    assert timed(None, iter([3, 4])) == (3, 4)
+    assert observed == [1]
+    assert [record["batches_read"] for record in records] == [2, 2]
+
+
 def test_jax_probe_partitions_blocking_input_and_model_wall_without_extra_reads():
     now = 0
     records, events = [], []

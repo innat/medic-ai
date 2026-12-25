@@ -62,6 +62,7 @@ def probe_jax_steps(
     ready,
     first_context=nullcontext,
     input_context=nullcontext,
+    observe_first_input=None,
     clock=perf_counter,
 ):
     """Time actual JAX step input waits separately from the rest of the step.
@@ -70,6 +71,8 @@ def probe_jax_steps(
     wall time includes any pending transfer, tracing, compilation, and executing
     the model, optimizer, and metrics. Probed calls synchronize once at the end.
     An optional input context captures work that happens inside each read.
+    An optional observer runs only for the first consumed batch, outside its
+    input wait timer but inside the first step's wall time.
     """
 
     @wraps(step)
@@ -91,6 +94,8 @@ def probe_jax_steps(
                     input_times.append(clock() - started)
                 if read is not None:
                     loader_reads.append(read)
+                if observe_first_input is not None and not records and len(input_times) == 1:
+                    observe_first_input(batch)
                 yield batch
 
         with first_context() if not records else nullcontext():

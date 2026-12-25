@@ -146,3 +146,73 @@ def test_training_only_does_not_require_holdout_predictions(tmp_path, monkeypatc
     phases = timing._summarize({"medicai_torch": arm})["timings"]["medicai_torch"]
     assert phases["patch_validation_seconds"] == 10
     assert "holdout_prediction_export_seconds" not in phases
+
+
+def test_live_decoder_arms_keep_separate_seed_caches(tmp_path, monkeypatch):
+    commands = {}
+
+    def run(command, *, env, stdout, stderr, check):
+        commands[Path(stdout.name).stem] = (command, env["JAX_COMPILATION_CACHE_DIR"])
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(timing.subprocess, "run", run)
+    for name in timing._DECODER_LIVE_ARMS:
+        timing._run_arm(
+            name,
+            tmp_path,
+            tmp_path,
+            tmp_path,
+            {},
+            training_only=True,
+            audit_first_batch=name not in timing._SEEDS,
+        )
+
+    dirs = set()
+    for seed, target in timing._DECODER_PAIRS.values():
+        seed_args, seed_cache = commands[seed]
+        target_args, target_cache = commands[target]
+        assert seed_cache == target_cache
+        dirs.add(target_cache)
+        assert "--training-only" in seed_args and "--training-only" in target_args
+        assert "--audit-first-batch" not in seed_args and "--audit-first-batch" in target_args
+    assert len(dirs) == 3
+    assert "--medicai-jax-shuffle" in commands["jax_shuffle_reused"][0]
+    assert "--medicai-jax-padding" not in commands["jax_shuffle_reused"][0]
+
+
+def test_live_decoder_comparison_requires_matching_first_batch_and_warm_cache():
+    arms = {}
+    for index, (operator, (seed, target)) in enumerate(timing._DECODER_PAIRS.items()):
+        fit = _fit()
+        del fit["prediction_seconds"]
+        fit.update(
+            decoder_operator=operator,
+            backend="jax",
+            jit_compile=True,
+            center_output_enabled=True,
+            padded_decoder_stages=[] if operator == "native" else [0, 1],
+            model_parameters=100,
+            first_training_batch_digests={"image": "same", "target_final": "same"},
+            backend_version="same",
+            keras_version="same",
+        )
+        cache = f"operator-{index}"
+        arms[seed] = {
+            "fit": {**fit, "fold": 0},
+            "returncode": 0,
+            "train_cache": {"persistent_cache_misses": [cache]},
+        }
+        arms[target] = {
+            "fit": fit,
+            "returncode": 0,
+            "process_seconds": 160,
+            "train_cache": {"persistent_cache_hits": [cache]},
+        }
+
+    summary = timing._summarize(arms)
+    timing._validate_decoder_live(arms, summary)
+    with pytest.raises(ValueError, match="cache reuse was not verified for shuffle"):
+        timing._validate_decoder_live(arms, {**summary, "shuffle_cache_reuse_verified": False})
+    arms["jax_shuffle_reused"]["fit"]["first_training_batch_digests"] = {"image": "different"}
+    with pytest.raises(ValueError, match="Unmatched first_training_batch_digests"):
+        timing._validate_decoder_live(arms, summary)

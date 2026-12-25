@@ -2376,3 +2376,19 @@ relative L2 errors against native were 0.1175% and 0.1677%, respectively.
 The small timing difference between alternatives is not conclusive from one
 run. Verify the candidate in a matched live, cached JAX fit before changing
 any production path. No inference was run.
+
+To check whether the resident result carries over to live training, run
+`benchmarks.nnunet_workflow_timing --jax-decoder-live` with a fresh work
+directory. Native, padded, and shuffle each seed a separate compilation
+cache on fold 0, then fit fold 1 in a fresh process with normal Grain
+sampling and augmentation. Each fit schedules four epochs of 32 training
+batches and four patch-validation batches per epoch. Cache seeding time is
+reported separately and is not part of the target-fold comparison.
+
+The report checks actual JAX executable cache hits and matching target-fold
+initial weights, geometry, and first consumed training batch. The first
+batch hash also covers deep-supervision targets; it is a spot check, not a
+trace of the whole stream. Use epochs 2-4 for steady training throughput:
+the first batch includes the audit overhead. Report actual optimizer
+updates, fit time, peak JAX allocator use, and sampled device memory. No
+inference is run, and shuffle remains a benchmark-only implementation.

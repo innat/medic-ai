@@ -38,6 +38,14 @@ def _shuffle_conv3d_transpose(image, kernel, bias):
     )
 
 
+def _decoder_implementation(name: str):
+    from medicai.trainers.nnunet.models import blocks
+
+    if name == "shuffle":
+        return patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
+    return nullcontext()
+
+
 def _recipe(enabled):
     from medicai.trainers.nnunet import nnUNetTrainer
     from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
@@ -78,8 +86,6 @@ def _run_arm(args, root: Path) -> None:
     import jax
     import keras
 
-    from medicai.trainers.nnunet.models import blocks
-
     devices = jax.devices(args.device)
     if args.device == "gpu" and len(devices) != 1:
         raise ValueError("Use one visible GPU per benchmark process.")
@@ -90,12 +96,7 @@ def _run_arm(args, root: Path) -> None:
         raise ValueError("The resident inputs do not match their prepared manifest.")
     target_digests = [{key: _array_digest(value) for key, value in y.items()} for _, y in batches]
     enabled = args.stage in ("padded", "shuffle")
-    implementation = (
-        patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
-        if args.stage == "shuffle"
-        else nullcontext()
-    )
-    with keras.device(f"{args.device}:0"), implementation:
+    with keras.device(f"{args.device}:0"), _decoder_implementation(args.stage):
         model = _compiled_model(root, enabled)
         weights = _restore(root, model)
         stages = [
