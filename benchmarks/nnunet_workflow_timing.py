@@ -375,35 +375,44 @@ def _summarize_warm_loader(arms: dict, *, slow_seconds: float = 0.25) -> dict:
     for operator, name in _LOADER_TARGETS.items():
         rows = _matched_warm_rows(arms, operator, name, "jax_warm_loader_probe", 1)
         keys = []
+        fetched = []
         for row in rows:
             reads = row.get("loader_reads", ())
-            if len(reads) != 1:
-                raise ValueError(f"Expected one input read per batch for {name}.")
+            if len(reads) != 1 or "preceding_wait_seconds" in row:
+                raise ValueError(f"Expected one asynchronous input read per step for {name}.")
             read = reads[0]
             adapters = read["adapter_reads"]
             staging = read["device_staging_calls"]
+            # Keras JAX can drain its one-batch-ahead buffer on the final step.
+            if row is rows[-1] and not adapters and not staging:
+                continue
             if len(adapters) != len(staging) or len(adapters) != 1 or "producer" not in adapters[0]:
-                raise ValueError(f"Loader trace did not match each consumed batch for {name}.")
+                raise ValueError(f"Loader trace did not match each fetch for {name}.")
             producer = adapters[0]["producer"]
             if (
                 len(producer["patches"]) != arms[name]["fit"]["batch_size"]
-                or "preceding_wait_seconds" in row
                 or "readiness_wait_seconds" in staging[0]
             ):
                 raise ValueError(f"Expected a full asynchronous loader trace for {name}.")
             keys.append((producer["batch_index"], producer["seed"]))
+            fetched.append(row)
+        if not fetched:
+            raise ValueError(f"No matched warm loader fetches for {name}.")
         if baseline_keys is not None and keys != baseline_keys:
-            raise ValueError(f"Different consumed sampler keys for {name}.")
+            raise ValueError(f"Different fetched sampler keys for {name}.")
         baseline_keys = keys
-        waits = [row["input_wait_seconds"] for row in rows]
-        slow = [row for row in rows if row["input_wait_seconds"] >= slow_seconds]
+        waits = [row["input_wait_seconds"] for row in fetched]
+        slow = [row for row in fetched if row["input_wait_seconds"] >= slow_seconds]
         result[operator] = {
+            "consumed_batches": len(rows),
+            "matched_fetches": len(fetched),
+            "buffered_final_batch": len(fetched) != len(rows),
             "input_wait_seconds": {"mean": mean(waits), "median": median(waits), "max": max(waits)},
             "slow_read_threshold_seconds": slow_seconds,
             "slow_read_wait_seconds": sum(row["input_wait_seconds"] for row in slow),
             "slow_read_stages": summarize_loader_steps(slow),
             "other_read_stages": summarize_loader_steps(
-                [row for row in rows if row["input_wait_seconds"] < slow_seconds]
+                [row for row in fetched if row["input_wait_seconds"] < slow_seconds]
             ),
         }
     return result

@@ -2567,9 +2567,11 @@ memory or changing batch order.
 
 Use `benchmarks.nnunet_workflow_timing --jax-trace-live-loader` to run the
 two cached control fits alongside their loader-traced counterparts. It
-links all 96 training input reads in epochs 2-4 to their Grain producer and
-device-transfer submission, checks consumed sampler keys across the two
-decoders, and reports slow reads (at least 250 ms) separately. Producer work
+counts the 96 consumed training batches in epochs 2-4 separately from new
+fetches. Each fetch is matched to its Grain producer and device-transfer
+submission. The report checks fetched sampler keys across the two decoders
+and reports slow fetches (at least 250 ms) separately. Only the final step
+may consume an already-buffered batch without a new fetch. Producer work
 can overlap the consumer wait, so these timings should not be added together.
 The probe adds no device fences to warm steps. Host submission is not transfer
 completion or GPU compute. Compare later epoch times with the untraced fits
@@ -2598,6 +2600,6 @@ All 45 slow fetches finished waiting for a producer that was still
 working when the read began. NumPy materialization took longer on the
 slow batches; its timing includes any wait for asynchronous CPU
 augmentation, not just copying. These results point to producer work
-not staying ahead of consumption, not slow transfer submission. Fix the
-report to distinguish fetch from consumption before trying to tune the
-producer. The controls still show only about a 1% all-stage speedup.
+not staying ahead of consumption, not slow transfer submission. The
+controls still show only about a 1% all-stage speedup. The corrected
+report can be checked on the saved traces before tuning the producer.

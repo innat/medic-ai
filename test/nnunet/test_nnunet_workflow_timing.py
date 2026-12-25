@@ -322,7 +322,7 @@ def test_warm_profiles_compare_synchronized_samples_to_matched_controls():
         timing._summarize_warm_profiles(arms, stride=2)
 
 
-def test_warm_loader_matches_sampler_order_and_summarizes_tail_reads():
+def _warm_loader_arms():
     arms = _highest_live_arms()
     for operator, name in timing._LOADER_TARGETS.items():
         _, baseline = timing._DECODER_PAIRS[operator]
@@ -353,6 +353,11 @@ def test_warm_loader_matches_sampler_order_and_summarizes_tail_reads():
             }
             for batch, wait in enumerate((0.02, 0.4), start=1)
         ]
+    return arms
+
+
+def test_warm_loader_matches_sampler_order_and_summarizes_tail_reads():
+    arms = _warm_loader_arms()
     timing._summarize(arms)
     report = timing._summarize_warm_loader(arms)["shuffle"]
     assert report["slow_read_wait_seconds"] == 0.4
@@ -362,8 +367,39 @@ def test_warm_loader_matches_sampler_order_and_summarizes_tail_reads():
     row = arms["jax_shuffle_all_loader_trace"]["fit"]["jax_warm_loader_probe"][0]
     adapter = row["loader_reads"][0]["adapter_reads"][0]
     adapter["producer"]["seed"] = -1
-    with pytest.raises(ValueError, match="Different consumed sampler keys"):
+    with pytest.raises(ValueError, match="Different fetched sampler keys"):
         timing._summarize_warm_loader(arms)
     del adapter["producer"]
-    with pytest.raises(ValueError, match="did not match each consumed batch"):
+    with pytest.raises(ValueError, match="did not match each fetch"):
+        timing._summarize_warm_loader(arms)
+
+
+def test_warm_loader_counts_the_buffered_final_batch_without_a_fetch():
+    arms = _warm_loader_arms()
+    for name in timing._LOADER_TARGETS.values():
+        final_row = arms[name]["fit"]["jax_warm_loader_probe"][-1]
+        final_row["loader_reads"] = [{"adapter_reads": [], "device_staging_calls": []}]
+
+    report = timing._summarize_warm_loader(arms)["shuffle"]
+    assert report["consumed_batches"] == 2
+    assert report["matched_fetches"] == 1
+    assert report["buffered_final_batch"]
+    assert report["input_wait_seconds"]["max"] == 0.02
+    assert report["slow_read_stages"]["matched_producers"] == 0
+
+
+@pytest.mark.parametrize("batch", [0, 1], ids=["early", "final"])
+def test_warm_loader_rejects_missing_staging_for_an_observed_adapter_read(batch):
+    arms = _warm_loader_arms()
+    rows = arms["jax_shuffle_loader_trace"]["fit"]["jax_warm_loader_probe"]
+    rows[batch]["loader_reads"][0]["device_staging_calls"].clear()
+    with pytest.raises(ValueError, match="did not match each fetch"):
+        timing._summarize_warm_loader(arms)
+
+
+def test_warm_loader_rejects_a_missing_fetch_before_the_final_batch():
+    arms = _warm_loader_arms()
+    first = arms["jax_shuffle_loader_trace"]["fit"]["jax_warm_loader_probe"][0]
+    first["loader_reads"] = [{"adapter_reads": [], "device_staging_calls": []}]
+    with pytest.raises(ValueError, match="did not match each fetch"):
         timing._summarize_warm_loader(arms)
