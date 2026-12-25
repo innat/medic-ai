@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from statistics import mean, median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -45,6 +46,16 @@ _HIGHEST_LIVE_ARMS = (
 )
 _SEEDS = {seed for seed, _ in _DECODER_PAIRS.values()}
 _TORCH_TRAINING_ARMS = ("medicai_torch", "upstream_eager", "upstream_compiled")
+_PROFILE_TARGETS = {operator: f"jax_{operator}_profiled" for operator in _HIGHEST_LIVE_OPERATORS}
+_WARM_PROFILE_EVERY = 4
+_PROFILE_LIVE_ARMS = (
+    "jax_shuffle_seed",
+    "jax_shuffle_all_seed",
+    "jax_shuffle_reused",
+    "jax_shuffle_all_reused",
+    "jax_shuffle_all_profiled",
+    "jax_shuffle_profiled",
+)
 
 
 def _run_arm(
@@ -58,6 +69,7 @@ def _run_arm(
     training_only: bool = False,
     audit_first_batch: bool = False,
     audit_validation_cache: bool = False,
+    profile_warm_every: int = 0,
 ) -> dict:
     upstream = name.startswith("upstream_")
     jax = name.startswith("jax_")
@@ -122,6 +134,8 @@ def _run_arm(
                 command.append("--audit-first-batch")
             if audit_validation_cache:
                 command.append("--audit-validation-cache")
+            if profile_warm_every:
+                command += ["--profile-warm-every", str(profile_warm_every)]
         else:
             env["KERAS_BACKEND"] = "torch"
         if training_only:
@@ -197,7 +211,13 @@ def _summarize(arms: dict) -> dict:
         if name == "medicai_torch" and (fit["backend"] != "torch" or fit["jit_compile"]):
             raise ValueError("The MedicAI Torch arm must use the eager Torch backend.")
         if "padded_decoder_stages" in fit and bool(fit["padded_decoder_stages"]) != (
-            name in ("jax_padded_reused", "jax_shuffle_reused", "jax_shuffle_all_reused")
+            name
+            in (
+                "jax_padded_reused",
+                "jax_shuffle_reused",
+                "jax_shuffle_all_reused",
+                *_PROFILE_TARGETS.values(),
+            )
         ):
             raise ValueError(f"Unexpected decoder path: {name}.")
     if {"jax_cold", "jax_reused"} <= target.keys():
@@ -284,6 +304,55 @@ def _validate_decoder_live(arms: dict, summary: dict, *, operators=_DECODER_LIVE
         raise ValueError("Padding and shuffle must operate on the same decoder stages.")
 
 
+def _summarize_warm_profiles(arms: dict, *, stride: int = _WARM_PROFILE_EVERY) -> dict:
+    result = {}
+    for operator, name in _PROFILE_TARGETS.items():
+        seed, control = (arms[arm] for arm in _DECODER_PAIRS[operator])
+        profiled = arms[name]
+        for cache in ("train_cache", "validation_cache"):
+            if not _reused_executable(seed[cache], profiled[cache]):
+                raise ValueError(f"{operator} profile did not reuse {cache}.")
+        fit = profiled["fit"]
+        for key in (
+            "decoder_operator",
+            "initial_weights_sha256",
+            "first_training_batch_digests",
+            "padded_decoder_stages",
+            "center_output_enabled",
+            "jit_compile",
+            "backend_version",
+            "keras_version",
+        ):
+            if fit[key] != control["fit"][key]:
+                raise ValueError(f"Unmatched {key} for {operator} profile.")
+        if "prediction_seconds" in fit or not fit["center_output_enabled"]:
+            raise ValueError(f"Expected training only with live augmentation: {operator}.")
+        rows = fit["jax_warm_step_probe"]
+        expected = [
+            (epoch, batch, 1)
+            for epoch in range(2, fit["epochs"] + 1)
+            for batch in range(stride, fit["train_steps"] + 1, stride)
+        ]
+        if [(r["epoch"], r["batch"], r["batches_read"]) for r in rows] != expected:
+            raise ValueError(f"The warm step samples don't match the schedule for {operator}.")
+        durations = {
+            "input_wait_seconds": [r["input_wait_seconds"] for r in rows],
+            "step_excluding_input_seconds": [
+                r["step_wall_seconds"] - r["input_wait_seconds"] for r in rows
+            ],
+            "step_wall_seconds": [r["step_wall_seconds"] for r in rows],
+            "preceding_wait_seconds": [r["preceding_wait_seconds"] for r in rows],
+        }
+        result[operator] = {
+            "sample_count": len(rows),
+            "durations": {
+                phase: {"mean": mean(values), "median": median(values), "max": max(values)}
+                for phase, values in durations.items()
+            },
+        }
+    return result
+
+
 def main() -> None:
     """Run fresh processes and save each arm before comparing speed."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -311,6 +380,11 @@ def main() -> None:
         action="store_true",
         help="Compare cached lower- and all-stage JAX shuffle and upstream CUDA training.",
     )
+    modes.add_argument(
+        "--jax-profile-live",
+        action="store_true",
+        help="Compare uninstrumented and sampled cached JAX shuffle fits.",
+    )
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=False)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -323,10 +397,12 @@ def main() -> None:
         names, epochs = _DECODER_LIVE_ARMS, 4
     elif args.jax_highest_live:
         names, epochs = _HIGHEST_LIVE_ARMS, 4
+    elif args.jax_profile_live:
+        names, epochs = _PROFILE_LIVE_ARMS, 4
     else:
         names, epochs = (_LONG_ARMS, 6) if args.long_warm else (_ARMS, 3)
     for name in names:
-        decoder_live = args.jax_decoder_live or args.jax_highest_live
+        decoder_live = args.jax_decoder_live or args.jax_highest_live or args.jax_profile_live
         jax_arm = name.startswith("jax_")
         arms[name] = _run_arm(
             name,
@@ -337,7 +413,8 @@ def main() -> None:
             epochs=epochs,
             training_only=args.torch_training or decoder_live,
             audit_first_batch=decoder_live and jax_arm and name not in _SEEDS,
-            audit_validation_cache=args.jax_highest_live and jax_arm,
+            audit_validation_cache=(args.jax_highest_live or args.jax_profile_live) and jax_arm,
+            profile_warm_every=_WARM_PROFILE_EVERY if name in _PROFILE_TARGETS.values() else 0,
         )
         _write_json(output, {"arms": arms})
     summary = _summarize(arms)
@@ -346,8 +423,12 @@ def main() -> None:
         raise RuntimeError(f"Timing arms failed: {failures}. See {output} and the per-arm logs.")
     if args.jax_decoder_live:
         _validate_decoder_live(arms, summary)
-    if args.jax_highest_live:
+    if args.jax_highest_live or args.jax_profile_live:
         _validate_decoder_live(arms, summary, operators=_HIGHEST_LIVE_OPERATORS)
+    if args.jax_profile_live:
+        _write_json(
+            output, {"arms": arms, **summary, "warm_profiles": _summarize_warm_profiles(arms)}
+        )
 
 
 if __name__ == "__main__":

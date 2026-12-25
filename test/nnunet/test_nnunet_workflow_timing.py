@@ -247,7 +247,7 @@ def test_all_stage_arm_uses_a_separate_cache_and_probes_validation(tmp_path, mon
     assert "--audit-validation-cache" in all_stages[0]
 
 
-def test_all_stage_live_checks_validation_cache_and_only_adds_highest_stage():
+def _highest_live_arms():
     arms = {}
     for operator in timing._HIGHEST_LIVE_OPERATORS:
         seed, target = timing._DECODER_PAIRS[operator]
@@ -278,7 +278,11 @@ def test_all_stage_live_checks_validation_cache_and_only_adds_highest_stage():
             "train_cache": {"persistent_cache_hits": [f"{operator}-train"]},
             "validation_cache": {"persistent_cache_hits": [f"{operator}-val"]},
         }
+    return arms
 
+
+def test_all_stage_live_checks_validation_cache_and_only_adds_highest_stage():
+    arms = _highest_live_arms()
     selected = arms["jax_shuffle_all_reused"]
     summary = timing._summarize(arms)
     timing._validate_decoder_live(arms, summary, operators=timing._HIGHEST_LIVE_OPERATORS)
@@ -292,3 +296,27 @@ def test_all_stage_live_checks_validation_cache_and_only_adds_highest_stage():
         timing._validate_decoder_live(
             arms, timing._summarize(arms), operators=timing._HIGHEST_LIVE_OPERATORS
         )
+
+
+def test_warm_profiles_compare_synchronized_samples_to_matched_controls():
+    arms = _highest_live_arms()
+    for operator, name in timing._PROFILE_TARGETS.items():
+        _, baseline = timing._DECODER_PAIRS[operator]
+        arms[name] = deepcopy(arms[baseline])
+        arms[name]["fit"]["jax_warm_step_probe"] = [
+            {
+                "epoch": 2,
+                "batch": 2,
+                "batches_read": 1,
+                "input_wait_seconds": 0.25,
+                "step_wall_seconds": 1.25,
+                "preceding_wait_seconds": 0.5,
+            }
+        ]
+    profiles = timing._summarize_warm_profiles(arms, stride=2)
+    assert profiles["shuffle"]["sample_count"] == 1
+    assert profiles["shuffle"]["durations"]["step_excluding_input_seconds"]["mean"] == 1.0
+    assert profiles["shuffle"]["durations"]["preceding_wait_seconds"]["mean"] == 0.5
+    arms["jax_shuffle_all_profiled"]["fit"]["jax_warm_step_probe"][0]["batch"] = 1
+    with pytest.raises(ValueError, match="samples don't match the schedule"):
+        timing._summarize_warm_profiles(arms, stride=2)

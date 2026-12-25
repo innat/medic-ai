@@ -21,7 +21,13 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
-from benchmarks.nnunet_fit_batches import BatchTrace, _array_digest, _batch_arrays, probe_jax_steps
+from benchmarks.nnunet_fit_batches import (
+    BatchTrace,
+    _array_digest,
+    _batch_arrays,
+    probe_jax_steps,
+    probe_warm_jax_steps,
+)
 from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
 
 _DATASET = "Dataset901_BraTS2020Paired"
@@ -530,6 +536,7 @@ def _run_medicai(
     backend = keras.config.backend()
     jit_compile = backend == "jax"
     audit_validation_cache = getattr(args, "audit_validation_cache", False)
+    warm_profile_stride = getattr(args, "profile_warm_every", 0)
     if jit_compile:
         import jax
 
@@ -559,11 +566,15 @@ def _run_medicai(
         or args.trace_jax_fit
         or args.loader_stages
         or audit_validation_cache
+        or warm_profile_stride
         or batch_trace is not None
     ):
         raise ValueError("The JAX timing and capture hooks require KERAS_BACKEND=jax.")
     if batch_trace is not None and (
-        args.diagnose_jax_steps or args.trace_jax_fit or audit_validation_cache
+        args.diagnose_jax_steps
+        or args.trace_jax_fit
+        or audit_validation_cache
+        or warm_profile_stride
     ):
         raise ValueError("Use either batch capture or step timing in one fit, not both.")
     keras.utils.set_random_seed(args.seed)
@@ -620,8 +631,9 @@ def _run_medicai(
                     digest.update(memoryview(np.ascontiguousarray(weights)).cast("B"))
                 report["initial_weights_sha256"] = digest.hexdigest()
                 report["initial_weight_audit_seconds"] = perf_counter() - start
-            if args.diagnose_jax_steps:
+            if args.diagnose_jax_steps or warm_profile_stride:
                 self.original_train_function = self.model.train_function
+            if args.diagnose_jax_steps:
                 report["jax_training_step_probe"] = []
                 self.model.train_function = probe_jax_steps(
                     self.original_train_function,
@@ -637,6 +649,19 @@ def _run_medicai(
             if batch_trace is not None:
                 self.original_train_function = self.model.train_function
                 self.model.train_function = batch_trace.wrap(self.original_train_function, "train")
+            if warm_profile_stride:
+                report["jax_warm_step_probe"] = []
+                self.model.train_function = probe_warm_jax_steps(
+                    self.model.train_function,
+                    report["jax_warm_step_probe"],
+                    stride=warm_profile_stride,
+                    limit=(args.epochs - 1) * (args.train_steps // warm_profile_stride),
+                    position=lambda: (
+                        self.epoch + 1,
+                        report["training_batches"] % args.train_steps + 1,
+                    ),
+                    ready=jax.block_until_ready,
+                )
 
         def on_epoch_begin(self, epoch, logs=None):
             self.epoch = epoch
@@ -683,7 +708,7 @@ def _run_medicai(
                 self.model.test_function = self.original_test_function
 
         def on_train_end(self, logs=None):
-            if args.diagnose_jax_steps or batch_trace is not None:
+            if args.diagnose_jax_steps or warm_profile_stride or batch_trace is not None:
                 self.model.train_function = self.original_train_function
             report["optimizer_updates"] = int(
                 keras.ops.convert_to_numpy(self.model.optimizer.iterations)
@@ -1126,6 +1151,12 @@ def main() -> None:
     )
     parser.add_argument("--audit-initial-weights", action="store_true")
     parser.add_argument(
+        "--profile-warm-every",
+        type=int,
+        default=0,
+        help="Synchronously time every Nth JAX training batch after epoch one.",
+    )
+    parser.add_argument(
         "--audit-validation-cache",
         action="store_true",
         help="Log the first JAX patch-validation executable.",
@@ -1192,6 +1223,16 @@ def main() -> None:
         parser.error("A study requires explicit matched geometry and distinct folds.")
     if args.trace_jax_fit:
         args.diagnose_jax_steps = args.epochs * args.train_steps
+    if args.profile_warm_every and (
+        args.stage != "medicai"
+        or args.trace_jax_fit
+        or args.epochs < 2
+        or not 1 <= args.profile_warm_every <= args.train_steps
+        or args.diagnose_jax_steps > 1
+    ):
+        parser.error(
+            "Warm profiling requires a MedicAI fit with later epochs and no full-step trace."
+        )
     if args.audit_first_batch and (args.stage != "medicai" or not args.diagnose_jax_steps):
         parser.error("--audit-first-batch requires the MedicAI JAX training-step probe.")
     random.seed(args.seed)

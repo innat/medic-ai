@@ -2528,3 +2528,15 @@ increase did not carry over to the cached target fit. Keep the production
 path unchanged. Time consumed-batch input waits and synchronized training
 work in later epochs before attributing the missing live gain to the loader
 or model. The table excludes the seed fits, preparation, and inference.
+
+Use `benchmarks.nnunet_workflow_timing --jax-profile-live` to compare two
+unfenced and two sampled target-fold fits after seeding the lower- and
+all-stage caches. Each sampled run fences every fourth batch in epochs
+2-4, for 24 matched observations. It first waits for the previous step's
+state outside the sampled wall time, then records blocking input wait and
+the remaining synchronized step time. Remaining time still includes any
+pending transfer, host dispatch, gradients, metrics, and optimizer work;
+it is not an isolated GPU kernel time. The unfenced fits show whether
+sampling itself changes throughput. All fits keep live augmentation and
+patch validation, verify training and validation cache hits on the
+target fold, and skip full-volume inference.

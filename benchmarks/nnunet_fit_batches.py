@@ -120,6 +120,25 @@ def probe_jax_steps(
     return timed
 
 
+def probe_warm_jax_steps(step, records, *, stride, limit, position, ready, clock=perf_counter):
+    """Sample later steps without charging outstanding work to the current batch."""
+    timed = probe_jax_steps(step, records, limit=limit, ready=ready, clock=clock)
+
+    @wraps(step)
+    def selected(state, iterator):
+        epoch, batch = position()
+        if epoch < 2 or batch % stride or len(records) >= limit:
+            return step(state, iterator)
+        started = clock()
+        ready(state)
+        preceding_wait = clock() - started
+        result = timed(state, iterator)
+        records[-1].update(epoch=epoch, batch=batch, preceding_wait_seconds=preceding_wait)
+        return result
+
+    return selected
+
+
 class _CapturedBatches:
     def __init__(self, paths: tuple[Path, ...]) -> None:
         self.paths = paths
