@@ -24,6 +24,7 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
 )
 from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis, _resize_spatial
 from medicai.trainers.nnunet.models.unet import UNet
+from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
 from medicai.utils.inference import (
     extract_patches,
@@ -112,6 +113,8 @@ def _ensemble_contract(manifest, plan, fingerprint, configuration: str) -> dict:
         contract["label_aware_resampling"] = True
     if plan.image_resampling != "linear":
         contract["image_resampling"] = plan.image_resampling
+    if plan.normalization_version != _LEGACY_NORMALIZATION_VERSION:
+        contract["normalization_version"] = plan.normalization_version
     return contract
 
 
@@ -200,6 +203,7 @@ def _prepare_volume(
         fingerprint.use_mask_for_norm,
         separate_coarse_axis=separate_coarse_axis,
         image_resampling=plan.image_resampling,
+        normalization_version=plan.normalization_version,
     )
     axes = "HW" if rank == 2 else "DHW"
     array_order = (

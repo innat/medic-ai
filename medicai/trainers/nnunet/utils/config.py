@@ -2,12 +2,23 @@ import json
 from pathlib import Path
 
 _DEFAULT_IMAGE_RESAMPLING = "cubic_spline"
+_LEGACY_NORMALIZATION_VERSION = 1
+_NORMALIZATION_VERSION = 2
 
 
 def _validate_image_resampling(method: str) -> str:
     if method not in ("linear", "cubic_spline"):
         raise ValueError("image_resampling must be 'linear' or 'cubic_spline'.")
     return method
+
+
+def _validate_normalization_version(version: int) -> int:
+    if type(version) is not int or version not in (
+        _LEGACY_NORMALIZATION_VERSION,
+        _NORMALIZATION_VERSION,
+    ):
+        raise ValueError("Unsupported nnU-Net normalization version.")
+    return version
 
 
 class IntensityStats:
@@ -214,6 +225,7 @@ class PreprocessedCaseProperties:
     categorical memberships instead of nearest-neighbor label resampling.
     ``image_resampling`` records the separate interpolation policy for intensities.
     ``has_normalization_mask`` indicates a spatial boolean mask stored in the case archive.
+    ``normalization_version`` identifies the intensity and mask recipe used by the archive.
     ``foreground_sampling_version`` tracks how class locations were sampled,
     independently of the full-case cache signature.
     """
@@ -245,6 +257,7 @@ class PreprocessedCaseProperties:
         image_resampling: str = "linear",
         has_normalization_mask: bool = False,
         foreground_sampling_version: int = 0,
+        normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
     ):
         self.case_id = case_id
         self.original_spacing = original_spacing
@@ -270,6 +283,7 @@ class PreprocessedCaseProperties:
         self.label_aware_resampling = label_aware_resampling
         self.image_resampling = _validate_image_resampling(image_resampling)
         self.has_normalization_mask = has_normalization_mask
+        self.normalization_version = _validate_normalization_version(normalization_version)
         self.transpose_forward = _spatial_permutation(transpose_forward, spatial_dims)
 
     def to_dict(self):
@@ -313,6 +327,8 @@ class nnUNetPlan:
     ``image_resampling`` is shared by training and prediction preprocessing.
     The planner selects cubic spline for new plans; a saved plan without
     this field uses its original linear interpolation.
+    ``normalization_version`` fixes the normalization recipe for both training
+    and prediction. Missing versions in saved plans use the original recipe.
     """
 
     def __init__(
@@ -341,6 +357,7 @@ class nnUNetPlan:
         label_aware_resampling: bool = False,
         image_resampling: str = "linear",
         planner: str | None = None,
+        normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
     ):
         self.dataset_name = dataset_name
         self.network_type = network_type
@@ -375,6 +392,7 @@ class nnUNetPlan:
         self.label_aware_resampling = label_aware_resampling
         self.image_resampling = _validate_image_resampling(image_resampling)
         self.planner = planner
+        self.normalization_version = _validate_normalization_version(normalization_version)
 
     def uses_separate_coarse_axis(self, configuration: str) -> bool:
         """Return whether this configuration selects anisotropic resampling."""

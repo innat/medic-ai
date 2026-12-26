@@ -16,7 +16,10 @@ from medicai.trainers.nnunet.data.metadata.labels import (
     _sample_voxel_locations,
 )
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
-from medicai.trainers.nnunet.data.preprocessing.normalization import get_normalizer
+from medicai.trainers.nnunet.data.preprocessing.normalization import (
+    _normalization_mask,
+    get_normalizer,
+)
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
     _coarse_axis,
     _resize_label_memberships,
@@ -25,6 +28,7 @@ from medicai.trainers.nnunet.data.preprocessing.resampling import (
     compute_zoom_factors,
 )
 from medicai.trainers.nnunet.utils.config import (
+    _LEGACY_NORMALIZATION_VERSION,
     PreprocessedCaseProperties,
     _spatial_permutation,
     _validate_image_resampling,
@@ -211,17 +215,21 @@ def _normalize_and_resample_images(
     separate_coarse_axis=False,
     image_resampling: str = "linear",
     normalization_mask: np.ndarray | None = None,
+    normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
 ):
     """Apply the same modality normalization and spacing in training and inference."""
     use_mask_for_norm = use_mask_for_norm or {}
     if normalization_mask is None and any(use_mask_for_norm.values()):
-        normalization_mask = np.any(image_stack != 0, axis=-1)
+        normalization_mask = _normalization_mask(image_stack, normalization_version)
     normalized_channels = []
     for index, modality in enumerate(modalities):
         scheme = normalization_schemes[index] if index < len(normalization_schemes) else "z_score"
         use_mask = use_mask_for_norm.get(modality, False)
         normalizer = get_normalizer(
-            scheme, stats=intensity_stats.get(modality), use_mask_for_norm=use_mask
+            scheme,
+            stats=intensity_stats.get(modality),
+            use_mask_for_norm=use_mask,
+            normalization_version=normalization_version,
         )
         kwargs = {"mask": normalization_mask} if use_mask else {}
         normalized_channels.append(normalizer(image_stack[..., index], **kwargs))
@@ -549,6 +557,7 @@ def preprocess_case(
     separate_coarse_axis: bool = False,
     label_class_ids: tuple[int, ...] | None = None,
     image_resampling: str = "linear",
+    normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
 ):
     output_path = Path(output_path)
     properties_output_path = (
@@ -616,7 +625,9 @@ def preprocess_case(
     shape_after_cropping = get_spatial_shape(image_stack, spatial_dims)
 
     normalization_mask = (
-        np.any(image_stack != 0, axis=-1) if any((use_mask_for_norm or {}).values()) else None
+        _normalization_mask(image_stack, normalization_version)
+        if any((use_mask_for_norm or {}).values())
+        else None
     )
     image_stack = _normalize_and_resample_images(
         image_stack=image_stack,
@@ -630,6 +641,7 @@ def preprocess_case(
         separate_coarse_axis=separate_coarse_axis,
         image_resampling=image_resampling,
         normalization_mask=normalization_mask,
+        normalization_version=normalization_version,
     )
 
     if label is not None:
@@ -743,6 +755,7 @@ def preprocess_case(
         label_aware_resampling=label_class_ids is not None,
         image_resampling=image_resampling,
         has_normalization_mask=normalization_mask is not None,
+        normalization_version=normalization_version,
     )
     properties.to_json(properties_output_path)
 
@@ -808,6 +821,8 @@ def _process_item_helper(
         signature_data["separate_coarse_axis"] = True
     if plan.image_resampling != "linear":
         signature_data["image_resampling"] = plan.image_resampling
+    if plan.normalization_version != _LEGACY_NORMALIZATION_VERSION:
+        signature_data["normalization_version"] = plan.normalization_version
     needs_mask = any(fingerprint.use_mask_for_norm.values())
     if needs_mask:
         signature_data["normalization_mask_version"] = 1
@@ -835,6 +850,7 @@ def _process_item_helper(
                 if (
                     cached.cache_signature == cache_signature
                     and cached.image_resampling == plan.image_resampling
+                    and cached.normalization_version == plan.normalization_version
                     and valid_cache
                 ):
                     refresh = cached.foreground_sampling_version < _FOREGROUND_SAMPLING_VERSION
@@ -881,6 +897,7 @@ def _process_item_helper(
         separate_coarse_axis=separate_coarse_axis,
         label_class_ids=label_class_ids,
         image_resampling=plan.image_resampling,
+        normalization_version=plan.normalization_version,
     )
     return {"case_id": item.case_id, "status": "processed"}
 

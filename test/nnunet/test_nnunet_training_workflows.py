@@ -254,6 +254,8 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
     (path,) = pipeline.output_path.rglob("training_run.json")
     provenance = json.loads(path.read_text())
     assert provenance.get("image_resampling", "linear") == resampling
+    assert provenance["normalization_version"] == 2
+    assert provenance["run_metadata"]["ensemble_contract"]["normalization_version"] == 2
     recipe = provenance["run_metadata"]["intensity_augmentation"]
     assert recipe["version"] == 1
     assert recipe["jit_compile"] == (keras.config.backend() == "jax")

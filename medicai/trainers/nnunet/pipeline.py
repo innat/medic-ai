@@ -81,6 +81,7 @@ from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrain
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
+    _LEGACY_NORMALIZATION_VERSION,
     DatasetFingerprint,
     NetworkConfig,
     PreprocessedCaseProperties,
@@ -744,6 +745,14 @@ class nnUNetPipeline:
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "
                     f"Run pipeline.preprocess(configurations={configuration!r}) again."
                 )
+            cached_normalization = getattr(
+                properties, "normalization_version", _LEGACY_NORMALIZATION_VERSION
+            )
+            if cached_normalization != plan.normalization_version:
+                raise ValueError(
+                    f"Preprocessed case {case_id!r} uses a different normalization recipe. "
+                    f"Run pipeline.preprocess(configurations={configuration!r}) again."
+                )
             if getattr(properties, "has_normalization_mask", False):
                 cases_with_masks.add(cached[case_id])
         case_ids = [normalize_case_id(case_id) for case_id in manifest_ids]
@@ -1353,6 +1362,9 @@ class nnUNetPipeline:
         saved_image_resampling = provenance.get("image_resampling", "linear")
         if saved_image_resampling != plan.image_resampling:
             mismatches["image_resampling"] = (saved_image_resampling, plan.image_resampling)
+        saved_normalization = provenance.get("normalization_version", _LEGACY_NORMALIZATION_VERSION)
+        if saved_normalization != plan.normalization_version:
+            mismatches["normalization_version"] = (saved_normalization, plan.normalization_version)
         if mismatches:
             raise ValueError(
                 "Checkpoint provenance is incompatible with the current pipeline: "

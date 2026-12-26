@@ -13,6 +13,7 @@ from medicai.trainers.nnunet.planning.activation_budget import (
 )
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
+    _NORMALIZATION_VERSION,
     DatasetFingerprint,
     NetworkConfig,
     _validate_image_resampling,
@@ -304,7 +305,7 @@ def _select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
     """
     Choose the normalization scheme per modality.
       - CT modalities → 'ct' (global clip + z-score)
-      - Everything else → 'z_score' (per-case foreground z-score)
+      - Everything else → 'z_score' (masked or whole-crop per-case z-score)
     """
     schemes = []
     for mod in fingerprint.modalities:
@@ -466,6 +467,7 @@ class nnUNetPlanner:
             separate_coarse_axis=len(order) == 3,
             label_aware_resampling=True,
             image_resampling=self.image_resampling,
+            normalization_version=_NORMALIZATION_VERSION,
             plan_3d_fullres=plan_3d_fullres,
             plan_3d_lowres=plan_3d_lowres,
             plan_2d=plan_2d,

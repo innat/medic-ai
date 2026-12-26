@@ -330,10 +330,18 @@ setting still use linear interpolation.
 
 Fingerprinting and preprocessing use the same union-of-modalities nonzero
 crop. Masked normalization is enabled for non-CT channels when the median
-case retains less than 75% of its voxels after cropping. When upgrading an
-existing workspace, rerun `plan()` and `preprocess()` to apply the new
-fingerprint and refresh affected caches. Keep the original plan and cache
-when resuming an existing run.
+case retains less than 75% of its voxels after cropping. Unmasked Z-score
+normalization uses every voxel in the cropped channel, including zeros.
+Masked Z-score uses the hole-filled union of nonzero image voxels across
+modalities and leaves the exterior unchanged before resampling. The same
+image-derived mask is used in training and prediction; it does not depend
+on the ground-truth labels. CT normalization is unchanged.
+
+New plans record the normalization recipe automatically. To adopt it in an
+existing workspace, run `plan()` and `preprocess()` and start a new training
+run. Keep the original plan and cache when resuming or predicting with an
+existing checkpoint. Plans without a normalization version keep the original
+recipe rather than silently changing the model's inputs.
 
 Preprocessing writes channel-last full-case arrays before patch sampling. By
 default, it caches every planned configuration so training can choose one later:

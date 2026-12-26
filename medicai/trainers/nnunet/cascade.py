@@ -55,6 +55,7 @@ def _cache_pair(cache_dir, plan, case_id):
             or prop.separate_coarse_axis != plan.uses_separate_coarse_axis(configuration)
             or prop.label_aware_resampling != plan.label_aware_resampling
             or prop.image_resampling != plan.image_resampling
+            or prop.normalization_version != plan.normalization_version
             or prop.target_spacing != (network.target_spacing or plan.target_spacing)
             or not prop.cache_signature
             or not prop.source_hashes

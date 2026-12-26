@@ -117,6 +117,16 @@ def test_checkpoint_provenance_requires_matching_resampling_policy(
                 checkpoint_path=checkpoint, trainer=trainer, plan=plan, fold=0
             )
         provenance["image_resampling"] = "cubic_spline"
+        plan.normalization_version = 2
+        (checkpoint.parent / "training_run.json").write_text(json.dumps(provenance), encoding="utf-8")
+        with pytest.raises(ValueError, match="normalization_version"):
+            nnUNetPipeline._validate_checkpoint_provenance(
+                checkpoint_path=checkpoint,
+                trainer=trainer,
+                plan=plan,
+                fold=0,
+            )
+        provenance["normalization_version"] = 2
         (checkpoint.parent / "training_run.json").write_text(json.dumps(provenance), encoding="utf-8")
         nnUNetPipeline._validate_checkpoint_provenance(
             checkpoint_path=checkpoint, trainer=trainer, plan=plan, fold=0

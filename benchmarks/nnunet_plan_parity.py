@@ -334,6 +334,7 @@ def _medicai(
         "transpose_forward": plan.transpose_forward,
         "configurations": configurations,
         "image_resampling": plan.image_resampling,
+        "normalization_version": plan.normalization_version,
         "preprocessed_cases": preprocessed_cases,
     }
 

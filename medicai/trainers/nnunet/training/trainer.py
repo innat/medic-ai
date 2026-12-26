@@ -15,6 +15,7 @@ from medicai.trainers.nnunet.training.optimizer import _NNUNetSGD
 from medicai.trainers.nnunet.training.provenance import _require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
 from medicai.trainers.nnunet.training.validation import _ForegroundDice
+from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 
 
 @dataclass(frozen=True)
@@ -508,6 +509,11 @@ class nnUNetTrainer:
                 **(
                     {"image_resampling": self.plan.image_resampling}
                     if self.plan.image_resampling != "linear"
+                    else {}
+                ),
+                **(
+                    {"normalization_version": self.plan.normalization_version}
+                    if self.plan.normalization_version != _LEGACY_NORMALIZATION_VERSION
                     else {}
                 ),
                 "trainer": f"{type(self).__module__}.{type(self).__qualname__}",

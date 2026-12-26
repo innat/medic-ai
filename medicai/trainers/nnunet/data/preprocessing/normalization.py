@@ -1,6 +1,20 @@
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
+from scipy.ndimage import binary_fill_holes
+
+from medicai.trainers.nnunet.utils.config import (
+    _LEGACY_NORMALIZATION_VERSION,
+    _validate_normalization_version,
+)
+
+
+def _normalization_mask(image: np.ndarray, version: int) -> np.ndarray:
+    """Build the shared spatial mask from a cropped HWC or DHWC image."""
+    mask = np.any(image != 0, axis=-1)
+    return mask if version == _LEGACY_NORMALIZATION_VERSION else binary_fill_holes(mask)
 
 
 class BaseNormalizer(ABC):
@@ -49,45 +63,53 @@ class CTNormalizer(BaseNormalizer):
 
 
 class MRINormalizer(BaseNormalizer):
-    """
-    MRI normalization following nnU-Net:
-      Z-score over non-zero voxels of the *individual* case (not global stats).
-      This accounts for the high variability in MRI intensities between scanners.
+    """Per-case Z-score normalization over the whole crop or a shared mask.
 
-    Parameters
-    ----------
-    nonzero_only : if True (default), compute mean/std only over non-zero voxels.
+    The original recipe used nonzero-only statistics when unmasked and
+    transformed exterior voxels when masked. Old plans retain that behavior.
     """
 
-    def __init__(self, nonzero_only=True, use_mask_for_norm=False):
+    def __init__(
+        self,
+        nonzero_only: bool = True,
+        use_mask_for_norm: bool = False,
+        normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
+    ) -> None:
         self.nonzero_only = nonzero_only
         self.use_mask_for_norm = use_mask_for_norm
+        self.normalization_version = _validate_normalization_version(normalization_version)
 
     @property
-    def name(self):
+    def name(self) -> str:
         return "z_score"
 
-    def normalize(self, image, mask=None, **kwargs):
-        """
-        Parameters
-        ----------
-        image : float32 array [D, H, W] or [H, W]
-        mask  : optional boolean mask; if None, non-zero pixels are used
+    def normalize(
+        self, image: np.ndarray, mask: np.ndarray | None = None, **kwargs: Any
+    ) -> np.ndarray:
+        """Normalize one channel on the cropped grid.
 
-        Notes
-        -----
-        When ``nonzero_only=True`` and all foreground voxels are zero,
-        the image is returned unchanged (un-normalized).
+        Args:
+            image: Cropped intensity array of shape ``(H, W)`` or ``(D, H, W)``.
+            mask: Optional boolean mask shared by all channels, with the same shape as ``image``.
+
+        Returns:
+            A float32 array with the original shape. An empty mask leaves it unchanged.
         """
         image = image.astype(np.float32)
+
+        if self.normalization_version != _LEGACY_NORMALIZATION_VERSION:
+            if not self.use_mask_for_norm:
+                return (image - image.mean()) / max(float(image.std()), 1e-8)
+            if mask is None:
+                raise ValueError("Masked MRI normalization requires a shared image mask.")
+            foreground = image[mask]
+            if foreground.size:
+                image[mask] = (foreground - foreground.mean()) / max(float(foreground.std()), 1e-8)
+            return image
 
         if self.nonzero_only:
             if mask is not None:
                 fg = image[mask > 0]
-            elif self.use_mask_for_norm:
-                # If we were told to use a mask but none was provided,
-                # fall back to nonzero or raise? Official uses the seg provided to .run()
-                fg = image[image != 0]
             else:
                 fg = image[image != 0]
 
@@ -122,15 +144,22 @@ NORMALIZER_REGISTRY = {
 }
 
 
-def get_normalizer(scheme, stats=None, use_mask_for_norm=False):
-    """
-    Instantiate a normalizer by name.
+def get_normalizer(
+    scheme: str,
+    stats: Mapping[str, float] | None = None,
+    use_mask_for_norm: bool = False,
+    normalization_version: int = _LEGACY_NORMALIZATION_VERSION,
+) -> BaseNormalizer:
+    """Instantiate the planned normalizer for one modality.
 
-    Parameters
-    ----------
-    scheme            : one of 'ct', 'z_score', 'none'
-    stats             : required for 'ct' scheme (global dataset statistics)
-    use_mask_for_norm : if True, Z-score uses provided mask for statistics
+    Args:
+        scheme: ``"ct"``, ``"z_score"``, or ``"none"``.
+        stats: Global dataset statistics, required for ``"ct"``.
+        use_mask_for_norm: Whether Z-score uses the shared image mask.
+        normalization_version: Intensity recipe recorded by the nnU-Net plan.
+
+    Returns:
+        A callable normalizer for an ``(H, W)`` or ``(D, H, W)`` channel.
     """
     scheme = scheme.lower()
     if scheme not in NORMALIZER_REGISTRY:
@@ -143,7 +172,7 @@ def get_normalizer(scheme, stats=None, use_mask_for_norm=False):
             raise ValueError("CT normalizer requires 'stats' dict.")
         return cls(stats)
     if scheme == "z_score":
-        return cls(use_mask_for_norm=use_mask_for_norm)
+        return cls(use_mask_for_norm=use_mask_for_norm, normalization_version=normalization_version)
     return cls()
 
 

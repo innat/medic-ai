@@ -5,7 +5,7 @@ MedicAI's default planner on ten BraTS2020 cases (`_001` through `_010`) and
 three MSD Task05 prostate cases (`_00` through `_02`). It replans
 from the manifests, not from the reduced networks used in the resume smoke
 tests. The upstream fingerprint uses a bounded foreground intensity sample;
-the comparison does not cover intensity statistics or augmentation outputs.
+the comparison does not cover pooled CT intensity statistics or augmentation outputs.
 No training, inference, or timing comparison was run.
 
 ## Native Plans
@@ -69,13 +69,12 @@ for 16 of 20 cases in each configuration; the worst case differed at fewer
 than five voxels per million. This is label-resampling agreement, not model
 accuracy.
 
-MedicAI computes Z-score statistics from nonzero intensities even when masking
-is off; upstream uses the whole cropped channel in that case. On the 15 cases
+The original MedicAI recipe computed Z-score statistics from nonzero intensities
+even when masking was off; upstream uses the whole cropped channel. On the 15 cases
 with unchanged grids, the mean absolute image difference was `0.257` in
 normalized intensity units. Re-standardizing the MedicAI output across the
 whole channel reduced it to `1.2e-7`, isolating the normalization difference
-without changing interpolation. Upstream uses cubic in-plane. Aligning and
-versioning the normalization policy is a separate follow-up.
+without changing interpolation. Upstream uses cubic in-plane.
 
 On the five resized cases, converting the MedicAI output to upstream's
 normalization scale using the source-crop means and standard deviations left
@@ -83,6 +82,23 @@ a mean absolute difference of `0.0172` with linear interpolation and `1.1e-7`
 with cubic spline, in both configurations. This isolates interpolation from
 normalization without modifying the caches. Based on this comparison, cubic
 spline is now the MedicAI default for new plans.
+
+## Direct Normalization Comparison
+
+New plans use a versioned MRI recipe: whole-crop Z-score when unmasked,
+or masked Z-score with a hole-filled union of modalities and an unchanged
+exterior before resampling. MedicAI's mask is image-derived in both training
+and prediction, independent of ground-truth labels. Saved plans without a
+normalization version still use their original recipe.
+
+With the new recipe and default spline, the cached normalized images from
+all ten masked BraTS cases were identical to upstream in both configurations.
+The corresponding cached label maps also matched exactly after converting
+the upstream BraTS IDs and outside-mask sentinel back to MedicAI's IDs.
+In the 20 unmasked anisotropic prostate cases, mean absolute image error was
+below `1e-7` in both configurations, with no post-hoc correction. The label
+agreement and crop, spacing, and output-grid agreement reported above did
+not change. This verifies MRI preprocessing, not segmentation accuracy.
 
 ## Augmentation On The Same Patch
 
@@ -143,3 +159,5 @@ options. Repeat MedicAI with `--image-resampling linear` in a fresh work
 directory to compare the former default. Each report includes per-case spacing,
 crop boxes, and output shapes. Upstream saves channel-last NPZ arrays under `comparison_arrays`;
 compare them with the corresponding MedicAI arrays under `preprocessed`.
+Add `--preprocess` to the BraTS commands above to reproduce the masked case
+comparison; upstream IDs `1, 2, 3` correspond to original IDs `2, 1, 4`.
