@@ -38,6 +38,52 @@ than the previous first-modality estimate of `20 x 320 x 319` in MedicAI.
 Replanning regenerates fingerprints written under the previous rule;
 preprocessing refreshes caches when their effective settings change.
 
+## Variable Spacing And Thick Slices
+
+BraTS is not missing spacing: its NIfTI headers have uniform `1 x 1 x 1` mm
+spacing. To exercise real spacing variation, a separate audit planned and
+preprocessed the first 20 labeled MSD Task05 Prostate scans in filename order.
+Their rounded header spacings in reader order `(D, H, W)` were:
+
+| Spacing (mm) | Cases |
+| --- | ---: |
+| `3.6 x 0.625 x 0.625` | 15 |
+| `4.0 x 0.600 x 0.600` | 3 |
+| `4.0 x 0.604 x 0.604` | 1 |
+| `4.0 x 0.750 x 0.750` | 1 |
+
+Both frameworks planned `320 x 320` (batch 20) for `2d` and
+`20 x 320 x 256` (batch 2) for `3d_fullres`, with matching pooling strides,
+convolution kernels, masking flags, and no cascade. The 3D plan used
+`3.6 x 0.625 x 0.625` mm target spacing and enabled dummy-2D augmentation.
+The per-case spacings (within float precision), crop boxes, and output shapes
+matched for all 20 scans in both configurations. Five cases changed grid size.
+For example, `prostate_00` started at `15 x 320 x 320` and
+`4.0 x 0.6 x 0.6` mm. Both produced `15 x 307 x 307` for `2d` (preserving
+slice count and spacing) and `17 x 307 x 307` for `3d_fullres` (resampling
+through the coarse axis separately).
+
+Geometry parity does not imply voxel parity. After mapping upstream's
+outside-mask sentinel to background, the preprocessed label maps were exact
+for 16 of 20 cases in each configuration; the worst case differed at fewer
+than five voxels per million. This is label-resampling agreement, not model
+accuracy.
+
+MedicAI computes Z-score statistics from nonzero intensities even when masking
+is off; upstream uses the whole cropped channel in that case. On the 15 cases
+with unchanged grids, the mean absolute image difference was `0.257` in
+normalized intensity units. Re-standardizing the MedicAI output across the
+whole channel reduced it to `1.2e-7`, isolating the normalization difference
+without changing interpolation. MedicAI also defaults to linear interpolation,
+while upstream uses cubic in-plane. Aligning and versioning the normalization
+policy is a separate follow-up; this audit changes no defaults.
+
+On the five resized cases, converting the MedicAI output to upstream's
+normalization scale using the source-crop means and standard deviations left
+a mean absolute difference of `0.0172` with the default linear interpolation
+and `1.1e-7` with MedicAI's optional cubic spline, in both configurations.
+This isolates interpolation from normalization without modifying the caches.
+
 ## Augmentation On The Same Patch
 
 | Cases | Target patch | Mode | Upstream sampled window | MedicAI sampled window |
@@ -83,3 +129,17 @@ For prostate, replace the BraTS arguments with `--manifest path/to/manifest.json
 and use `--matched-patch 16 128 128`. The upstream
 BraTS run converts only the labels to upstream IDs in the audit workspace;
 the MRI volumes are referenced directly and the original labels are unchanged.
+
+To reproduce the 20-case spacing audit, generate a manifest with the same
+source headers. Run the preparation in MedicAI's environment:
+
+```bash
+python -c "from pathlib import Path; from benchmarks.nnunet_thick_slice import _prepare_cases; root = Path('path/to/Task05_Prostate').resolve(); out = Path('path/to/audit').resolve(); (out / 'modalities').mkdir(parents=True, exist_ok=True); manifest, _ = _prepare_cases(root, out / 'modalities', count=20); manifest.to_json(out / 'manifest.json')"
+```
+
+Run the upstream and MedicAI commands above with `--manifest path/to/audit/manifest.json`,
+`--work-dir path/to/audit`, and `--preprocess` instead of the BraTS-specific
+options. Repeat MedicAI with `--image-resampling cubic_spline` in a fresh
+work directory. Each report includes per-case spacing, crop boxes, and
+output shapes. Upstream saves channel-last NPZ arrays under `comparison_arrays`;
+compare them with the corresponding MedicAI arrays under `preprocessed`.

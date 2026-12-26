@@ -1,4 +1,4 @@
-"""Compare planner and augmentation decisions on a shared NIfTI manifest, without fitting."""
+"""Compare planner decisions and optional preprocessing on a shared NIfTI manifest."""
 
 import argparse
 import math
@@ -130,7 +130,46 @@ def _upstream_augmentation(patch: list[int], masks: list[bool], dataset: dict) -
     }
 
 
-def _upstream(manifest: Path, work_dir: Path, matched_patch: list[int] | None) -> dict:
+def _upstream_preprocess(plan: dict, dataset: dict, work_dir: Path) -> dict:
+    from nnunetv2.preprocessing.preprocessors.default_preprocessor import DefaultPreprocessor
+    from nnunetv2.preprocessing.resampling.default_resampling import determine_do_sep_z_and_axis
+    from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+
+    plans = PlansManager(plan)
+    preprocessor = DefaultPreprocessor(verbose=False)
+    report = {}
+    for name, config in plan["configurations"].items():
+        if "patch_size" not in config:  # Cascades reuse their full-resolution input cache.
+            continue
+        output_dir = work_dir / "comparison_arrays" / name
+        output_dir.mkdir(parents=True, exist_ok=True)
+        configuration = plans.get_configuration(name)
+        cases = report[name] = {}
+        for case_id, case in dataset["dataset"].items():
+            image, label, props = preprocessor.run_case(
+                case["images"], case["label"], plans, configuration, dataset
+            )
+            spacing = list(configuration.spacing)
+            original = [props["spacing"][axis] for axis in plans.transpose_forward]
+            if len(spacing) == 2:
+                spacing = [original[0], *spacing]
+            _, coarse_axis = determine_do_sep_z_and_axis(
+                config["resampling_fn_data_kwargs"]["force_separate_z"], original, spacing
+            )
+            np.savez(output_dir / f"{case_id}.npz", image=np.moveaxis(image, 0, -1), label=label[0])
+            cases[case_id] = {
+                "original_spacing": props["spacing"],
+                "target_spacing": spacing,
+                "bbox": props["bbox_used_for_cropping"],
+                "output_shape": list(image.shape[1:]),
+                "coarse_axis": None if coarse_axis is None else int(coarse_axis),
+            }
+    return report
+
+
+def _upstream(
+    manifest: Path, work_dir: Path, matched_patch: list[int] | None, *, preprocess: bool
+) -> dict:
     paths = {
         "nnUNet_raw": work_dir / "raw",
         "nnUNet_preprocessed": work_dir / "preprocessed",
@@ -188,15 +227,24 @@ def _upstream(manifest: Path, work_dir: Path, matched_patch: list[int] | None) -
         "median_retained_fraction": fingerprint["median_relative_size_after_cropping"],
         "transpose_forward": plan["transpose_forward"],
         "configurations": configurations,
+        "preprocessed_cases": _upstream_preprocess(plan, dataset, work_dir) if preprocess else {},
     }
 
 
-def _medicai(manifest_path: Path, work_dir: Path, matched_patch: list[int] | None) -> dict:
+def _medicai(
+    manifest_path: Path,
+    work_dir: Path,
+    matched_patch: list[int] | None,
+    *,
+    preprocess: bool,
+    image_resampling: str | None,
+) -> dict:
     from medicai.trainers.nnunet import DatasetManifest, nnUNetPipeline
     from medicai.trainers.nnunet.data.augmentation.transforms import (
         AugmentationConfig,
         AugmentationPipeline,
     )
+    from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
 
     def augment(patch: list[int], spacing: list[float], mask_channels: tuple[int, ...]) -> dict:
         config = AugmentationConfig(intensity_augmentation=True)
@@ -230,7 +278,7 @@ def _medicai(manifest_path: Path, work_dir: Path, matched_patch: list[int] | Non
     report = pipeline.analyze()
     report.raise_if_errors()
     fingerprint = report.fingerprint
-    plan = pipeline.plan()
+    plan = pipeline.plan(image_resampling=image_resampling or "linear")
     masks = [fingerprint.use_mask_for_norm[modality] for modality in manifest.modalities]
     mask_channels = tuple(index for index, enabled in enumerate(masks) if enabled)
     configurations = {}
@@ -253,6 +301,30 @@ def _medicai(manifest_path: Path, work_dir: Path, matched_patch: list[int] | Non
         np.prod(size) / np.prod(nib.load(item.images[0]).shape[:3])
         for item, size in zip(manifest.items, fingerprint.sizes, strict=True)
     ]
+    preprocessed_cases = {}
+    if preprocess:
+        cache = pipeline.preprocess(num_workers=1)
+        for name, cfg_report in cache["configurations"].items():
+            cases = preprocessed_cases[name] = {}
+            properties_dir = Path(cfg_report["output_dir"]) / plan.preprocessed_properties_dirname
+            for item in manifest.items:
+                props = _read_json(properties_dir / f"{item.case_id}.json")
+                original = [props["original_spacing"][axis] for axis in plan.transpose_forward]
+                target = props["target_spacing"]
+                coarse_axis = None
+                if plan.uses_separate_coarse_axis(name):
+                    coarse_axis = _coarse_axis(original, target)
+                elif (
+                    name == "2d" and len(original) == 3 and plan.image_resampling == "cubic_spline"
+                ):
+                    coarse_axis = 0
+                cases[item.case_id] = {
+                    "original_spacing": props["original_spacing"],
+                    "target_spacing": target,
+                    "bbox": props["bbox"],
+                    "output_shape": props["shape_after_resampling"],
+                    "coarse_axis": coarse_axis,
+                }
     return {
         "cases": [item.case_id for item in manifest.items],
         "raw_median_spacing_dhw": fingerprint.median_spacing,
@@ -260,6 +332,8 @@ def _medicai(manifest_path: Path, work_dir: Path, matched_patch: list[int] | Non
         "median_retained_fraction": float(np.median(fractions)),
         "transpose_forward": plan.transpose_forward,
         "configurations": configurations,
+        "image_resampling": plan.image_resampling,
+        "preprocessed_cases": preprocessed_cases,
     }
 
 
@@ -275,20 +349,34 @@ def main() -> None:
     )
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--matched-patch", nargs=3, type=int)
+    parser.add_argument("--preprocess", action="store_true", help="Save case arrays and geometry.")
+    parser.add_argument("--image-resampling", choices=("linear", "cubic_spline"))
     args = parser.parse_args()
     work_dir = args.work_dir.resolve() / args.framework
     if args.matched_patch and min(args.matched_patch) < 1:
         parser.error("--matched-patch must contain positive sizes.")
     if args.cases < 1:
         parser.error("--cases must be positive.")
+    if args.framework == "upstream" and args.image_resampling:
+        parser.error("--image-resampling is only available in MedicAI mode.")
     if work_dir.exists() and any(work_dir.iterdir()):
         parser.error(f"Use an empty audit directory for this framework: {work_dir}.")
     manifest = args.manifest
     if args.brats_root is not None:
         manifest = work_dir / "manifest.json"
         _write_brats_manifest(args.brats_root.resolve(), args.cases, manifest)
-    audit = _upstream if args.framework == "upstream" else _medicai
-    report = audit(manifest.resolve(), work_dir, args.matched_patch)
+    if args.framework == "upstream":
+        report = _upstream(
+            manifest.resolve(), work_dir, args.matched_patch, preprocess=args.preprocess
+        )
+    else:
+        report = _medicai(
+            manifest.resolve(),
+            work_dir,
+            args.matched_patch,
+            preprocess=args.preprocess,
+            image_resampling=args.image_resampling,
+        )
     output = work_dir / "parity_report.json"
     _write_json(output, report)
     print(f"Wrote {output}")

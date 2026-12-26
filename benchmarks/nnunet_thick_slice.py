@@ -23,7 +23,9 @@ from medicai.trainers.nnunet.planning.planners import _patch_topology
 _CONFIGURATION = "3d_fullres"
 
 
-def _prepare_cases(root: Path, work_dir: Path) -> tuple[DatasetManifest, list[Path]]:
+def _prepare_cases(
+    root: Path, work_dir: Path, count: int = 3
+) -> tuple[DatasetManifest, list[Path]]:
     metadata = json.loads((root / "dataset.json").read_text(encoding="utf-8"))
     modalities = [metadata["modality"][key] for key in sorted(metadata["modality"], key=int)]
     labels = {name: int(class_id) for class_id, name in metadata["labels"].items()}
@@ -45,11 +47,11 @@ def _prepare_cases(root: Path, work_dir: Path) -> tuple[DatasetManifest, list[Pa
             paths.append(path)
         cases.append(CaseRecord(case_id, paths, label_path))
         references.append(image_path)
-        if len(cases) == 3:
+        if len(cases) == count:
             break
-    if len(cases) != 3:
+    if len(cases) != count:
         raise ValueError(
-            "The smoke run requires three labeled scans with a unique thick-slice axis."
+            f"The audit requires {count} labeled scans with a unique thick-slice axis."
         )
     return DatasetManifest(task=task, cases=cases, name="MSDTask05ThickSlice"), references
 
