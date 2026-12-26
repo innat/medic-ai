@@ -413,8 +413,9 @@ large-denominator tests passed without skips.
 ### Prefiltered Cubic Spline Resampling
 
 The Keras spline uses a separable prefilter and cubic B-spline sampling. It is
-distinct from the shared Keys convolution. nnU-Net plans use linear image
-interpolation by default; opt in with `pipeline.plan(image_resampling="cubic_spline")`.
+distinct from the shared Keys convolution. New nnU-Net plans use cubic spline
+by default. Pass `pipeline.plan(image_resampling="linear")` to use the former
+recipe. Benchmark commands with explicit recipes still use those recipes.
 To compare each plane and the whole volume with upstream-style scikit-image
 resize, install `scikit-image` in the benchmark environment and run:
 
@@ -496,9 +497,10 @@ first, then spline; warm times are medians of five calls.
 | T4 volume kernels | `128 x 192 x 256` | 1.68 / 4.84 s | 51 / 76 ms | 332 / 589 MiB allocator |
 | T4 slice kernels | `155 x 192 x 256` | 1.61 / 3.15 s | 57 / 66 ms | 382 / 540 MiB allocator |
 
-Keep linear as the default and cubic spline as an opt-in for closer upstream
-interpolation. This benchmark measures only the image-resampling cost on one
-case; it does not establish whether either recipe improves segmentation quality.
+This benchmark measures only the image-resampling cost on one case;
+it does not establish whether either recipe improves segmentation quality.
+The [20-case spacing audit](nnunet_plan_parity.md#variable-spacing-and-thick-slices)
+compares the resulting values against upstream nnU-Net.
 
 ### Matched BraTS Augmentation Profile
 

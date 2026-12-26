@@ -74,15 +74,15 @@ is off; upstream uses the whole cropped channel in that case. On the 15 cases
 with unchanged grids, the mean absolute image difference was `0.257` in
 normalized intensity units. Re-standardizing the MedicAI output across the
 whole channel reduced it to `1.2e-7`, isolating the normalization difference
-without changing interpolation. MedicAI also defaults to linear interpolation,
-while upstream uses cubic in-plane. Aligning and versioning the normalization
-policy is a separate follow-up; this audit changes no defaults.
+without changing interpolation. Upstream uses cubic in-plane. Aligning and
+versioning the normalization policy is a separate follow-up.
 
 On the five resized cases, converting the MedicAI output to upstream's
 normalization scale using the source-crop means and standard deviations left
-a mean absolute difference of `0.0172` with the default linear interpolation
-and `1.1e-7` with MedicAI's optional cubic spline, in both configurations.
-This isolates interpolation from normalization without modifying the caches.
+a mean absolute difference of `0.0172` with linear interpolation and `1.1e-7`
+with cubic spline, in both configurations. This isolates interpolation from
+normalization without modifying the caches. Based on this comparison, cubic
+spline is now the MedicAI default for new plans.
 
 ## Augmentation On The Same Patch
 
@@ -139,7 +139,7 @@ python -c "from pathlib import Path; from benchmarks.nnunet_thick_slice import _
 
 Run the upstream and MedicAI commands above with `--manifest path/to/audit/manifest.json`,
 `--work-dir path/to/audit`, and `--preprocess` instead of the BraTS-specific
-options. Repeat MedicAI with `--image-resampling cubic_spline` in a fresh
-work directory. Each report includes per-case spacing, crop boxes, and
-output shapes. Upstream saves channel-last NPZ arrays under `comparison_arrays`;
+options. Repeat MedicAI with `--image-resampling linear` in a fresh work
+directory to compare the former default. Each report includes per-case spacing,
+crop boxes, and output shapes. Upstream saves channel-last NPZ arrays under `comparison_arrays`;
 compare them with the corresponding MedicAI arrays under `preprocessed`.

@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+_DEFAULT_IMAGE_RESAMPLING = "cubic_spline"
+
 
 def _validate_image_resampling(method: str) -> str:
     if method not in ("linear", "cubic_spline"):
@@ -309,6 +311,8 @@ class nnUNetPlan:
     New plans select separate coarse-axis resampling for 3D configurations.
     They also select label-aware interpolation before encoding training targets.
     ``image_resampling`` is shared by training and prediction preprocessing.
+    The planner selects cubic spline for new plans; a saved plan without
+    this field uses its original linear interpolation.
     """
 
     def __init__(

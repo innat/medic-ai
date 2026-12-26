@@ -80,6 +80,7 @@ from medicai.trainers.nnunet.training.provenance import (
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
+    _DEFAULT_IMAGE_RESAMPLING,
     DatasetFingerprint,
     NetworkConfig,
     PreprocessedCaseProperties,
@@ -490,7 +491,7 @@ class nnUNetPipeline:
         self,
         planner: str | None = None,
         *,
-        image_resampling: str = "linear",
+        image_resampling: str = _DEFAULT_IMAGE_RESAMPLING,
     ) -> nnUNetPlan:
         """Derive and save every suitable configuration for this dataset.
 
@@ -500,11 +501,12 @@ class nnUNetPipeline:
 
         Args:
             planner: Registered planner name. Defaults to ``"nnUNetPlanner"``.
-            image_resampling: ``"linear"`` (default) or ``"cubic_spline"`` for
+            image_resampling: ``"cubic_spline"`` (default) or ``"linear"`` for
                 resampling normalized images during preprocessing and prediction.
-                The spline option clips to the input intensity range and uses
+                Cubic spline clips to the input intensity range and uses
                 nearest-neighbor sampling along a separate coarse axis. It does
                 not change label or prediction-probability interpolation.
+                Loading a saved plan retains its interpolation policy.
 
         Returns:
             The saved plan, including the image interpolation recipe. Run

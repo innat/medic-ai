@@ -278,7 +278,8 @@ def _medicai(
     report = pipeline.analyze()
     report.raise_if_errors()
     fingerprint = report.fingerprint
-    plan = pipeline.plan(image_resampling=image_resampling or "linear")
+    plan_kwargs = {} if image_resampling is None else {"image_resampling": image_resampling}
+    plan = pipeline.plan(**plan_kwargs)
     masks = [fingerprint.use_mask_for_norm[modality] for modality in manifest.modalities]
     mask_channels = tuple(index for index, enabled in enumerate(masks) if enabled)
     configurations = {}

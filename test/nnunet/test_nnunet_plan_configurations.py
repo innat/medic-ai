@@ -64,6 +64,7 @@ def test_plain_planner_matches_upstream_patch_topology(
     )
     plan = planners.nnUNetPlanner(fingerprint).plan()
 
+    assert plan.image_resampling == "cubic_spline"
     assert plan.plan_2d.patch_size == patch_2d
     assert plan.plan_2d.max_filters == 512
     assert plan.plan_3d_fullres.patch_size == patch_3d

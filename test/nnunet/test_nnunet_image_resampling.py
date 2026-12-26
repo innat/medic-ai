@@ -57,7 +57,7 @@ def test_spline_image_resampling_matches_reference(
 
 
 @pytest.mark.integration
-def test_opt_in_spline_updates_cache_and_prediction_input(tmp_path):
+def test_default_spline_updates_cache_and_prediction_input(tmp_path):
     raw_image = np.ones((5, 6), dtype=np.float32)
     raw_image[1, 2] = 20
     raw_label = np.zeros((5, 6), dtype=np.int32)
@@ -71,7 +71,7 @@ def test_opt_in_spline_updates_cache_and_prediction_input(tmp_path):
     )
     pipeline = nnUNetPipeline(tmp_path / "work")
     manifest.to_json(pipeline.manifest_file)
-    linear_plan = pipeline.plan()
+    linear_plan = pipeline.plan(image_resampling="linear")
     assert linear_plan.image_resampling == "linear"
     linear_plan.get_configuration("2d").target_spacing = [0.5, 0.5]
     linear_plan.to_json(pipeline.plan_path)
@@ -84,10 +84,11 @@ def test_opt_in_spline_updates_cache_and_prediction_input(tmp_path):
         legacy = json.loads(path.read_text(encoding="utf-8"))
         del legacy["image_resampling"]
         path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert nnUNetPlan.from_json(pipeline.plan_path).image_resampling == "linear"
     reports = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]
     assert reports["2d"]["skipped_cases"] == ["case"]
 
-    new_plan = pipeline.plan(image_resampling="cubic_spline")
+    new_plan = pipeline.plan()
     new_plan.get_configuration("2d").target_spacing = [0.5, 0.5]
     new_plan.to_json(pipeline.plan_path)
     saved_plan = nnUNetPlan.from_json(pipeline.plan_path)

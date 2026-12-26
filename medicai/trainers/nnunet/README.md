@@ -265,7 +265,7 @@ result before preprocessing:
 ```python
 plan = pipeline.plan(
     planner=None,  # Optional advanced override; default planner is automatic.
-    image_resampling="linear",  # Optional; use "cubic_spline" to opt in.
+    image_resampling="cubic_spline",  # Optional; pass "linear" to override.
 )
 print(plan.configurations.keys())
 print(plan.selected_configuration)
@@ -276,7 +276,12 @@ print(plan.selected_configuration)
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `planner` | `None` | Omit for the plain `nnUNetPlanner`, or choose `"nnUNetPlannerResEncM"`, `"nnUNetPlannerResEncL"`, or `"nnUNetPlannerResEncXL"` for a residual encoder. |
-| `image_resampling` | `"linear"` | Interpolation for normalized input images. Use `"cubic_spline"` to opt into prefiltered order-3 interpolation with edge extension and intensity clipping. |
+| `image_resampling` | `"cubic_spline"` | Prefiltered order-3 interpolation for normalized input images, with edge extension and intensity clipping. Pass `"linear"` for the former recipe. |
+
+This setting is saved in the plan and shared by training and prediction
+preprocessing. It does not change label interpolation or prediction export.
+Existing plans keep their recipe when loaded; plans without this field use
+linear interpolation. Keep the original plan and cache when resuming a run.
 
 Official nnU-Net defaults to its standard planner; dataset fingerprint
 heuristics derive the configurations and their settings. The planner
@@ -1197,5 +1202,5 @@ are a workload-specific baseline, not a speed guarantee for other datasets.
   also use training-only binary morphology and small-component removal.
 - The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
-  Prefiltered cubic spline image resampling is available as a saved opt-in
-  recipe; linear remains the default.
+  Prefiltered cubic spline is the default for new plans after the
+  [20-case spacing audit](../../../benchmarks/nnunet_plan_parity.md#variable-spacing-and-thick-slices).

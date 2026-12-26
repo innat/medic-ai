@@ -12,6 +12,7 @@ from medicai.trainers.nnunet.planning.activation_budget import (
     _count_conv_activations,
 )
 from medicai.trainers.nnunet.utils.config import (
+    _DEFAULT_IMAGE_RESAMPLING,
     DatasetFingerprint,
     NetworkConfig,
     _validate_image_resampling,
@@ -328,6 +329,7 @@ class nnUNetPlanner:
         mixed_precision: Whether to use the mixed-precision proxy calibration.
             This does not set the Keras training precision policy.
         image_resampling: Interpolation recipe stored in the resulting plan.
+            Defaults to ``"cubic_spline"``; pass ``"linear"`` to override.
     """
 
     _preset = _PLAIN
@@ -338,7 +340,7 @@ class nnUNetPlanner:
         gpu_memory_gb: float | None = None,
         mixed_precision: bool = True,
         *,
-        image_resampling: str = "linear",
+        image_resampling: str = _DEFAULT_IMAGE_RESAMPLING,
     ) -> None:
         if gpu_memory_gb is None:
             gpu_memory_gb = self._preset.reference_gib
