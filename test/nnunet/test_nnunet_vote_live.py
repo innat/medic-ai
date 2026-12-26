@@ -9,7 +9,13 @@ from benchmarks import nnunet_categorical_vote as categorical_vote
 from benchmarks import nnunet_workflow_timing as timing
 from benchmarks.nnunet_categorical_vote import live_shared_neighbor_vote
 from benchmarks.nnunet_loader_stages import LoaderStageProbe
-from benchmarks.nnunet_vote_live import _consume, _fit_arms, _match_loader_arms, _run_fit_study
+from benchmarks.nnunet_vote_live import (
+    _consume,
+    _fit_arms,
+    _match_loader_arms,
+    _run_fit_study,
+    _summarize_fit_matrix,
+)
 from medicai.trainers.nnunet.data.augmentation.spatial import _LabelAwareAffine
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -175,3 +181,81 @@ def test_native_vote_study_stops_if_an_arm_uses_the_wrong_decoder(tmp_path, monk
     with pytest.raises(ValueError, match="Expected the native decoder: jax_seed"):
         _run_fit_study(tmp_path, tmp_path, tmp_path, decoder="native")
     assert calls == ["jax_seed"]
+
+
+def test_decoder_vote_matrix_schedules_four_untraced_fits_and_one_upstream(tmp_path, monkeypatch):
+    monkeypatch.setattr("benchmarks.nnunet_vote_live._find_cases", lambda *_: {})
+    calls = []
+
+    def run(name, *_args, **kwargs):
+        calls.append((name, kwargs))
+        return {
+            "returncode": 0,
+            "fit": {"decoder_operator": "shuffle_all" if "shuffle_all" in name else "native"},
+        }
+
+    monkeypatch.setattr(timing, "_run_arm", run)
+    monkeypatch.setattr(timing, "_summarize", lambda _: {"timings": {}})
+    monkeypatch.setattr("benchmarks.nnunet_vote_live._validate_vote_fits", lambda *_: None)
+    monkeypatch.setattr("benchmarks.nnunet_vote_live._summarize_fit_matrix", lambda *_: {})
+    _run_fit_study(tmp_path, tmp_path, tmp_path, decoder=None)
+
+    assert [name for name, _ in calls] == [
+        "jax_seed",
+        "jax_shuffle_all_seed",
+        "jax_reused",
+        "jax_shuffle_all_reused",
+        "jax_shuffle_all_shared_vote",
+        "jax_native_shared_vote",
+        "upstream_compiled",
+    ]
+    for i, (_, kwargs) in enumerate(calls):
+        assert kwargs["epochs"] == 4 and kwargs["training_only"]
+        assert not kwargs["trace_warm_loader"]
+        assert kwargs["audit_first_batch"] == (2 <= i <= 5)
+        assert kwargs["audit_validation_cache"] == (i < 6)
+        assert kwargs["train_reader_threads"] == (4 if i < 6 else None)
+        assert kwargs["shared_neighbor_vote"] == (i in (4, 5))
+
+
+def test_decoder_vote_matrix_separates_seed_memory_and_checks_matched_inputs():
+    fields = {
+        "initial_weights_sha256": "weights",
+        "first_training_batch_digests": {"target_final": "batch"},
+        "grain_read_options": {"train": {"num_threads": 4}},
+        "model_parameters": 10,
+        "optimizer_updates": 128,
+        "keras_version": "keras",
+        "backend_version": "jax",
+        "highest_decoder_stage": 1,
+        "fit_seconds": 25,
+        "jit_compile": True,
+        "gpu": {"peak_sampled_device_bytes": 40},
+    }
+    arms = {"upstream_compiled": {"fit": deepcopy(fields)}}
+    for decoder in ("native", "shuffle_all"):
+        seed, reference, candidate, _ = _fit_arms(decoder)
+        stages = [] if decoder == "native" else [0, 1]
+        seed_peak = 100 if decoder == "native" else 125
+        arms[seed] = {"fit": {"gpu": {"peak_sampled_device_bytes": seed_peak}}}
+        for name in (reference, candidate):
+            arms[name] = {"fit": {**deepcopy(fields), "padded_decoder_stages": stages}}
+    timings = {
+        name: {
+            "training_epochs": [
+                {"total_seconds": 100, "count": 2},
+                {"total_seconds": 6, "count": 2},
+            ]
+        }
+        for name in arms
+    }
+    summary = _summarize_fit_matrix(arms, timings)
+    assert summary["cold_seed_peak_sampled_device_bytes"] == {"native": 100, "shuffle_all": 125}
+    assert summary["targets"]["native"]["shared"]["warm_seconds_per_batch"] == 3
+    assert summary["upstream_compiled"]["peak_sampled_device_bytes"] == 40
+
+    arms["jax_shuffle_all_reused"]["fit"]["first_training_batch_digests"] = {
+        "target_final": "different"
+    }
+    with pytest.raises(ValueError, match="Unmatched first_training_batch_digests"):
+        _summarize_fit_matrix(arms, timings)

@@ -2853,3 +2853,18 @@ Warm intervals improved only 0.4% while peak process RSS rose by 0.75 GiB.
 The reference loader was already keeping up on this workload. Leave the
 shared vote benchmark-only rather than enabling it by default; revisit it
 when the production decoder changes or a workload is demonstrably input-bound.
+
+Use `benchmarks.nnunet_vote_live matrix` to compare both votes with both
+decoders on the same T4, plus compiled upstream nnU-Net as a training-speed
+reference. Seed the native and all-stage JAX caches on fold 0, then run
+four untraced MedicAI target fits and one upstream fit on fold 1. All fits
+use 128-cubed patches, batch size two, and 128 scheduled updates. Check
+the same weights, first-batch digests, and loader settings across MedicAI
+arms, and actual training and validation cache hits for each. The upstream
+arm matches geometry and training budget, not implementation or sampled
+batches. No full-volume inference is run.
+
+`vote_decoder_matrix.json` reports cold seed fit peak GPU memory separately
+from warmed target fits. Compare warm seconds per batch, fit wall time,
+and sampled memory before picking a production candidate. Neither the
+shuffle decoder nor the shared vote is enabled in production by this run.

@@ -29,6 +29,7 @@ _FOLD = 1
 _STEPS = 32
 _EPOCHS = 4
 _READERS = 4
+_MATRIX_DECODERS = ("native", "shuffle_all")
 
 
 @contextmanager
@@ -222,14 +223,119 @@ def _fit_arms(decoder: str) -> tuple[str, str, str, dict[str, str]]:
     return seed, control, candidate, traces
 
 
-def _run_fit_study(dataset: Path, work: Path, output: Path, *, decoder: str) -> None:
+def _fit_schedule(decoder: str | None) -> list[tuple[str, str | None, bool, bool]]:
+    """Return ordered arms as (name, decoder, shared_vote, trace_loader)."""
+    if decoder is not None:
+        seed, reference, candidate, traces = _fit_arms(decoder)
+        return [
+            (seed, decoder, False, False),
+            (reference, decoder, False, False),
+            (candidate, decoder, True, False),
+            (traces["shared"], decoder, True, True),
+            (traces["reference"], decoder, False, True),
+        ]
+    base_seed, base_ref, base_shared, _ = _fit_arms("native")
+    fast_seed, fast_ref, fast_shared, _ = _fit_arms("shuffle_all")
+    return [
+        (base_seed, "native", False, False),
+        (fast_seed, "shuffle_all", False, False),
+        (base_ref, "native", False, False),
+        (fast_ref, "shuffle_all", False, False),
+        (fast_shared, "shuffle_all", True, False),
+        (base_shared, "native", True, False),
+        ("upstream_compiled", None, False, False),
+    ]
+
+
+def _validate_vote_fits(arms: dict, schedule: list, decoders: tuple[str, ...]) -> None:
+    from benchmarks import nnunet_workflow_timing as timing
+
+    for decoder in decoders:
+        seed, reference, _, _ = _fit_arms(decoder)
+        control = arms[reference]
+        control_fit = control["fit"]
+        if control_fit["backend"] != "jax" or not control_fit["jit_compile"]:
+            raise ValueError(f"Expected a compiled JAX target fit: {reference}.")
+        for name, selected, shared, _ in schedule:
+            if selected != decoder or name == seed:
+                continue
+            arm = arms[name]
+            timing._validate_warm_target(arms[seed], control, arm, name)
+            fit = arm["fit"]
+            if (
+                fit["shared_vote_traced"] != shared
+                or fit["grain_read_options"] != control_fit["grain_read_options"]
+                or fit["optimizer_updates"] != control_fit["optimizer_updates"]
+                or fit["model_parameters"] != control_fit["model_parameters"]
+            ):
+                raise ValueError(f"Unmatched vote path, Grain settings, model, or updates: {name}.")
+
+
+def _summarize_fit_matrix(arms: dict, timings: dict) -> dict:
+    references = {decoder: arms[_fit_arms(decoder)[1]]["fit"] for decoder in _MATRIX_DECODERS}
+    base = references["native"]
+    fast = references["shuffle_all"]
+    for field in (
+        "initial_weights_sha256",
+        "first_training_batch_digests",
+        "grain_read_options",
+        "model_parameters",
+        "optimizer_updates",
+        "keras_version",
+        "backend_version",
+        "highest_decoder_stage",
+    ):
+        if base[field] != fast[field]:
+            raise ValueError(f"Unmatched {field} across JAX decoders.")
+    if not base["initial_weights_sha256"] or not base["first_training_batch_digests"]:
+        raise ValueError("The decoder matrix requires weight and batch digests.")
+    if base["padded_decoder_stages"] or fast["padded_decoder_stages"] != list(
+        range(fast["highest_decoder_stage"] + 1)
+    ):
+        raise ValueError("Expected native and all-stage shuffle decoder paths.")
+
+    def metrics(name):
+        fit = arms[name]["fit"]
+        epochs = timings[name]["training_epochs"][1:]
+        result = {
+            "warm_seconds_per_batch": sum(e["total_seconds"] for e in epochs)
+            / sum(e["count"] for e in epochs),
+            "fit_seconds": fit["fit_seconds"],
+            "peak_sampled_device_bytes": fit["gpu"]["peak_sampled_device_bytes"],
+        }
+        if "host_memory" in fit:
+            result["peak_sampled_rss_bytes"] = fit["host_memory"]["peak_sampled_rss_bytes"]
+        return result
+
+    seeds, targets = {}, {}
+    for decoder in _MATRIX_DECODERS:
+        seed, reference, candidate, _ = _fit_arms(decoder)
+        seeds[decoder] = arms[seed]["fit"]["gpu"]["peak_sampled_device_bytes"]
+        targets[decoder] = {"reference": metrics(reference), "shared": metrics(candidate)}
+    upstream = arms["upstream_compiled"]["fit"]
+    if (
+        upstream["jit_compile"] is not True
+        or upstream["optimizer_updates"] != base["optimizer_updates"]
+        or "prediction_seconds" in upstream
+    ):
+        raise ValueError("The compiled upstream reference did not match the training budget.")
+    return {
+        "cold_seed_peak_sampled_device_bytes": seeds,
+        "targets": targets,
+        "upstream_compiled": metrics("upstream_compiled"),
+    }
+
+
+def _run_fit_study(dataset: Path, work: Path, output: Path, *, decoder: str | None) -> None:
     from benchmarks import nnunet_workflow_timing as timing
 
     cases = _find_cases(dataset, 12)
-    seed, reference, candidate, traces = _fit_arms(decoder)
+    decoders = _MATRIX_DECODERS if decoder is None else (decoder,)
+    schedule = _fit_schedule(decoder)
     arms = {}
-    path = output / "vote_fit_timing.json"
-    for name in (seed, reference, candidate, traces["shared"], traces["reference"]):
+    path = output / ("vote_decoder_matrix.json" if decoder is None else "vote_fit_timing.json")
+    for name, selected, shared, trace in schedule:
+        is_jax = selected is not None
         arms[name] = timing._run_arm(
             name,
             dataset,
@@ -238,30 +344,26 @@ def _run_fit_study(dataset: Path, work: Path, output: Path, *, decoder: str) -> 
             cases,
             epochs=_EPOCHS,
             training_only=True,
-            audit_first_batch=name != seed,
-            audit_validation_cache=True,
-            trace_warm_loader=name in traces.values(),
-            train_reader_threads=_READERS,
-            shared_neighbor_vote=name in (candidate, traces["shared"]),
+            audit_first_batch=is_jax and name not in timing._SEEDS,
+            audit_validation_cache=is_jax,
+            trace_warm_loader=trace,
+            train_reader_threads=_READERS if is_jax else None,
+            shared_neighbor_vote=shared,
         )
         _write_json(path, {"decoder": decoder, "arms": arms})
         if arms[name]["returncode"]:
             raise RuntimeError(f"The fit failed: {name}. See its per-process log.")
-        if arms[name]["fit"]["decoder_operator"] != decoder:
-            raise ValueError(f"Expected the {decoder} decoder: {name}.")
+        if is_jax and arms[name]["fit"]["decoder_operator"] != selected:
+            raise ValueError(f"Expected the {selected} decoder: {name}.")
     summary = timing._summarize(arms)
-    control = arms[reference]
-    for name in (reference, candidate, *traces.values()):
-        arm = arms[name]
-        timing._validate_warm_target(arms[seed], control, arm, name)
-        fit = arm["fit"]
-        is_shared = name in (candidate, traces["shared"])
-        if (
-            fit["shared_vote_traced"] != is_shared
-            or fit["grain_read_options"] != control["fit"]["grain_read_options"]
-            or fit["optimizer_updates"] != control["fit"]["optimizer_updates"]
-        ):
-            raise ValueError(f"Unmatched vote path, Grain settings, or fit updates: {name}.")
+    _validate_vote_fits(arms, schedule, decoders)
+    if decoder is None:
+        _write_json(
+            path,
+            {"arms": arms, **summary, "matrix": _summarize_fit_matrix(arms, summary["timings"])},
+        )
+        return
+    seed, reference, candidate, traces = _fit_arms(decoder)
     loader = timing._summarize_warm_loader(
         arms,
         targets=traces,
@@ -273,7 +375,7 @@ def _run_fit_study(dataset: Path, work: Path, output: Path, *, decoder: str) -> 
 def main() -> None:
     """Run a CPU loader comparison or the GPU training-only comparison."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("loader", "fit", "prepare", "worker"))
+    parser.add_argument("stage", choices=("loader", "fit", "matrix", "prepare", "worker"))
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -301,9 +403,11 @@ def main() -> None:
             work, candidate=args.variant == "shared", pace=0.75 if args.pace == "paced" else 0.0
         )
         _write_json(output / f"vote_loader_{args.pace}_{args.variant}.json", report)
-    elif args.stage == "fit":
+    elif args.stage in ("fit", "matrix"):
         work.mkdir(parents=True)
-        _run_fit_study(dataset, work, output, decoder=args.decoder)
+        _run_fit_study(
+            dataset, work, output, decoder=None if args.stage == "matrix" else args.decoder
+        )
     else:
         _run_loader_study(dataset, work, output)
 
