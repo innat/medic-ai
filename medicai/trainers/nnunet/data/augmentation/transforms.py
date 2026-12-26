@@ -14,7 +14,12 @@ from medicai.transforms.utils import _validate_nonnegative_range
 from .cascade import _RandomCascadeMorphology
 from .cascade_components import _RandomCascadeComponentRemoval
 from .intensity import _image_transforms
-from .spatial import _CenterAffineChoice, _LabelAwareAffine, _SynchronizedScaleAffine
+from .spatial import (
+    _CenterAffineChoice,
+    _dummy_2d_axes,
+    _LabelAwareAffine,
+    _SynchronizedScaleAffine,
+)
 
 
 def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
@@ -92,6 +97,7 @@ class AugmentationPipeline:
         previous_stage_ids: tuple[int, ...] | None = None,
         *,
         center_output: bool = False,
+        shared_neighbor_vote: bool = False,
     ):
         if config is None:
             config = AugmentationConfig()
@@ -207,6 +213,7 @@ class AugmentationPipeline:
                     self._uses_center_output = True
                     for affine in affines:
                         affine._output_size = self.patch_size
+                        affine._shared_neighbor_vote = shared_neighbor_vote
                     spatial = [_CenterAffineChoice(output_size=self.patch_size, **choice_kwargs)]
                 else:
                     spatial = [RandomChoice(**choice_kwargs)]
@@ -267,6 +274,8 @@ class AugmentationPipeline:
                 )
             if self._uses_center_output:
                 self.intensity_recipe["spatial_output"] = "center_window"
+                if shared_neighbor_vote:
+                    self.intensity_recipe["label_vote"] = "shared_neighbors_v1"
         self._seed_variables = _collect_seed_variables((self.transform, self.patch_transform))
 
     def _patch_random_state(self, patch_key: tuple[int, int, int] | None):
@@ -282,11 +291,7 @@ class AugmentationPipeline:
         )
 
     def _low_resolution_ignored_axes(self) -> tuple[int, ...]:
-        if len(self.patch_size) != 3:
-            return ()
-        # The planner puts the coarse axis first. Use spacing when a custom plan reorders it.
-        coarse = 0 if self.spacing is None else max(range(3), key=self.spacing.__getitem__)
-        return (coarse,) if max(self.patch_size) / self.patch_size[coarse] > 3.0 else ()
+        return _dummy_2d_axes(self.patch_size, self.spacing)
 
     def _rotation_ranges(self, config):
         """Select nnU-Net-style rotation axes from rank and target spacing."""

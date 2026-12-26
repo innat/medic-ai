@@ -22,27 +22,12 @@ _INFERENCE_RELATIVE_L2_LIMIT = 0.001
 _CANDIDATES = ("padded", "shuffle", "shuffle_all")
 
 
-def _shuffle_conv3d_transpose(image, kernel, bias):
-    """Project eight disjoint output voxels per input voxel, then interleave them."""
-    from jax import numpy as jnp
-
-    batch, depth, height, width, in_channels = image.shape
-    out_channels = bias.shape[0]
-    # Keras stores transpose kernels as (kd, kh, kw, out, in).
-    projection = kernel.astype(image.dtype).transpose(4, 0, 1, 2, 3)
-    projection = projection.reshape(in_channels, 8 * out_channels)
-    voxels = jnp.matmul(image, projection)
-    voxels = voxels.reshape(batch, depth, height, width, 2, 2, 2, out_channels)
-    voxels = voxels.transpose(0, 1, 4, 2, 5, 3, 6, 7)
-    return voxels.reshape(batch, 2 * depth, 2 * height, 2 * width, out_channels) + bias.astype(
-        image.dtype
-    )
-
-
 def _decoder_implementation(name: str):
     from medicai.trainers.nnunet.models import blocks
 
     if name in ("shuffle", "shuffle_all"):
+        from medicai.trainers.nnunet.models.jax_upsampling import _shuffle_conv3d_transpose
+
         return patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
     return nullcontext()
 

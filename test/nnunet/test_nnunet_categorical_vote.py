@@ -3,10 +3,10 @@ import numpy as np
 import pytest
 
 from benchmarks.nnunet_categorical_vote import (
-    _shared_neighbor_vote,
     profile_vote_kernels,
     vote_kernels,
 )
+from medicai.trainers.nnunet.data.augmentation.jax_spatial import _shared_neighbor_vote
 from medicai.trainers.nnunet.data.augmentation.spatial import (
     _center_window,
     _warp_categorical_patch,

@@ -71,7 +71,7 @@ def test_projection_shuffle_matches_native_values_and_pullback():
     import jax
     import jax.numpy as jnp
 
-    from benchmarks.nnunet_jax_padded_fit import _shuffle_conv3d_transpose
+    from medicai.trainers.nnunet.models.jax_upsampling import _shuffle_conv3d_transpose
 
     rng = np.random.default_rng(27)
     args = tuple(

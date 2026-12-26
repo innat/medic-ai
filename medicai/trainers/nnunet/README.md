@@ -246,6 +246,7 @@ reviewed for your dataset.
 | `manifest_file` | Optional | Manifest path; defaults to `<input_path>/manifest.json`. |
 | `trainer` | Optional | `nnUNetTrainer` subclass or configured recipe instance; defaults to `nnUNetTrainer()`. |
 | `intensity_augmentation` | Optional | Defaults to `False`. Opt into image-only augmentation on final training patches. |
+| `jax_fast_training` | Optional | Defaults to `False`. Opt into the JAX 3D training path below; requires `intensity_augmentation=True`. |
 
 ## 4. Plan Configurations
 
@@ -1120,6 +1121,32 @@ images and zeros out the invalid voxels only in the affected modalities after
 augmentation. If the cache predates this change, rerun `preprocess()`; the
 incremental rebuild refreshes masked cases without rebuilding unmasked caches.
 The spatial-only recipe remains the default.
+
+## Opt-In JAX 3D Training Path
+
+```python
+pipeline = nnUNetPipeline(
+    input_path=work_dir,
+    output_path=work_dir / "outputs_jax_fast",
+    intensity_augmentation=True,
+    jax_fast_training=True,
+)
+pipeline.set_configuration("3d_fullres")
+history = pipeline.train(fold=0, epochs=100)
+```
+
+On JAX, this combines the shuffle decoder with shared-neighbor categorical
+voting for center-output training patches. It requires the built-in network
+hook and the intensity recipe used in the benchmark. It applies only to
+`3d_fullres` plans with stride `(2, 2, 2)` at every decoder stage and no
+dummy-2D augmentation. Other plans and backends use the native path.
+
+Reuse an existing compatible preprocessed cache. For comparisons, use a
+separate `output_path`. Resume with the same training options: the effective
+decoder and patch recipe are saved in `training_run.json`. Validation and
+inference still use native upsampling, so a saved model can be loaded without
+enabling the training option. The [v124 measurements](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/124)
+are a workload-specific baseline, not a speed guarantee for other datasets.
 
 ## Current Limitations
 

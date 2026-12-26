@@ -19,11 +19,20 @@ from medicai.trainers.nnunet.training.validation import _ForegroundDice
 
 @dataclass(frozen=True)
 class NetworkContext:
-    """Immutable planner context passed to trainer network hooks."""
+    """Immutable planner and training execution context for network hooks.
+
+    Args:
+        plan: Full dataset plan.
+        plan_config: Network geometry for the selected configuration.
+        configuration: Selected configuration name.
+        jax_shuffle_upsampling: Use the training-only JAX shuffle decoder when
+            building the standard network. Does not change its weight layout.
+    """
 
     plan: object
     plan_config: object
     configuration: str
+    jax_shuffle_upsampling: bool = False
 
 
 class _EpochCheckpoint(keras.callbacks.Callback):
@@ -191,7 +200,10 @@ class nnUNetTrainer:
         Network creation is fold-independent; fold-specific initialization
         belongs to a later trainer lifecycle hook.
         """
-        return build_unet_from_config(network_context.plan_config)
+        return build_unet_from_config(
+            network_context.plan_config,
+            jax_shuffle_upsampling=network_context.jax_shuffle_upsampling,
+        )
 
     def architecture_config(self, network_context: NetworkContext):
         """Return serializable architecture provenance for the network hook."""

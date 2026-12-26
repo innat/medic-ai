@@ -35,6 +35,8 @@ class UNet(keras.Model):
     negative_slope      : LeakyReLU slope
     jax_padded_upsampling: opt-in training-only workaround for isotropic 3D
                            decoder stages below full resolution on JAX
+    jax_shuffle_upsampling: use projection and shuffle in every supported 3D
+                            decoder stage during JAX training only
     """
 
     def __init__(
@@ -52,6 +54,7 @@ class UNet(keras.Model):
         output_activation="softmax",
         encoder_blocks_per_stage: list[int] | None = None,
         jax_padded_upsampling: bool = False,
+        jax_shuffle_upsampling: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -64,7 +67,10 @@ class UNet(keras.Model):
         self.deep_supervision = deep_supervision
         self.negative_slope = negative_slope
         self.output_activation = output_activation
+        if jax_padded_upsampling and jax_shuffle_upsampling:
+            raise ValueError("Choose either JAX padded or shuffle upsampling, not both.")
         self.jax_padded_upsampling = jax_padded_upsampling
+        self.jax_shuffle_upsampling = jax_shuffle_upsampling
         self.encoder_blocks_per_stage = (
             list(encoder_blocks_per_stage) if encoder_blocks_per_stage is not None else None
         )
@@ -164,6 +170,7 @@ class UNet(keras.Model):
                 negative_slope=negative_slope,
                 single_conv=self.encoder_blocks_per_stage is not None,
                 jax_padded_upsampling=jax_padded_upsampling and dec_stage > 0,
+                jax_shuffle_upsampling=jax_shuffle_upsampling,
                 name=f"dec_{stage}",
             )
             self.decoder_blocks.append(block)
@@ -257,6 +264,8 @@ class UNet(keras.Model):
             config["encoder_blocks_per_stage"] = self.encoder_blocks_per_stage
         if self.jax_padded_upsampling:
             config["jax_padded_upsampling"] = True
+        if self.jax_shuffle_upsampling:
+            config["jax_shuffle_upsampling"] = True
         return config
 
 

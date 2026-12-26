@@ -14,6 +14,16 @@ from medicai.transforms.random.affine import (
 from medicai.transforms.random.random_affine import _rotation_2d, _rotation_3d
 from medicai.transforms.tensor_bundle import TensorBundle
 
+from .jax_spatial import _shared_neighbor_vote
+
+
+def _dummy_2d_axes(patch_size: Sequence[int], spacing: Sequence[float] | None) -> tuple[int, ...]:
+    if len(patch_size) != 3:
+        return ()
+    # The planner puts the coarse axis first unless a custom plan reorders it.
+    coarse = 0 if spacing is None else max(range(3), key=spacing.__getitem__)
+    return (coarse,) if max(patch_size) / patch_size[coarse] > 3.0 else ()
+
 
 def _center_window(source: Sequence[int], target: Sequence[int]) -> tuple[slice, ...]:
     if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
@@ -107,6 +117,7 @@ class _LabelAwareAffine(RandomAffine):
             for key, ids in categorical_ids.items()
         }
         self._output_size: tuple[int, ...] | None = None
+        self._shared_neighbor_vote = False
 
     def _apply_tensor(self, tensor: Any, key: str, matrix: Any) -> Any:
         window = (
@@ -126,7 +137,12 @@ class _LabelAwareAffine(RandomAffine):
                 )
             return super()._apply_tensor(tensor, key, matrix)
         # The trainer's transforms receive a single channel-last patch.
-        return _warp_categorical_patch(
+        vote = (
+            _shared_neighbor_vote
+            if self._shared_neighbor_vote and key == "label" and window is not None
+            else _warp_categorical_patch
+        )
+        return vote(
             tensor[..., 0],
             matrix[0],
             self._categorical_ids[key],

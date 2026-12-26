@@ -7,6 +7,7 @@ from copy import copy
 from pathlib import Path
 from typing import Any, Literal
 
+import keras
 import numpy as np
 
 from medicai.trainers.nnunet.cascade import (
@@ -17,6 +18,7 @@ from medicai.trainers.nnunet.cascade import (
     _predict_cascade_input,
     _prepare_cascade,
 )
+from medicai.trainers.nnunet.data.augmentation.spatial import _dummy_2d_axes
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -76,6 +78,7 @@ from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrain
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
+    NetworkConfig,
     PreprocessedCaseProperties,
     TrainingConfig,
     nnUNetPlan,
@@ -108,6 +111,7 @@ class nnUNetPipeline:
         trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
         *,
         intensity_augmentation: bool = False,
+        jax_fast_training: bool = False,
     ) -> None:
         """Set up dataset paths and the built-in training recipe.
 
@@ -119,10 +123,19 @@ class nnUNetPipeline:
             intensity_augmentation: Opt into the experimental nnU-Net image
                 augmentation chain on final training patches. Masked modalities
                 require a refreshed preprocessed cache. Applies only to built-in training inputs.
+            jax_fast_training: Use the shuffle decoder and shared label voting
+                on JAX with supported 3D full-resolution plans. Requires
+                ``intensity_augmentation=True`` and the built-in network hook.
+                Unsupported plans and backends keep their native training path.
         """
         if not isinstance(intensity_augmentation, bool):
             raise TypeError("intensity_augmentation must be a boolean.")
+        if not isinstance(jax_fast_training, bool):
+            raise TypeError("jax_fast_training must be a boolean.")
+        if jax_fast_training and not intensity_augmentation:
+            raise ValueError("jax_fast_training requires intensity_augmentation=True.")
         self._intensity_augmentation = intensity_augmentation
+        self._jax_fast_training = jax_fast_training
         self.input_path = Path(input_path)
         self.output_path = Path(output_path) if output_path else self.input_path / "outputs"
 
@@ -144,6 +157,11 @@ class nnUNetPipeline:
         self._compiled_trainer = None
         self._compile_kwargs = {}
         self._trainer_class = trainer if isinstance(trainer, type) else type(trainer)
+        if (
+            jax_fast_training
+            and self._trainer_class.create_network is not nnUNetTrainer.create_network
+        ):
+            raise ValueError("jax_fast_training requires the built-in create_network hook.")
         self._trainer_recipe = trainer if isinstance(trainer, nnUNetTrainer) else None
         self.template_model = None
 
@@ -197,6 +215,17 @@ class nnUNetPipeline:
         self.template_model = template_trainer.model
         return self.template_model
 
+    def _uses_jax_fast_training(self, configuration: str, cfg: NetworkConfig) -> bool:
+        return (
+            self._jax_fast_training
+            and configuration == _FULLRES
+            and keras.config.backend() == "jax"
+            and cfg.spatial_dims == 3
+            and cfg.n_pooling > 0
+            and not _dummy_2d_axes(cfg.patch_size, cfg.target_spacing)
+            and all(tuple(strides) == (2, 2, 2) for strides in cfg.pool_op_kernel_sizes)
+        )
+
     def _create_trainer(
         self,
         *,
@@ -233,6 +262,7 @@ class nnUNetPipeline:
             plan=plan,
             plan_config=plan_config,
             configuration=self.configuration,
+            jax_shuffle_upsampling=self._uses_jax_fast_training(self.configuration, plan_config),
         )
         trainer.model = trainer.create_network(context)
         trainer.network_context = context
@@ -781,6 +811,7 @@ class nnUNetPipeline:
             label_ids=label_ids,
             previous_stage_ids=(0, *net_cfg.cascade_labels) if previous_stage is not None else None,
             center_output=configuration == "3d_fullres",
+            shared_neighbor_vote=self._uses_jax_fast_training(configuration, net_cfg),
         )
 
         validation_cfg = copy(train_cfg)
@@ -1118,6 +1149,8 @@ class nnUNetPipeline:
                 "batch_size": planned_batch_size,
             }
         )
+        if self._uses_jax_fast_training(configuration, net_config):
+            trainer.run_metadata["jax_shuffle_decoder"] = "all_stages_v1"
         if fold_split is not None:
             trainer.run_metadata.update(
                 {

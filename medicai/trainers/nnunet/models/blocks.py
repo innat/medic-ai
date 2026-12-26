@@ -3,7 +3,7 @@ from keras import layers
 
 from medicai.utils.model_utils import get_conv_layer, get_norm_layer
 
-from .jax_upsampling import _padded_conv3d_transpose
+from .jax_upsampling import _padded_conv3d_transpose, _shuffle_conv3d_transpose
 
 
 class ConvNormAct(keras.Layer):
@@ -193,6 +193,7 @@ class UpBlock(keras.Layer):
     up_kernel    : upsampling stride per axis (inverse of pool_kernel)
     spatial_dims : 2 or 3
     jax_padded_upsampling: use explicit padding for supported JAX training calls
+    jax_shuffle_upsampling: use projection and shuffle for supported JAX training calls
     """
 
     def __init__(
@@ -204,6 +205,7 @@ class UpBlock(keras.Layer):
         negative_slope=0.01,
         single_conv: bool = False,
         jax_padded_upsampling: bool = False,
+        jax_shuffle_upsampling: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -223,6 +225,7 @@ class UpBlock(keras.Layer):
             kernel_initializer="he_normal",
         )
         self.jax_padded_upsampling = jax_padded_upsampling and self.up_conv.strides == (2, 2, 2)
+        self.jax_shuffle_upsampling = jax_shuffle_upsampling and self.up_conv.strides == (2, 2, 2)
         self.concat = layers.Concatenate(axis=-1)
         self.double_conv = (
             ConvNormAct(
@@ -238,10 +241,19 @@ class UpBlock(keras.Layer):
         )
 
     def call(self, x, skip, training=None):
-        if self.jax_padded_upsampling and training is True and keras.config.backend() == "jax":
+        if (
+            (self.jax_padded_upsampling or self.jax_shuffle_upsampling)
+            and training is True
+            and keras.config.backend() == "jax"
+        ):
             if not self.up_conv.built:
                 self.up_conv.build(x.shape)
-            x = _padded_conv3d_transpose(x, self.up_conv.kernel.value, self.up_conv.bias.value)
+            upsample = (
+                _shuffle_conv3d_transpose
+                if self.jax_shuffle_upsampling
+                else _padded_conv3d_transpose
+            )
+            x = upsample(x, self.up_conv.kernel.value, self.up_conv.bias.value)
         else:
             x = self.up_conv(x)
         x = self.concat([x, skip])
@@ -260,6 +272,8 @@ class UpBlock(keras.Layer):
         )
         if self.jax_padded_upsampling:
             cfg["jax_padded_upsampling"] = True
+        if self.jax_shuffle_upsampling:
+            cfg["jax_shuffle_upsampling"] = True
         return cfg
 
 

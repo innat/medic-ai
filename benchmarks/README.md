@@ -2932,4 +2932,8 @@ batches. No full-volume inference is run.
 `vote_decoder_matrix.json` reports cold seed fit peak GPU memory separately
 from warmed target fits. Compare warm seconds per batch, fit wall time,
 and sampled memory before picking a production candidate. Neither the
-shuffle decoder nor the shared vote is enabled in production by this run.
+shuffle decoder nor the shared vote was enabled by default in this run.
+The measured combination is now available as an opt-in training path with
+`nnUNetPipeline(work_dir, jax_fast_training=True, intensity_augmentation=True)`.
+The v124 measurements remain the baseline; they were not rerun after wiring
+the opt-in.
