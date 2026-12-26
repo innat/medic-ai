@@ -3,7 +3,7 @@ import logging
 import math
 import random
 from collections.abc import Mapping, Sequence
-from copy import copy
+from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,7 +27,10 @@ from medicai.trainers.nnunet.data.sampling.dataset import (
     build_pygrain_dataset,
     nnUNetDataset,
 )
-from medicai.trainers.nnunet.data.metadata.fingerprint import fingerprint_dataset
+from medicai.trainers.nnunet.data.metadata.fingerprint import (
+    _fingerprint_source_signature,
+    fingerprint_dataset,
+)
 from medicai.trainers.nnunet.data.metadata.labels import _padding_label_id
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
@@ -168,6 +171,7 @@ class nnUNetPipeline:
         self.fingerprint_path = self.input_path / "dataset_fingerprint.json"
         self.plan_path = self.input_path / "nnunet_plans.json"
         self.preprocessed_dir = self.input_path / "preprocessed"
+        self._analyzed_fingerprint: DatasetFingerprint | None = None
 
     def set_configuration(self, configuration: str) -> None:
         """Select a saved planner configuration and invalidate model state.
@@ -271,11 +275,6 @@ class nnUNetPipeline:
         return trainer
 
     def setup(self) -> None:
-        report = self.analyze()
-        report.raise_if_errors()
-        if report.fingerprint is None:
-            raise RuntimeError("Dataset analysis did not produce a fingerprint.")
-        report.fingerprint.to_json(self.fingerprint_path)
         self.plan()
         self.preprocess()
 
@@ -284,12 +283,21 @@ class nnUNetPipeline:
 
         This method reads source images and labels but does not write into the
         dataset directory. Invalid cases are collected into the report; a
-        fingerprint is computed only when all validation checks pass.
+        fingerprint is computed only when all validation checks pass. A later
+        ``plan()`` call can reuse the result if the sources have not changed.
         """
+        manifest = self._read_manifest_for_analysis()
+        return self._analyze_manifest(manifest, _fingerprint_source_signature(manifest))
+
+    def _read_manifest_for_analysis(self) -> DatasetManifest:
         if not self.manifest_file.is_file():
             raise FileNotFoundError(f"Manifest not found: {self.manifest_file}")
+        return DatasetManifest.from_json(self.manifest_file)
 
-        manifest = DatasetManifest.from_json(self.manifest_file)
+    def _analyze_manifest(
+        self, manifest: DatasetManifest, source_signature: str | None
+    ) -> AnalysisReport:
+        self._analyzed_fingerprint = None
         errors = []
         warnings = []
         declared_label_ids = set(manifest.task.labels.values())
@@ -411,7 +419,11 @@ class nnUNetPipeline:
                 )
         if not errors:
             try:
+                if source_signature is None:
+                    raise OSError("Unable to verify the contents of the dataset source files.")
                 fingerprint = fingerprint_dataset(manifest=manifest)
+                fingerprint.source_signature = source_signature
+                self._analyzed_fingerprint = deepcopy(fingerprint)
                 if fingerprint.is_anisotropic:
                     recommendations.append(
                         "The dataset is anisotropic; compare the planned 2D and 3D configurations."
@@ -443,20 +455,36 @@ class nnUNetPipeline:
         modalities=None,
         class_names=None,
         image_type=None,
-    ):
-        if not self.manifest_file.exists():
-            raise FileNotFoundError(
-                f"A valid manifest.json is strictly required outlining data topologies to build pipeline fingerprints. "
-                f"Missing: {self.manifest_file}"
-            )
+    ) -> DatasetFingerprint:
+        """Revalidate raw cases and save their dataset fingerprint."""
+        report = self.analyze()
+        report.raise_if_errors()
+        fingerprint = report.fingerprint
+        if fingerprint is None:
+            raise RuntimeError("Dataset analysis did not produce a fingerprint.")
+        fingerprint.to_json(self.fingerprint_path)
+        return fingerprint
 
-        print(f"Using manifest configuration from {self.manifest_file}")
-        manifest = DatasetManifest.from_json(self.manifest_file)
+    def _fingerprint_for_plan(self, manifest: DatasetManifest) -> DatasetFingerprint:
+        source_signature = _fingerprint_source_signature(manifest)
+        if source_signature is not None and self.fingerprint_path.is_file():
+            saved = DatasetFingerprint.from_json(self.fingerprint_path)
+            if saved.source_signature == source_signature:
+                return saved
 
-        return fingerprint_dataset(
-            manifest=manifest,
-            output_file=self.fingerprint_path,
-        )
+        fingerprint = self._analyzed_fingerprint
+        if (
+            source_signature is None
+            or fingerprint is None
+            or fingerprint.source_signature != source_signature
+        ):
+            report = self._analyze_manifest(manifest, source_signature)
+            report.raise_if_errors()
+            fingerprint = report.fingerprint
+        if fingerprint is None:
+            raise RuntimeError("Dataset analysis did not produce a fingerprint.")
+        fingerprint.to_json(self.fingerprint_path)
+        return fingerprint
 
     def plan(
         self,
@@ -466,7 +494,9 @@ class nnUNetPipeline:
     ) -> nnUNetPlan:
         """Derive and save every suitable configuration for this dataset.
 
-        Preprocessing caches all planned configurations by default.
+        Preprocessing caches all planned configurations by default. Planning
+        reuses a validated fingerprint only when the manifest and raw file
+        contents still match; otherwise it runs analysis before writing a plan.
 
         Args:
             planner: Registered planner name. Defaults to ``"nnUNetPlanner"``.
@@ -481,16 +511,10 @@ class nnUNetPipeline:
             preprocessing again after changing that recipe.
 
         Raises:
-            ValueError: If the planner name or interpolation recipe is unknown.
+            ValueError: If dataset validation fails or a planner option is unknown.
         """
-        if not self.fingerprint_path.exists():
-            report = self.analyze()
-            report.raise_if_errors()
-            if report.fingerprint is None:
-                raise RuntimeError("Dataset analysis did not produce a fingerprint.")
-            report.fingerprint.to_json(self.fingerprint_path)
-
-        fp = DatasetFingerprint.from_json(self.fingerprint_path)
+        manifest = self._read_manifest_for_analysis()
+        fp = self._fingerprint_for_plan(manifest)
         planners_map = {
             "nnUNetPlanner": nnUNetPlanner,
             "nnUNetPlannerResEncM": nnUNetPlannerResEncM,
@@ -510,7 +534,6 @@ class nnUNetPipeline:
         plan = planner_instance.plan()
         # Region targets use multiple sigmoid channels internally, but remain
         # a distinct public task contract from independent multi-label data.
-        manifest = DatasetManifest.from_json(self.manifest_file)
         plan.task_type = manifest.task.task_type
         plan.regions = manifest.task.regions
         plan.regions_class_order = manifest.task.regions_class_order

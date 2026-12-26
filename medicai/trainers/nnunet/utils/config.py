@@ -34,6 +34,9 @@ class IntensityStats:
 class DatasetFingerprint:
     """
     Summary statistics extracted from a raw dataset.
+
+    ``source_signature``, when present, identifies the resolved manifest and
+    raw files validated by the pipeline before these statistics were computed.
     """
 
     def __init__(
@@ -58,6 +61,7 @@ class DatasetFingerprint:
         output_channels=None,
         spatial_dims=3,
         use_mask_for_norm=None,
+        source_signature: str | None = None,
     ):
         self.dataset_name = dataset_name
         self.n_cases = n_cases
@@ -96,6 +100,7 @@ class DatasetFingerprint:
             if use_mask_for_norm is not None
             else {m: False for m in self.modalities}
         )
+        self.source_signature = source_signature
 
     def _default_output_channels(self):
         if self.task_type == "binary":

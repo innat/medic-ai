@@ -1,8 +1,12 @@
+import os
+
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
 from medicai.trainers.nnunet import AnalysisReport, nnUNetPipeline
+from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
+from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
 
 def _write_dataset(root, label_values):
@@ -55,6 +59,92 @@ def test_analyze_returns_fingerprint_without_writing_pipeline_artifacts(tmp_path
         path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()
     }
     assert files_after == files_before
+
+
+@pytest.mark.unit
+def test_plan_reuses_read_only_analysis_and_reopened_fingerprint(tmp_path, monkeypatch):
+    labels = np.zeros(8 * 8 * 8, dtype=np.int16)
+    labels[100:140] = 1
+    pipeline = _write_dataset(tmp_path, labels)
+    report = pipeline.analyze()
+    report.raise_if_errors()
+    report.fingerprint.n_cases = 99  # Caller edits must not change the validated snapshot.
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("An unchanged validated fingerprint should not recompute dataset statistics.")
+
+    monkeypatch.setattr(pipeline_module, "fingerprint_dataset", unexpected_scan)
+    pipeline.plan()
+    assert DatasetFingerprint.from_json(pipeline.fingerprint_path).n_cases == 1
+    saved = pipeline.fingerprint_path.read_bytes()
+    nnUNetPipeline(tmp_path).plan()
+    assert pipeline.fingerprint_path.read_bytes() == saved
+
+
+@pytest.mark.unit
+def test_plan_refreshes_fingerprint_when_manifest_spacing_changes(tmp_path):
+    pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
+    pipeline.plan()
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    manifest.cases[0].spacing = (4.0, 1.0, 1.0)
+    manifest.to_json(pipeline.manifest_file)
+
+    pipeline.plan()
+
+    saved = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    assert saved.median_spacing == [4.0, 1.0, 1.0]
+
+
+@pytest.mark.unit
+def test_plan_refreshes_fingerprint_when_image_contents_change(tmp_path):
+    labels = np.zeros(8 * 8 * 8, dtype=np.int16)
+    labels[100:140] = 1
+    pipeline = _write_dataset(tmp_path, labels)
+    pipeline.plan()
+    before = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    image_path = tmp_path / "case_001.npy"
+    old_stat = image_path.stat()
+    np.save(image_path, np.load(image_path) + 1000)
+    os.utime(image_path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    assert image_path.stat().st_size == old_stat.st_size
+    assert image_path.stat().st_mtime_ns == old_stat.st_mtime_ns
+
+    nnUNetPipeline(tmp_path).plan()
+
+    after = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    assert after.intensity_stats["CT"]["mean"] == pytest.approx(
+        before.intensity_stats["CT"]["mean"] + 1000
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("remove_label", [False, True], ids=["invalid-label", "missing-label"])
+def test_plan_revalidates_changed_label_before_overwriting_artifacts(tmp_path, remove_label):
+    pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
+    pipeline.plan()
+    saved = (pipeline.fingerprint_path.read_bytes(), pipeline.plan_path.read_bytes())
+    label_path = tmp_path / "case_001_label.npy"
+    if remove_label:
+        label_path.unlink()
+        error = "missing label file"
+    else:
+        np.save(label_path, np.full((8, 8, 8), 3, dtype=np.int16))
+        error = "undeclared label ID"
+
+    with pytest.raises(ValueError, match=error):
+        pipeline.plan()
+
+    assert (pipeline.fingerprint_path.read_bytes(), pipeline.plan_path.read_bytes()) == saved
+
+
+@pytest.mark.unit
+def test_plan_revalidates_fingerprint_without_source_provenance(tmp_path):
+    pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
+    DatasetFingerprint(n_cases=99).to_json(pipeline.fingerprint_path)
+
+    pipeline.plan()
+
+    assert DatasetFingerprint.from_json(pipeline.fingerprint_path).n_cases == 1
 
 
 def test_analyze_reports_undeclared_label_ids(tmp_path):

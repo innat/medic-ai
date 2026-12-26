@@ -237,6 +237,14 @@ returns a fingerprint without saving pipeline artifacts. Fix every reported
 error before proceeding. Warnings (for example an absent class) should be
 reviewed for your dataset.
 
+`plan()` can reuse a successful analysis from the same pipeline instance or
+a saved fingerprint. It checks the resolved manifest and hashes the source
+files first, so it does not need to decode the volumes or recompute statistics
+when they are unchanged. If a source image, label, or manifest entry changes,
+or the saved fingerprint has no source signature, planning revalidates the
+dataset. Failed validation leaves the previous plan and fingerprint untouched.
+After valid raw-data changes, run `plan()` and then `preprocess()` before training.
+
 `nnUNetPipeline` constructor arguments:
 
 | Argument | Required? | Meaning |

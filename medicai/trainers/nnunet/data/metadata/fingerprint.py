@@ -1,10 +1,14 @@
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
 from tqdm import tqdm
 
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.normalization import compute_intensity_stats
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
+    _hash_source_file,
     _load_image_channels,
     compute_nonzero_bbox,
 )
@@ -18,6 +22,25 @@ from medicai.trainers.nnunet.utils.io import (
     normalize_layout_and_spacing,
     normalize_layout,
 )
+
+
+def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
+    """Bind validated statistics to the resolved manifest and source file contents."""
+    paths = set()
+    for item in manifest.items:
+        paths.update(item.images)
+        labels = item.labels if isinstance(item.labels, list) else [item.labels]
+        paths.update(path for path in labels if path is not None)
+    try:
+        hashes = {path: _hash_source_file(path) for path in sorted(paths)}
+    except OSError:
+        # Let analysis report missing or unreadable files with case context.
+        return None
+    # Preserve declaration order, including region order and modality-to-image mapping.
+    payload = json.dumps(
+        {"version": 1, "manifest": manifest.to_dict(), "sources": hashes}, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _is_ct_modality(modality_name):
