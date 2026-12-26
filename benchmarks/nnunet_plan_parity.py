@@ -11,7 +11,31 @@ from types import SimpleNamespace
 import nibabel as nib
 import numpy as np
 
-from benchmarks.nnunet_paired_brats import _read_json, _write_json
+from benchmarks.nnunet_paired_brats import (
+    _MODALITIES,
+    _REGIONS,
+    _find_cases,
+    _read_json,
+    _write_json,
+)
+
+
+def _write_brats_manifest(root: Path, count: int, path: Path) -> None:
+    cases = _find_cases(root, count)
+    _write_json(
+        path,
+        {
+            "name": "BraTSPlannerParity",
+            "task": {
+                "task_type": "region_based",
+                "modalities": _MODALITIES,
+                "labels": {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
+                "regions": _REGIONS,
+                "regions_class_order": [2, 1, 4],
+            },
+            "cases": [{"id": case_id, **case} for case_id, case in cases.items()],
+        },
+    )
 
 
 def _upstream_dataset(manifest: dict, raw_dir: Path) -> dict:
@@ -232,7 +256,7 @@ def _medicai(manifest_path: Path, work_dir: Path, matched_patch: list[int] | Non
     return {
         "cases": [item.case_id for item in manifest.items],
         "raw_median_spacing_dhw": fingerprint.median_spacing,
-        "cropped_median_shape_dhw": fingerprint.median_size,
+        "cropped_median_shape_dhw": np.median(fingerprint.sizes, axis=0).tolist(),
         "median_retained_fraction": float(np.median(fractions)),
         "transpose_forward": plan.transpose_forward,
         "configurations": configurations,
@@ -243,17 +267,28 @@ def main() -> None:
     """Write one framework's report in its own dependency environment."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=("upstream", "medicai"))
-    parser.add_argument("--manifest", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=Path)
+    source.add_argument("--brats-root", type=Path, help="Build a manifest for a BraTS2020 subset.")
+    parser.add_argument(
+        "--cases", type=int, default=10, help="BraTS cases to plan, starting at 001."
+    )
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--matched-patch", nargs=3, type=int)
     args = parser.parse_args()
     work_dir = args.work_dir.resolve() / args.framework
     if args.matched_patch and min(args.matched_patch) < 1:
         parser.error("--matched-patch must contain positive sizes.")
+    if args.cases < 1:
+        parser.error("--cases must be positive.")
     if work_dir.exists() and any(work_dir.iterdir()):
         parser.error(f"Use an empty audit directory for this framework: {work_dir}.")
+    manifest = args.manifest
+    if args.brats_root is not None:
+        manifest = work_dir / "manifest.json"
+        _write_brats_manifest(args.brats_root.resolve(), args.cases, manifest)
     audit = _upstream if args.framework == "upstream" else _medicai
-    report = audit(args.manifest.resolve(), work_dir, args.matched_patch)
+    report = audit(manifest.resolve(), work_dir, args.matched_patch)
     output = work_dir / "parity_report.json"
     _write_json(output, report)
     print(f"Wrote {output}")

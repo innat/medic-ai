@@ -20,14 +20,12 @@ from medicai.trainers.nnunet.utils.config import (
 
 # nnU-Net heuristic constants
 
-# Conservative voxel ceiling in addition to the activation estimate.
-MAX_VOXELS_3D = 128 * 128 * 128  # 2 097 152
+# Upstream-sized search bounds; the activation estimate limits the final patch.
+MAX_VOXELS_3D = 256**3
+MAX_VOXELS_2D = 2048**2
 
 LOWRES_MIN_PATCH_COVERAGE = 0.25
 LOWRES_SPACING_GROWTH = 1.03
-
-# 2D patch size target
-MAX_VOXELS_2D = 512 * 512
 
 # Pooling / architecture
 DEFAULT_BASE_FILTERS = 32
@@ -52,7 +50,7 @@ class _PlanningPreset:
         return ([1, 3, 4] + [6] * max(stages - 3, 0))[:stages]
 
     def max_filters(self, rank: int) -> int:
-        return 512 if self.residual_reference is not None and rank == 2 else DEFAULT_MAX_FILTERS
+        return 512 if rank == 2 else DEFAULT_MAX_FILTERS
 
 
 _PLAIN = _PlanningPreset()
@@ -73,13 +71,10 @@ def _patch_topology(
     rank = len(shape)
     sizes = list(shape)
     steps = list(spacing)
-    pool_counts = [0] * rank
     kernel = [1] * rank
     strides, kernels = [], []
     while True:
-        eligible = [
-            i for i in range(rank) if sizes[i] >= 2 * MIN_FEATURE_MAP_SIZE and pool_counts[i] < 6
-        ]
+        eligible = [i for i in range(rank) if sizes[i] >= 2 * MIN_FEATURE_MAP_SIZE]
         if not eligible:
             break
         finest = min(steps[i] for i in eligible)
@@ -92,7 +87,6 @@ def _patch_topology(
         for i in pooled:
             steps[i] *= 2
             sizes[i] = (sizes[i] + 1) // 2
-            pool_counts[i] += 1
     if not strides:
         # Keep a decoder and final head even for images too small to downsample.
         strides.append([1] * rank)
@@ -110,7 +104,14 @@ def _plan_patch_topology(
     preset: _PlanningPreset = _PLAIN,
 ) -> tuple[list[int], list[list[int]], list[list[int]]]:
     """Fit a physical patch, then shrink it until two patches fit the budget."""
-    patch = list(median_shape)
+    # Start with a patch that spans equal physical distances until clipped by the data.
+    rank = len(spacing)
+    seed_voxels = MAX_VOXELS_2D if rank == 2 else MAX_VOXELS_3D
+    extent = (seed_voxels * math.prod(spacing)) ** (1 / rank)
+    patch = [
+        min(size, max(1, round(extent / step)))
+        for size, step in zip(median_shape, spacing, strict=True)
+    ]
     if math.prod(patch) > max_voxels:
         low, high = 0.0, max(size * step for size, step in zip(patch, spacing, strict=True))
         patch = [1] * len(median_shape)
@@ -128,18 +129,20 @@ def _plan_patch_topology(
     while True:
         strides, kernels = _patch_topology(patch, spacing)
         factors = [math.prod(axis) for axis in zip(*strides, strict=True)]
-        aligned = [size - size % factor for size, factor in zip(patch, factors, strict=True)]
-        if aligned != patch:
-            patch = aligned
-            continue
-        if _patch_activation_count(patch, strides, output_channels, preset) <= activation_limit:
-            return patch, strides, kernels
+        aligned = [size + (-size % factor) for size, factor in zip(patch, factors, strict=True)]
+        if (
+            math.prod(aligned) <= max_voxels
+            and _patch_activation_count(aligned, strides, output_channels, preset)
+            <= activation_limit
+        ):
+            return aligned, strides, kernels
 
+        patch = aligned
         reducible = [axis for axis, size in enumerate(patch) if size > minimum[axis]]
         if not reducible:
             raise ValueError("The planning budget cannot fit two minimum-sized patches.")
         axis = max(reducible, key=lambda i: (patch[i] / median_shape[i], i))
-        # At a pooling boundary a smaller stride product permits intermediate patch sizes.
+        # Probe below the pooling boundary so a smaller stride product can permit an intermediate size.
         probe = patch.copy()
         probe[axis] = max(minimum[axis], patch[axis] - factors[axis])
         probe_strides, _ = _patch_topology(probe, spacing)
@@ -211,16 +214,20 @@ def _plan_unet(
         if not mixed_precision:
             patch_limit *= 0.5
         batch_budget = patch_limit * (12 if spatial_dims == 2 else 2)
+    # Upstream sizes the network with a background head even for sigmoid targets.
+    reference_channels = fingerprint.output_channels + int(
+        fingerprint.task_type in {"binary", "region_based"}
+    )
     patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
         median_shape,
         patch_spacing,
         max_voxels,
         activation_limit=patch_limit,
-        output_channels=fingerprint.output_channels,
+        output_channels=reference_channels,
         preset=preset,
     )
     patch_activations = _patch_activation_count(
-        patch_size, pool_kernels, fingerprint.output_channels, preset
+        patch_size, pool_kernels, reference_channels, preset
     )
     batch_size = max(
         2, min(256 if spatial_dims == 2 else 64, round(batch_budget / patch_activations))

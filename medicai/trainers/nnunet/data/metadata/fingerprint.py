@@ -15,13 +15,13 @@ from medicai.trainers.nnunet.data.preprocessing.pipeline import (
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
-    ensure_spacing,
     get_spatial_shape,
     infer_spatial_dims,
     load_medical_image,
-    normalize_layout_and_spacing,
     normalize_layout,
 )
+
+_FINGERPRINT_SOURCE_VERSION = 2
 
 
 def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
@@ -38,7 +38,8 @@ def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
         return None
     # Preserve declaration order, including region order and modality-to-image mapping.
     payload = json.dumps(
-        {"version": 1, "manifest": manifest.to_dict(), "sources": hashes}, separators=(",", ":")
+        {"version": _FINGERPRINT_SOURCE_VERSION, "manifest": manifest.to_dict(), "sources": hashes},
+        separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -204,38 +205,22 @@ def fingerprint_dataset(
             continue
         image_layout = item.image_layout or manifest.image_layout
 
-        # Native 2D may store several modalities in one channel-last file.
-        channels = None
-        if manifest.spatial_dims == 2:
-            channels, spacing, _, case_spatial_dims, _ = _load_image_channels(
-                case_files,
-                expected_spatial_dims=2,
-                original_spacing_override=item.spacing,
-                image_layout=image_layout,
+        channels, spacing, full_shape, case_spatial_dims, _ = _load_image_channels(
+            case_files,
+            expected_spatial_dims=manifest.spatial_dims,
+            original_spacing_override=item.spacing,
+            image_layout=image_layout,
+        )
+        if len(channels) != len(modalities):
+            raise ValueError(
+                f"Case {item.case_id}: image channel count must match TaskSpec.modalities."
             )
-            if len(channels) != len(modalities):
-                raise ValueError(
-                    f"Case {item.case_id}: image channel count must match TaskSpec.modalities."
-                )
-            first_mod = channels[0]
-            bbox = compute_nonzero_bbox(np.stack(channels, axis=-1), spatial_dims=2)
-        else:
-            data_0, _, _, loaded_spacing = load_medical_image(case_files[0])
-            case_spatial_dims = 3
-            data_0, spacing = normalize_layout_and_spacing(
-                data_0,
-                case_spatial_dims,
-                spacing=item.spacing if item.spacing is not None else loaded_spacing,
-                layout=image_layout,
-            )
-            spacing = ensure_spacing(spacing, case_spatial_dims)
-            first_mod = collapse_single_channel(data_0, case_spatial_dims)
-            if first_mod.ndim > case_spatial_dims:
-                first_mod = first_mod[..., 0]
-            bbox = compute_nonzero_bbox(first_mod)
-        full_shape = first_mod.shape
-        cropped_first_mod = first_mod[bbox]
-        cropped_shape = cropped_first_mod.shape
+        # Match preprocessing's all-channel crop without allocating a packed image copy.
+        nonzero = channels[0] != 0
+        for channel in channels[1:]:
+            nonzero |= channel != 0
+        bbox = compute_nonzero_bbox(nonzero, spatial_dims=case_spatial_dims)
+        cropped_shape = tuple(axis.stop - axis.start for axis in bbox)
 
         rel_size = np.prod(cropped_shape) / max(np.prod(full_shape), 1)
         median_relative_sizes.append(float(rel_size))
@@ -310,44 +295,10 @@ def fingerprint_dataset(
 
         is_ct_modality = [_is_ct_modality(name) for name in modalities]
 
-        # Modality 0
-        all_images_per_modality[0].append(
-            _sample_intensities(
-                cropped_first_mod, foreground_mask, nonzero_only=not is_ct_modality[0]
-            )
-        )
-
-        # Other modalities
-        for mod_idx in range(1, len(modalities)):
-            if channels is not None:
-                all_images_per_modality[mod_idx].append(
-                    _sample_intensities(
-                        channels[mod_idx][bbox],
-                        foreground_mask,
-                        nonzero_only=not is_ct_modality[mod_idx],
-                    )
-                )
-                continue
-            if mod_idx >= len(case_files):
-                continue
-            image, _, _, image_spacing = load_medical_image(case_files[mod_idx])
-            image_dims = infer_spatial_dims(
-                image, spacing=image_spacing, is_3d=(manifest.spatial_dims == 3)
-            )
-            image, _ = normalize_layout_and_spacing(
-                image,
-                image_dims,
-                spacing=image_spacing,
-                layout=image_layout,
-            )
-            image = collapse_single_channel(image, image_dims)
-            if image.ndim > image_dims:
-                image = image[..., 0]
-
-            cropped_image = image[bbox]
+        for mod_idx, channel in enumerate(channels):
             all_images_per_modality[mod_idx].append(
                 _sample_intensities(
-                    cropped_image, foreground_mask, nonzero_only=not is_ct_modality[mod_idx]
+                    channel[bbox], foreground_mask, nonzero_only=not is_ct_modality[mod_idx]
                 )
             )
 
@@ -379,10 +330,9 @@ def fingerprint_dataset(
 
     image_type = "CT" if any(is_ct_modality) else "MRI"
 
-    # GAP-1: Determine use_mask_for_norm
-    # True if cropping removed > 75% of the volume on average
+    # Use the upstream criterion: masking applies when the median crop loses over 25%.
     median_rel_size = float(np.median(median_relative_sizes)) if median_relative_sizes else 1.0
-    use_mask_for_norm_flag = median_rel_size < 0.25
+    use_mask_for_norm_flag = median_rel_size < 0.75
     use_mask_for_norm = {m: (use_mask_for_norm_flag and not _is_ct_modality(m)) for m in modalities}
 
     fp = DatasetFingerprint(

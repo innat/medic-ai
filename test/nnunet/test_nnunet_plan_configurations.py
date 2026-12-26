@@ -33,6 +33,44 @@ def test_plan_rejects_unknown_configuration_with_available_choices():
         plan.get_configuration("3d_fullres")
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("shape", "spacing", "task", "outputs", "patch_2d", "patch_3d", "last_stride"),
+    [
+        ([135, 173, 134], [1, 1, 1], "region_based", 3, [192, 160], [128, 160, 112], [2, 2, 1]),
+        (
+            [20, 320, 320],
+            [3.6, 0.625, 0.625],
+            "multi-class",
+            3,
+            [320, 320],
+            [20, 320, 256],
+            [1, 2, 2],
+        ),
+    ],
+    ids=["isotropic-brats", "thick-slice-prostate"],
+)
+def test_plain_planner_matches_upstream_patch_topology(
+    shape, spacing, task, outputs, patch_2d, patch_3d, last_stride
+):
+    fingerprint = DatasetFingerprint(
+        n_cases=3,
+        sizes=[shape] * 3,
+        spacings=[spacing] * 3,
+        median_size=shape,
+        median_spacing=spacing,
+        task_type=task,
+        output_channels=outputs,
+    )
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+
+    assert plan.plan_2d.patch_size == patch_2d
+    assert plan.plan_2d.max_filters == 512
+    assert plan.plan_3d_fullres.patch_size == patch_3d
+    assert plan.plan_3d_fullres.pool_op_kernel_sizes[-1] == last_stride
+    assert plan.plan_3d_fullres.n_classes == outputs
+
+
 def test_saved_selection_is_restored_by_a_new_pipeline_instance(tmp_path):
     plan = _plan()
     plan.to_json(tmp_path / "nnunet_plans.json")
@@ -252,8 +290,10 @@ def test_single_slice_volume_gets_only_the_slice_wise_plan():
     assert len(plan.transpose_forward) == 3  # The input is still a volume.
 
 
-def test_lowres_coarsens_fine_axes_before_the_thick_slice_axis():
-    shape = [64, 480, 480]
+def test_lowres_coarsens_fine_axes_before_the_thick_slice_axis(monkeypatch):
+    # Force enough coarsening to satisfy the cascade's twofold volume reduction.
+    monkeypatch.setattr(planners, "MAX_VOXELS_3D", 128**3)
+    shape = [64, 576, 576]
     spacing = [4.0, 1.0, 1.0]
     fingerprint = DatasetFingerprint(
         n_cases=1,

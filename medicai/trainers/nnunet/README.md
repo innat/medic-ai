@@ -288,9 +288,9 @@ configuration. MedicAI records a recommended configuration; use
 caps the plain U-Net batch at approximately 5% of estimated dataset voxels,
 with a minimum batch size of two. Slice-based 2D planning counts the voxels
 across the whole training volumes. Patches aim for a similar physical extent
-along each axis, within conservative voxel ceilings and training image sizes.
-The planner estimates convolution activations at every encoder and decoder
-resolution, reduces the patch until the estimate fits two samples, and uses
+along each axis. The planner clips its starting patch to the median case size,
+then pads to the stride divisors and reduces the patch until the convolution
+activation estimate fits two samples. It uses
 the remaining estimated capacity to choose the batch size before the dataset
 coverage cap. The plan saves both per-stage strides and convolution kernels.
 For 3D volumes, it puts
@@ -322,6 +322,13 @@ use the matching plan for prediction or resume. Older saved plans without this
 setting still use linear interpolation.
 
 ## 5. Preprocess And Cache Full Cases
+
+Fingerprinting and preprocessing use the same union-of-modalities nonzero
+crop. Masked normalization is enabled for non-CT channels when the median
+case retains less than 75% of its voxels after cropping. When upgrading an
+existing workspace, rerun `plan()` and `preprocess()` to apply the new
+fingerprint and refresh affected caches. Keep the original plan and cache
+when resuming an existing run.
 
 Preprocessing writes channel-last full-case arrays before patch sampling. By
 default, it caches every planned configuration so training can choose one later:

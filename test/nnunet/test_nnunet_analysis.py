@@ -5,8 +5,9 @@ import pytest
 
 from medicai.trainers.nnunet import AnalysisReport, nnUNetPipeline
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.data.metadata import fingerprint as fingerprint_module
 from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
-from medicai.trainers.nnunet.utils.config import DatasetFingerprint
+from medicai.trainers.nnunet.utils.config import DatasetFingerprint, PreprocessedCaseProperties
 
 
 def _write_dataset(root, label_values):
@@ -49,15 +50,11 @@ def test_analyze_returns_fingerprint_without_writing_pipeline_artifacts(tmp_path
     assert not pipeline.fingerprint_path.exists()
     assert not pipeline.plan_path.exists()
 
-    files_before = {
-        path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()
-    }
+    files_before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     repeated = pipeline.analyze()
 
     assert repeated.to_dict() == report.to_dict()
-    files_after = {
-        path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()
-    }
+    files_after = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     assert files_after == files_before
 
 
@@ -147,6 +144,76 @@ def test_plan_revalidates_fingerprint_without_source_provenance(tmp_path):
     assert DatasetFingerprint.from_json(pipeline.fingerprint_path).n_cases == 1
 
 
+def _modalities_dataset(root, mri, ct, label):
+    paths = [root / f"{key}.npy" for key in ("mri", "ct", "label")]
+    for path, value in zip(paths, (mri, ct, label), strict=True):
+        np.save(path, value)
+    task = TaskSpec("binary", ["T1", "CT"], {"background": 0, "foreground": 1})
+    case = CaseRecord("case_001", paths[:2], paths[2], "DHW", (1.0, 1.0, 1.0))
+    pipeline = nnUNetPipeline(root)
+    DatasetManifest(task, [case]).to_json(pipeline.manifest_file)
+    return pipeline
+
+
+@pytest.mark.unit
+def test_3d_fingerprint_uses_the_same_all_modality_crop_as_preprocessing(tmp_path):
+    mri = np.zeros((8, 8, 8), dtype=np.float32)
+    ct = np.zeros_like(mri)
+    label = np.zeros(mri.shape, dtype=np.int16)
+    mri[1:5, 1:5, 1:5] = 2
+    ct[3:7, 3:7, 3:7] = 9
+    label[6, 6, 6] = 1
+    pipeline = _modalities_dataset(tmp_path, mri, ct, label)
+
+    report = pipeline.analyze()
+    report.raise_if_errors()
+    pipeline.plan()
+    pipeline.preprocess(configurations="3d_fullres", num_workers=1)
+    properties = PreprocessedCaseProperties.from_json(
+        pipeline.preprocessed_dir / "3d_fullres" / "properties" / "case_001.json"
+    )
+
+    assert report.fingerprint.sizes == [properties.shape_after_cropping] == [[6, 6, 6]]
+    assert report.fingerprint.intensity_stats["CT"]["mean"] == 9
+    assert report.fingerprint.intensity_stats["CT"]["std"] == 0
+    assert report.fingerprint.use_mask_for_norm == {"T1": True, "CT": False}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("extent", "masked"), [(4, True), (6, False)])
+def test_masked_normalization_uses_upstream_retained_fraction_cutoff(tmp_path, extent, masked):
+    image = np.zeros((8, 8, 8), dtype=np.float32)
+    image[:extent] = 1
+    pipeline = _modalities_dataset(tmp_path, image, image, np.zeros(image.shape, dtype=np.int16))
+
+    report = pipeline.analyze()
+    report.raise_if_errors()
+
+    assert report.fingerprint.use_mask_for_norm == {"T1": masked, "CT": False}
+
+
+@pytest.mark.unit
+def test_replanning_replaces_old_mask_policy_and_refreshes_cache(tmp_path, monkeypatch):
+    image = np.zeros((8, 8, 8), dtype=np.float32)
+    image[:4] = 1
+    pipeline = _modalities_dataset(tmp_path, image, image, np.zeros(image.shape, dtype=np.int16))
+    with monkeypatch.context() as old:
+        old.setattr(fingerprint_module, "_FINGERPRINT_SOURCE_VERSION", 1)
+        pipeline.plan()
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    fingerprint.use_mask_for_norm = {"T1": False, "CT": False}
+    fingerprint.to_json(pipeline.fingerprint_path)
+    pipeline.preprocess(configurations="3d_fullres", num_workers=1)
+
+    reopened = nnUNetPipeline(tmp_path)
+    reopened.plan()
+    summary = reopened.preprocess(configurations="3d_fullres", num_workers=1)
+
+    assert summary["configurations"]["3d_fullres"]["processed_cases"] == ["case_001"]
+    with np.load(reopened.preprocessed_dir / "3d_fullres" / "case_001.npz") as cache:
+        assert "normalization_mask" in cache.files
+
+
 def test_analyze_reports_undeclared_label_ids(tmp_path):
     labels = np.zeros(8 * 8 * 8, dtype=np.int16)
     labels[0] = 3
@@ -182,8 +249,7 @@ def test_analyze_reports_finite_image_values_with_case_context(tmp_path):
 
     assert report.fingerprint is None
     assert any(
-        "Case case_001" in error and "finite numeric values" in error
-        for error in report.errors
+        "Case case_001" in error and "finite numeric values" in error for error in report.errors
     )
 
 
