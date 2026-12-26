@@ -588,11 +588,52 @@ The intensity recipe order and thick-axis regression test passed.
 | Gamma | 116.0 | 15/24 | 115.1 | 116.2 |
 
 The composed image-only recipe took a median of 485.5 ms per warm patch and
-3.30 s on its first call. Gaussian noise is the first optimization candidate:
-the current implementation generates full-patch noise even when the stage is
-skipped, and those calls took nearly as long as forced-active ones. The next
-comparison should preserve seeded behavior and rerun the matched loader
-benchmark before attributing any end-to-end speedup to this change.
+3.30 s on its first call. In that revision, even skipped noise gates generated
+full-patch noise. The current recipe gates that work; use the matched profile
+below for current timings, and a loader comparison before attributing an
+end-to-end speedup to an intensity change.
+
+### Matched JAX Augmentation Benchmark
+
+`benchmarks.nnunet_augmentation_jit` compares eager and `Compose(jit_compile=True)`
+on JAX CPU, where the nnU-Net loader runs augmentation. It needs no dataset:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_augmentation_jit \
+  --patch-size 128 128 128 --channels 4 --suite intensity --iterations 50 \
+  --output nnunet-intensity-jit.json
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_augmentation_jit \
+  --patch-size 64 64 --channels 3 --output nnunet-2d-jit.json
+```
+
+- **Per-stage:** Seven intensity operations and the composed intensity recipe
+  on the same device-resident image. Blur, brightness, and low-resolution
+  simulation already use the public transforms. Gamma, inverted gamma, and
+  contrast also have matched public-transform controls with the same recipe
+  options and seeds. Noise has no direct control because its patch-level
+  random standard deviation and gate are specific to nnU-Net.
+- **Full patch:** Matched eager and JIT calls to `AugmentationPipeline` with
+  the same enlarged input and per-patch keys, with and without intensity
+  augmentation. This includes conversion, spatial warping, cropping,
+  mirroring, and label handling, but not patch sampling, normalization masks,
+  center-output optimization, Grain, disk I/O, or training. See the spatial
+  warp and loader probes for those costs.
+- **Readout:** First call (includes tracing/compilation, not a compile-only
+  timer), warm median and p95 after warm-up, and matched image/label checks.
+  Eager disables outer `Compose` JIT; JAX can still compile individual ops.
+  Results are synchronized before stopping the timer; NumPy materialization
+  and parity checks are outside it. `eager_over_jit` above 1 favors JIT.
+  Check `mismatch_calls` before drawing conclusions about speed. For the
+  intensity stages, `changed_warm_calls` and the changed-only median help
+  distinguish a skipped gate from active work. `--force-active --suite intensity`
+  enables every gate for a separate worst-case diagnostic, not a production
+  throughput estimate.
+
+Use a fresh process per shape and the same hardware and package versions for
+comparisons. The generic transform benchmark compiles its own adapter and times
+materialization, so compare the matched controls in this report rather than
+dividing timings across the two tools. Use `--suite patch` for just the patch
+path, or omit `--suite` to run both.
 
 #### Lazy Gaussian Noise
 
