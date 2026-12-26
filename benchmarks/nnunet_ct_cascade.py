@@ -9,7 +9,6 @@ import keras
 import nibabel as nib
 import numpy as np
 
-from benchmarks.nnunet_paired_brats import _read_json, _write_json
 from medicai.trainers.nnunet import CrossValidationConfig, DatasetManifest, nnUNetPipeline
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
@@ -17,7 +16,9 @@ from medicai.trainers.nnunet.planning.planners import _patch_topology
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,
+    load_json,
     nnUNetPlan,
+    save_json,
 )
 
 _LOWRES = "3d_lowres"
@@ -45,14 +46,19 @@ def _train_fold(pipeline: nnUNetPipeline, fold: int, cv: CrossValidationConfig |
         assert len(history[key]) == 1 and np.isfinite(history[key][0]), (key, history)
 
 
-def _train(
-    manifest_path: Path, audit_dir: Path, work_dir: Path, cache_from: Path | None = None
+def _prepare(
+    manifest_path: Path,
+    audit_dir: Path,
+    work_dir: Path,
+    cache_from: Path | None = None,
+    *,
+    native_patch: bool = False,
 ) -> dict:
     source = DatasetManifest.from_json(manifest_path)
     case_ids = [case.id for case in source.cases]
     plan = nnUNetPlan.from_json(audit_dir / "nnunet_plans.json")
     fingerprint = DatasetFingerprint.from_json(audit_dir / "dataset_fingerprint.json")
-    audit = _read_json(audit_dir / "parity_report.json")
+    audit = load_json(audit_dir / "parity_report.json")
     if (
         len(case_ids) < 3
         or audit["cases"] != case_ids
@@ -76,12 +82,13 @@ def _train(
     for configuration in (_LOWRES, _FULLRES, _CASCADE):
         network = plan.get_configuration(configuration)
         native_patches[configuration] = network.patch_size
-        network.patch_size = list(_SMOKE_PATCH)
-        network.pool_op_kernel_sizes, network.conv_kernel_sizes = _patch_topology(
-            network.patch_size, network.target_spacing
-        )
-        network.n_pooling = len(network.pool_op_kernel_sizes)
-        network.kernel_size = network.conv_kernel_sizes[0]
+        if not native_patch:
+            network.patch_size = list(_SMOKE_PATCH)
+            network.pool_op_kernel_sizes, network.conv_kernel_sizes = _patch_topology(
+                network.patch_size, network.target_spacing
+            )
+            network.n_pooling = len(network.pool_op_kernel_sizes)
+            network.kernel_size = network.conv_kernel_sizes[0]
         network.base_filters, network.max_filters, network.batch_size = 2, 8, 1
     plan.to_json(pipeline.plan_path)
     if cache_from is not None:
@@ -101,10 +108,56 @@ def _train(
     for report in cache_report["configurations"].values():
         assert set(report["processed_cases"] + report["skipped_cases"]) == set(case_ids[:2])
 
-    a, b, unseen = source.cases[:3]
-    cv = CrossValidationConfig(
-        splits=[{"train": [b.id], "val": [a.id]}, {"train": [a.id], "val": [b.id]}]
-    )
+    unseen = source.cases[2]
+    return {
+        "planning_cases": len(case_ids),
+        "train_cases": case_ids[:2],
+        "predict_case": unseen.id,
+        "predict_image": unseen.image_paths[0],
+        "native_patch": native_patch,
+        "audited_patch_sizes": native_patches,
+        "patch_sizes": {name: plan.configurations[name].patch_size for name in (_LOWRES, _CASCADE)},
+        "preprocessing": cache_report,
+    }
+
+
+def _folds(case_ids: list[str]) -> CrossValidationConfig:
+    a, b = case_ids
+    return CrossValidationConfig(splits=[{"train": [b], "val": [a]}, {"train": [a], "val": [b]}])
+
+
+def _probe(work_dir: Path) -> dict:
+    """Check the first low-resolution training batch without building a model."""
+    setup = load_json(work_dir / "prepare_report.json")
+    pipeline = nnUNetPipeline(work_dir)
+    with patch.object(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 1):
+        image, targets = next(
+            iter(
+                pipeline.dataset(
+                    configuration=_LOWRES,
+                    fold=0,
+                    cross_validation=_folds(setup["train_cases"]),
+                    num_threads=1,
+                )
+            )
+        )
+    assert image.shape == (1, *setup["patch_sizes"][_LOWRES], 1)
+    assert np.isfinite(image).all()
+    assert targets["final"].shape == image.shape
+    return {"configuration": _LOWRES, "fold": 0, "shape": list(image.shape), "finite": True}
+
+
+def _fit(work_dir: Path) -> dict:
+    setup = load_json(work_dir / "prepare_report.json")
+    if setup["native_patch"] and not (work_dir / "probe_report.json").is_file():
+        raise ValueError(
+            "Run the augmented-batch probe successfully before training native patches."
+        )
+    keras.utils.set_random_seed(42)
+    pipeline = nnUNetPipeline(work_dir)
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    a, b = setup["train_cases"]
+    cv = _folds([a, b])
     pipeline.set_configuration(_LOWRES)
     pipeline.compile(jit_compile=keras.config.backend() == "jax")
     for fold in range(2):
@@ -114,8 +167,8 @@ def _train(
     print("Preparing out-of-fold low-resolution priors", flush=True)
     handoff = pipeline.prepare_cascade(checkpoint="final")
     assert {case_id: record["fold"] for case_id, record in handoff["cases"].items()} == {
-        a.id: 0,
-        b.id: 1,
+        a: 0,
+        b: 1,
     }
     for case_id, record in handoff["cases"].items():
         metadata = pipeline.preprocessed_dir / _FULLRES / plan.preprocessed_properties_dirname
@@ -133,7 +186,7 @@ def _train(
     pipeline.compile(jit_compile=keras.config.backend() == "jax")
     _train_fold(pipeline, 0, None)
     output = pipeline.output_path / plan.dataset_name / plan.network_type
-    dependency = _read_json(output / _CASCADE / "fold_0/training_run.json")["run_metadata"][
+    dependency = load_json(output / _CASCADE / "fold_0/training_run.json")["run_metadata"][
         "cascade"
     ]
     assert dependency["splits"] == handoff["splits"]
@@ -142,22 +195,16 @@ def _train(
         assert dependency["folds"][str(fold)] == _hash_source_file(weights)
 
     return {
-        "planning_cases": len(case_ids),
-        "train_cases": case_ids[:2],
-        "predict_case": unseen.id,
-        "predict_image": unseen.image_paths[0],
+        **setup,
         "lowres_folds": handoff["splits"],
         "handoff": handoff["cases"],
         "lowres_checkpoint_hashes": dependency["folds"],
         "score_space": dependency["score_space"],
-        "audited_patch_sizes": native_patches,
-        "patch_sizes": {name: plan.configurations[name].patch_size for name in (_LOWRES, _CASCADE)},
-        "preprocessing": cache_report,
     }
 
 
 def _predict(work_dir: Path) -> dict:
-    training = _read_json(work_dir / "training_report.json")
+    training = load_json(work_dir / "training_report.json")
     saved = nnUNetPipeline(work_dir)
     inference_dir = work_dir / "prediction"
     _empty_workspace(inference_dir)
@@ -209,25 +256,44 @@ def _predict(work_dir: Path) -> dict:
 def main() -> None:
     """Train the bounded cascade or reopen it in a cache-free process."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("train", "predict"))
+    parser.add_argument("stage", choices=("train", "prepare", "probe", "fit", "predict"))
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--audit-dir", type=Path, help="MedicAI side of the saved CT plan audit.")
     parser.add_argument(
         "--cache-from", type=Path, help="Optionally reuse a prior workspace's caches."
     )
+    parser.add_argument(
+        "--native-patch", action="store_true", help="Keep the audited patch in prepare mode."
+    )
     args = parser.parse_args()
     work_dir = args.work_dir.resolve()
-    if args.stage == "train":
+    if args.native_patch and args.stage != "prepare":
+        parser.error("--native-patch requires separate prepare, probe, and fit stages.")
+    report_name = f"{args.stage}_report.json"
+    if args.stage in {"train", "prepare"}:
         if args.manifest is None or args.audit_dir is None:
-            parser.error("train requires --manifest and --audit-dir.")
-        result = _train(
-            args.manifest.resolve(), args.audit_dir.resolve(), work_dir, args.cache_from
+            parser.error("train and prepare require --manifest and --audit-dir.")
+        result = _prepare(
+            args.manifest.resolve(),
+            args.audit_dir.resolve(),
+            work_dir,
+            args.cache_from,
+            native_patch=args.native_patch,
         )
+        if args.stage == "train":
+            save_json(result, work_dir / "prepare_report.json")
+            result = _fit(work_dir)
+            report_name = "training_report.json"
+    elif args.stage == "probe":
+        result = _probe(work_dir)
+    elif args.stage == "fit":
+        result = _fit(work_dir)
+        report_name = "training_report.json"
     else:
         result = _predict(work_dir)
-    report = work_dir / f"{args.stage if args.stage == 'predict' else 'training'}_report.json"
-    _write_json(report, result)
+    report = work_dir / report_name
+    save_json(result, report)
     print(f"Wrote {report}")
 
 

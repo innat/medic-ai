@@ -89,6 +89,20 @@ hard mask exactly matching thresholding of the exported foreground
 probabilities. This verifies the handoff and export, not native-patch training
 capacity or model quality.
 
+For a native-patch check, run `prepare --native-patch` with the same manifest
+and audit options, then run `probe`, `fit`, and `predict` in that workspace.
+`probe` draws one real augmented low-resolution training batch without building
+a model. `fit` only starts if the probe succeeded. The native run keeps the
+audited patch size but still uses the narrower networks and one-update budget.
+
+`kaggle_ct_cascade.py` runs these four stages in separate processes and records
+peak observed process RSS, available host RAM, and the container memory limit
+when it is visible. Its private input bundle contains the exact MedicAI wheel,
+the smoke runner, the saved audit files and case identities, and byte ranges
+and checksums for the required public MSD Lung files. The notebook downloads
+the scans into a temporary directory and leaves the stage logs and reported
+checks in its outputs. A failed probe does not queue the remaining stages.
+
 ## How to run
 
 **Option 1**: `cli`
