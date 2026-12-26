@@ -339,11 +339,17 @@ on the ground-truth labels. A channel named `CT` (case-insensitive) uses
 dataset-level CT clipping and standardization instead; names such as `OCT`
 do not select that recipe.
 
+CT fingerprinting draws 10,000 foreground samples with replacement from each
+case that has usable foreground. This gives smaller masks the same weight as
+larger masks. Empty cases and ignored labels do not contribute to this pool.
+If the entire dataset has no usable foreground, MedicAI falls back to bounded
+samples from the cropped images so that it can still preprocess the dataset.
+
 New plans record the normalization recipe automatically. To adopt it in an
 existing workspace, run `plan()` and `preprocess()` and start a new training
-run. Keep the original plan and cache when resuming or predicting with an
-existing checkpoint. Plans without a normalization version keep the original
-recipe rather than silently changing the model's inputs.
+run. Keep the original plan, fingerprint, and cache when resuming or
+predicting with an existing checkpoint. Plans without a normalization version
+keep the original recipe rather than silently changing the model's inputs.
 
 Preprocessing writes channel-last full-case arrays before patch sampling. By
 default, it caches every planned configuration so training can choose one later:

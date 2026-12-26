@@ -124,30 +124,38 @@ training or the prediction handoff on this cohort.
 
 The `CT` channel was unmasked in both frameworks. Both clip before applying
 the mean and standard deviation of the **unclipped** pooled foreground samples.
-The statistics differed at an equal 10,000-sample per-case budget:
+The initial audit differed at an equal 10,000-sample per-case budget:
 
-| CT statistic (HU) | Upstream | MedicAI |
+| CT statistic (HU) | Upstream | Previous MedicAI |
 | --- | ---: | ---: |
 | Mean | -338.41 | -303.02 |
 | Standard deviation | 310.08 | 311.18 |
 | 0.5th percentile | -929 | -918 |
 | 99.5th percentile | 228 | 222.14 |
 
-Upstream draws 10,000 samples with replacement from every nonempty case in
-this audit. MedicAI samples without replacement above the cap and keeps all
-voxels below it. The ten lesion masks contained 756 to 31,406 voxels; the
-largest mask contributed about 24% of MedicAI's sampled pool versus 10% of
-upstream's. The equal budget therefore does not mean equal case weighting.
+Upstream drew 10,000 samples with replacement from every nonempty case in
+this audit. The previous MedicAI recipe sampled without replacement above
+the cap and kept all voxels below it. The ten lesion masks contained 756 to
+31,406 voxels; the largest mask contributed about 24% of MedicAI's sampled
+pool versus 10% of upstream's.
+
+MedicAI now draws equal seeded samples with replacement per nonempty case.
+The repeat matched upstream exactly for all six stored CT statistics at the
+same bounded budget. With no usable foreground in the entire dataset,
+MedicAI retains its bounded crop-sampling fallback. Ignored labels never
+enter the labeled CT foreground pool.
 
 Both preprocessed `lung_057` to `112 x 512 x 512` for `2d`, `225 x 512 x 512`
 for `3d_fullres`, and `117 x 267 x 267` for `3d_lowres`. The crop boxes and
 target spacings matched, and all three cached label maps were identical. With
-each framework's own CT statistics, the mean absolute image error was about
+the previous MedicAI CT statistics, the mean absolute image error was about
 `0.0967` normalized units in each configuration. Repeating full-resolution
 MedicAI preprocessing in a scratch cache with the upstream statistics gave
-identical image arrays. In this case the measured image gap comes from the
-CT fingerprint sampling, not the resampler. Sampling policy remains a
-follow-up; this audit does not change the CT foreground draw.
+identical image arrays, isolating the difference to foreground sampling.
+After the sampling change, the normal MedicAI run matched upstream exactly
+for `2d` and `3d_fullres` images. `3d_lowres` mean absolute image error was
+`7.6e-8` (maximum `9.5e-7`). Grids and label maps still matched exactly in all
+three configurations, and cascade eligibility did not change.
 
 To reproduce, build a `DatasetManifest` with these ten image/label pairs
 in the stated order and `TaskSpec` modality `CT`, then use `--manifest` with

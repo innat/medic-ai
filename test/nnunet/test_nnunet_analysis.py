@@ -205,6 +205,84 @@ def test_only_exact_ct_channel_name_selects_ct_normalization(tmp_path):
 
 
 @pytest.mark.unit
+def test_ct_fingerprint_draws_equal_seeded_samples_from_usable_foreground(tmp_path):
+    cases = []
+    reference = []
+    for index, values in enumerate(([10, 20], list(range(100, 148)), [])):
+        mri = np.ones((4, 4, 4), dtype=np.float32)
+        ct = np.full(mri.shape, -800.0, dtype=np.float32)
+        label = np.zeros(mri.shape, dtype=np.int16)
+        label.flat[: len(values)] = 1
+        ct.flat[: len(values)] = values
+        label.flat[-1] = 2  # Ignored, even in the case without foreground.
+        ct.flat[-1] = 2000
+        paths = [tmp_path / f"case_{index}_{key}.npy" for key in ("mri", "ct", "label")]
+        for path, data in zip(paths, (mri, ct, label), strict=True):
+            np.save(path, data)
+        cases.append(CaseRecord(f"case_{index}", paths[:2], paths[2], "DHW"))
+        if values:
+            rng = np.random.RandomState(1234)
+            rng.choice(mri[label == 1], 10_000, replace=True)  # Upstream draws in channel order.
+            reference.append(rng.choice(ct[label == 1], 10_000, replace=True))
+
+    pipeline = nnUNetPipeline(tmp_path)
+    task = TaskSpec(
+        "binary", ["T1", "CT"], {"background": 0, "foreground": 1}, ignore_class_ids=[2]
+    )
+    DatasetManifest(task, cases).to_json(pipeline.manifest_file)
+    report = pipeline.analyze()
+    report.raise_if_errors()
+
+    pooled = np.concatenate(reference)
+    stats = report.fingerprint.intensity_stats["CT"]
+    assert stats["mean"] == pooled.mean()
+    assert stats["std"] == pooled.std()
+    assert stats["min"] == pooled.min()
+    assert stats["max"] == pooled.max()
+    assert [stats["percentile_00_5"], stats["percentile_99_5"]] == list(
+        np.percentile(pooled, [0.5, 99.5])
+    )
+
+
+@pytest.mark.unit
+def test_ct_fingerprint_falls_back_to_crop_when_the_dataset_has_no_foreground(tmp_path):
+    pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
+
+    report = pipeline.analyze()
+    report.raise_if_errors()
+
+    stats = report.fingerprint.intensity_stats["CT"]
+    assert stats["mean"] == 255.5
+    assert (stats["min"], stats["max"]) == (0, 511)
+
+
+@pytest.mark.unit
+def test_ct_sampling_upgrade_keeps_old_artifacts_until_replanning(tmp_path, monkeypatch):
+    labels = np.zeros(8 * 8 * 8, dtype=np.int16)
+    labels[100:140] = 1
+    pipeline = _write_dataset(tmp_path, labels)
+    with monkeypatch.context() as old:
+        old.setattr(fingerprint_module, "_FINGERPRINT_SOURCE_VERSION", 3)
+        pipeline.plan()
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    fingerprint.intensity_stats["CT"]["mean"] = -500.0
+    fingerprint.to_json(pipeline.fingerprint_path)
+    pipeline.preprocess(configurations="3d_fullres", num_workers=1)
+    saved = (pipeline.plan_path.read_bytes(), pipeline.fingerprint_path.read_bytes())
+
+    reopened = nnUNetPipeline(tmp_path)
+    assert reopened.analyze().fingerprint.intensity_stats["CT"]["mean"] > 0
+    cache = reopened.preprocess(configurations="3d_fullres", num_workers=1)["configurations"]
+    assert cache["3d_fullres"]["skipped_cases"] == ["case_001"]
+    assert (pipeline.plan_path.read_bytes(), pipeline.fingerprint_path.read_bytes()) == saved
+
+    reopened.plan()
+    assert DatasetFingerprint.from_json(reopened.fingerprint_path).intensity_stats["CT"]["mean"] > 0
+    cache = reopened.preprocess(configurations="3d_fullres", num_workers=1)["configurations"]
+    assert cache["3d_fullres"]["processed_cases"] == ["case_001"]
+
+
+@pytest.mark.unit
 def test_replanning_replaces_old_mask_policy_and_refreshes_cache(tmp_path, monkeypatch):
     image = np.zeros((8, 8, 8), dtype=np.float32)
     image[:4] = 1

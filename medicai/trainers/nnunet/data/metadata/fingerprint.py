@@ -24,7 +24,9 @@ from medicai.trainers.nnunet.utils.io import (
     normalize_layout,
 )
 
-_FINGERPRINT_SOURCE_VERSION = 3
+_FINGERPRINT_SOURCE_VERSION = 4
+_INTENSITY_SAMPLES_PER_CASE = 10_000
+_CT_SAMPLE_SEED = 1234
 
 
 def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
@@ -197,7 +199,10 @@ def fingerprint_dataset(
     total_voxels = 0
     all_images_per_modality = {modality_idx: [] for modality_idx in range(len(modalities))}
     ct_modalities = [_is_ct_modality(name) for name in modalities]
+    has_ct = any(ct_modalities)
+    ct_fallback_samples: dict[int, list[np.ndarray]] = {}
     rng = np.random.default_rng(0)
+    fallback_rng = np.random.default_rng(0)
 
     for item in tqdm(items, desc="Fingerprinting"):
         case_files = [Path(p) for p in item.images]
@@ -233,6 +238,7 @@ def fingerprint_dataset(
 
         # 3. Load labels early to get foreground mask
         foreground_mask = None
+        ct_mask = None
         if item.labels is not None:
             if task_type == "multi-label":
                 # For intensity stats, we just need ANY foreground
@@ -249,6 +255,7 @@ def fingerprint_dataset(
                     m = ld[bbox] > 0
                     combined_mask = m if combined_mask is None else (combined_mask | m)
                 foreground_mask = combined_mask
+                ct_mask = combined_mask if has_ct else None
 
                 # Still need counts for JSON
                 multilabel_counts, case_total = _collect_multilabel_class_stats(
@@ -273,6 +280,10 @@ def fingerprint_dataset(
 
                 cropped_label = label_data[bbox]
                 foreground_mask = cropped_label > 0
+                if has_ct:
+                    ct_mask = foreground_mask
+                    if ignore_class_ids:
+                        ct_mask = ct_mask & ~np.isin(cropped_label, ignore_class_ids)
 
                 unique, counts = np.unique(cropped_label.astype(np.int64), return_counts=True)
                 for val, count in zip(unique, counts):
@@ -280,8 +291,14 @@ def fingerprint_dataset(
                         class_voxel_counts[int(val)] += int(count)
                 total_voxels += int(np.prod(cropped_shape))
 
-        # 4. Collect intensity samples (random foreground or subsampled nonzero)
-        def _sample_intensities(img, mask=None, nonzero_only=True):
+        # Keep CT case weighting independent of foreground size. Consume draws
+        # in channel order, as upstream does, even when only some channels are CT.
+        ct_count = int(np.count_nonzero(ct_mask)) if ct_mask is not None else 0
+        ct_rng = np.random.RandomState(_CT_SAMPLE_SEED) if ct_count else None
+        if ct_count:
+            ct_fallback_samples.clear()
+
+        def _sample_intensities(img, mask=None, nonzero_only=True, sampler=rng):
             if mask is not None and np.any(mask):
                 pixels = img[mask]
             elif nonzero_only:
@@ -289,20 +306,28 @@ def fingerprint_dataset(
             else:
                 pixels = img.ravel()
 
-            if pixels.size > 10_000:
-                return rng.choice(pixels, 10_000, replace=False)
+            if pixels.size > _INTENSITY_SAMPLES_PER_CASE:
+                return sampler.choice(pixels, _INTENSITY_SAMPLES_PER_CASE, replace=False)
             return pixels
 
         for mod_idx, channel in enumerate(channels):
-            all_images_per_modality[mod_idx].append(
-                _sample_intensities(
-                    channel[bbox], foreground_mask, nonzero_only=not ct_modalities[mod_idx]
+            cropped = channel[bbox]
+            if ct_rng is not None:
+                indices = ct_rng.choice(ct_count, _INTENSITY_SAMPLES_PER_CASE, replace=True)
+            samples = all_images_per_modality[mod_idx]
+            if not ct_modalities[mod_idx]:
+                samples.append(_sample_intensities(cropped, foreground_mask))
+            elif ct_rng is not None:
+                samples.append(cropped[ct_mask][indices])
+            elif not samples:
+                # Only use crop intensities if the entire dataset lacks CT foreground.
+                ct_fallback_samples.setdefault(mod_idx, []).append(
+                    _sample_intensities(cropped, nonzero_only=False, sampler=fallback_rng)
                 )
-            )
 
     intensity_stats = {}
     for mod_idx, mod_name in enumerate(modalities):
-        imgs = all_images_per_modality.get(mod_idx, [])
+        imgs = all_images_per_modality[mod_idx] or ct_fallback_samples.get(mod_idx, [])
         if not imgs:
             continue
         # compute_intensity_stats already pools the provided pixel arrays
@@ -326,7 +351,7 @@ def fingerprint_dataset(
         freq = class_voxel_counts[class_id] / max(total_voxels, 1)
         class_stats[class_names[class_id]] = round(freq, 6)
 
-    image_type = "CT" if any(ct_modalities) else "MRI"
+    image_type = "CT" if has_ct else "MRI"
 
     # Use the upstream criterion: masking applies when the median crop loses over 25%.
     median_rel_size = float(np.median(median_relative_sizes)) if median_relative_sizes else 1.0
