@@ -46,6 +46,49 @@ or batch sizing. Use `--device cpu --smoke` for a two-training-batch,
 one-validation-batch functional check instead. Supply an empty work directory;
 the script writes `cascade_verification.json` as stages complete.
 
+### Native Lung CT Cascade
+
+Use the MedicAI output directory from the [ten-case CT plan audit](nnunet_plan_parity.md#ct-normalization-and-cascade).
+This smoke run requires a naturally planned cascade rather than forcing one:
+
+```bash
+export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
+python -m benchmarks.nnunet_ct_cascade train \
+  --manifest path/to/lung/manifest.json --audit-dir path/to/audit/medicai \
+  --work-dir path/to/empty_cascade_workspace
+python -m benchmarks.nnunet_ct_cascade predict --work-dir path/to/empty_cascade_workspace
+```
+
+The probe reuses the audited CT calibration and resolution grids. It trains
+narrower networks with `48 x 96 x 96` patches on the first two whole volumes,
+with one update and one validation batch per fold. It checks both out-of-fold
+priors and trains one cascade fold on the recorded split. Prediction starts
+in a separate process and workspace without a preprocessed cache. It
+reconstructs the low-resolution prior for the third scan, then checks the
+exported NIfTI geometry and agreement between the probability and hard-label
+outputs. The third scan is not used for
+fitting weights, but it was included in planning and calibration, so this is not
+an independent quality evaluation.
+
+The initial run kept the native `80 x 192 x 160` patch and failed before
+the first optimizer update: JAX CPU could not allocate about 4.8 GB while
+sampling an augmented patch. The native low-resolution augmentation window
+was `232 x 346 x 330`; the bounded version uses `126 x 184 x 184`. The smaller
+smoke patch does not change CT spacing, crop, or normalization. Pass
+`--cache-from` to the `train` command to reuse another workspace's compatible
+full- and low-resolution caches. The probe copies them into the new workspace
+and lets preprocessing validate them.
+
+The bounded Windows/JAX CPU run passed. Fold 0 produced the prior for
+`lung_057` and fold 1 produced the prior for `lung_043`, each from the
+checkpoint that did not train on that case. The full-resolution cascade
+consumed the CT and prior channels and saved a checkpoint linked to both
+low-resolution checkpoints. A fresh process predicted `lung_042` without a
+cache, restored its `512 x 512 x 125` NIfTI grid and affine, and produced a
+hard mask exactly matching thresholding of the exported foreground
+probabilities. This verifies the handoff and export, not native-patch training
+capacity or model quality.
+
 ## How to run
 
 **Option 1**: `cli`

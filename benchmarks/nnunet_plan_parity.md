@@ -120,7 +120,9 @@ Both planners selected the following configurations:
 The pooling strides and convolution kernels matched. Both enabled
 `3d_cascade_fullres`, using the full-resolution geometry and the low-resolution
 stage as its prerequisite. This verifies eligibility and planning, not cascade
-training or the prediction handoff on this cohort.
+training or the prediction handoff on this cohort. The separate
+[bounded CT cascade smoke test](README.md#native-lung-ct-cascade) checks the
+handoff and source-space prediction on whole scans using this plan's grids.
 
 The `CT` channel was unmasked in both frameworks. Both clip before applying
 the mean and standard deviation of the **unclipped** pooled foreground samples.
