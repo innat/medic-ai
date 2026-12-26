@@ -130,7 +130,7 @@ def _upstream_augmentation(patch: list[int], masks: list[bool], dataset: dict) -
     }
 
 
-def _upstream_preprocess(plan: dict, dataset: dict, work_dir: Path) -> dict:
+def _upstream_preprocess(plan: dict, dataset: dict, work_dir: Path, max_cases: int | None) -> dict:
     from nnunetv2.preprocessing.preprocessors.default_preprocessor import DefaultPreprocessor
     from nnunetv2.preprocessing.resampling.default_resampling import determine_do_sep_z_and_axis
     from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
@@ -145,7 +145,7 @@ def _upstream_preprocess(plan: dict, dataset: dict, work_dir: Path) -> dict:
         output_dir.mkdir(parents=True, exist_ok=True)
         configuration = plans.get_configuration(name)
         cases = report[name] = {}
-        for case_id, case in dataset["dataset"].items():
+        for case_id, case in list(dataset["dataset"].items())[:max_cases]:
             image, label, props = preprocessor.run_case(
                 case["images"], case["label"], plans, configuration, dataset
             )
@@ -168,7 +168,12 @@ def _upstream_preprocess(plan: dict, dataset: dict, work_dir: Path) -> dict:
 
 
 def _upstream(
-    manifest: Path, work_dir: Path, matched_patch: list[int] | None, *, preprocess: bool
+    manifest: Path,
+    work_dir: Path,
+    matched_patch: list[int] | None,
+    *,
+    preprocess: bool,
+    preprocess_cases: int | None,
 ) -> dict:
     paths = {
         "nnUNet_raw": work_dir / "raw",
@@ -189,14 +194,18 @@ def _upstream(
     dataset = _upstream_dataset(_read_json(manifest), raw_dir)
     _write_json(raw_dir / "dataset.json", dataset)
     extractor = DatasetFingerprintExtractor(name, num_processes=1)
-    # Crop and spacing statistics are unchanged; bound unrelated intensity sampling.
-    extractor.num_foreground_voxels_for_intensitystats = 30_000
+    # Use the same per-case ceiling as MedicAI, without changing the upstream draw policy.
+    samples_per_case = 10_000
+    extractor.num_foreground_voxels_for_intensitystats = samples_per_case * len(dataset["dataset"])
     fingerprint = extractor.run(overwrite_existing=True)
     plan = ExperimentPlanner(name).plan_experiment()
     configurations = {}
     for name, cfg in plan["configurations"].items():
         if "patch_size" not in cfg:
-            configurations[name] = {"inherits_from": cfg["inherits_from"]}
+            configurations[name] = {
+                "inherits_from": cfg["inherits_from"],
+                "previous_stage": cfg["previous_stage"],
+            }
             continue
         masks = cfg["use_mask_for_norm"]
         architecture = cfg["architecture"]["arch_kwargs"]
@@ -225,9 +234,16 @@ def _upstream(
         "raw_median_spacing_dhw": np.median(fingerprint["spacings"], axis=0).tolist(),
         "cropped_median_shape_dhw": np.median(fingerprint["shapes_after_crop"], axis=0).tolist(),
         "median_retained_fraction": fingerprint["median_relative_size_after_cropping"],
+        "intensity_stats": {
+            modality: fingerprint["foreground_intensity_properties_per_channel"][index]
+            for index, modality in enumerate(dataset["channel_names"].values())
+        },
+        "intensity_samples_per_case": samples_per_case,
         "transpose_forward": plan["transpose_forward"],
         "configurations": configurations,
-        "preprocessed_cases": _upstream_preprocess(plan, dataset, work_dir) if preprocess else {},
+        "preprocessed_cases": (
+            _upstream_preprocess(plan, dataset, work_dir, preprocess_cases) if preprocess else {}
+        ),
     }
 
 
@@ -237,6 +253,7 @@ def _medicai(
     matched_patch: list[int] | None,
     *,
     preprocess: bool,
+    preprocess_cases: int | None,
     image_resampling: str | None,
 ) -> dict:
     from medicai.trainers.nnunet import DatasetManifest, nnUNetPipeline
@@ -244,6 +261,7 @@ def _medicai(
         AugmentationConfig,
         AugmentationPipeline,
     )
+    from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_dataset
     from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
 
     def augment(patch: list[int], spacing: list[float], mask_channels: tuple[int, ...]) -> dict:
@@ -304,11 +322,27 @@ def _medicai(
     ]
     preprocessed_cases = {}
     if preprocess:
-        cache = pipeline.preprocess(num_workers=1)
-        for name, cfg_report in cache["configurations"].items():
+        if preprocess_cases is None:
+            configs = pipeline.preprocess(num_workers=1)["configurations"]
+        else:
+            # Keep the full planning fingerprint while bounding the audit's cached volumes.
+            configs = {
+                name: preprocess_dataset(
+                    manifest_file=manifest_path,
+                    fingerprint=fingerprint,
+                    plan=plan,
+                    output_dir=pipeline.preprocessed_dir,
+                    configuration=name,
+                    max_cases=preprocess_cases,
+                    num_workers=1,
+                )
+                for name in plan.configurations
+                if name != "3d_cascade_fullres"
+            }
+        for name, cfg_report in configs.items():
             cases = preprocessed_cases[name] = {}
             properties_dir = Path(cfg_report["output_dir"]) / plan.preprocessed_properties_dirname
-            for item in manifest.items:
+            for item in manifest.items[:preprocess_cases]:
                 props = _read_json(properties_dir / f"{item.case_id}.json")
                 original = [props["original_spacing"][axis] for axis in plan.transpose_forward]
                 target = props["target_spacing"]
@@ -331,6 +365,8 @@ def _medicai(
         "raw_median_spacing_dhw": fingerprint.median_spacing,
         "cropped_median_shape_dhw": np.median(fingerprint.sizes, axis=0).tolist(),
         "median_retained_fraction": float(np.median(fractions)),
+        "intensity_stats": fingerprint.intensity_stats,
+        "intensity_samples_per_case": 10_000,
         "transpose_forward": plan.transpose_forward,
         "configurations": configurations,
         "image_resampling": plan.image_resampling,
@@ -352,6 +388,9 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--matched-patch", nargs=3, type=int)
     parser.add_argument("--preprocess", action="store_true", help="Save case arrays and geometry.")
+    parser.add_argument(
+        "--preprocess-cases", type=int, help="Preprocess only the first N cases in the manifest."
+    )
     parser.add_argument("--image-resampling", choices=("linear", "cubic_spline"))
     args = parser.parse_args()
     work_dir = args.work_dir.resolve() / args.framework
@@ -359,6 +398,8 @@ def main() -> None:
         parser.error("--matched-patch must contain positive sizes.")
     if args.cases < 1:
         parser.error("--cases must be positive.")
+    if args.preprocess_cases is not None and (args.preprocess_cases < 1 or not args.preprocess):
+        parser.error("--preprocess-cases requires --preprocess and a positive case count.")
     if args.framework == "upstream" and args.image_resampling:
         parser.error("--image-resampling is only available in MedicAI mode.")
     if work_dir.exists() and any(work_dir.iterdir()):
@@ -369,7 +410,11 @@ def main() -> None:
         _write_brats_manifest(args.brats_root.resolve(), args.cases, manifest)
     if args.framework == "upstream":
         report = _upstream(
-            manifest.resolve(), work_dir, args.matched_patch, preprocess=args.preprocess
+            manifest.resolve(),
+            work_dir,
+            args.matched_patch,
+            preprocess=args.preprocess,
+            preprocess_cases=args.preprocess_cases,
         )
     else:
         report = _medicai(
@@ -377,6 +422,7 @@ def main() -> None:
             work_dir,
             args.matched_patch,
             preprocess=args.preprocess,
+            preprocess_cases=args.preprocess_cases,
             image_resampling=args.image_resampling,
         )
     output = work_dir / "parity_report.json"

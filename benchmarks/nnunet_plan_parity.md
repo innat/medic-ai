@@ -1,6 +1,6 @@
-# nnU-Net Planner And Augmentation Parity
+# nnU-Net Planner, Preprocessing, And Augmentation Parity
 
-This audit used upstream nnU-Net `2.8.1` from the local source tree and
+The MRI planner audit used upstream nnU-Net `2.8.1` from the local source tree and
 MedicAI's default planner on ten BraTS2020 cases (`_001` through `_010`) and
 three MSD Task05 prostate cases (`_00` through `_02`). It replans
 from the manifests, not from the reduced networks used in the resume smoke
@@ -99,6 +99,60 @@ In the 20 unmasked anisotropic prostate cases, mean absolute image error was
 below `1e-7` in both configurations, with no post-hoc correction. The label
 agreement and crop, spacing, and output-grid agreement reported above did
 not change. This verifies MRI preprocessing, not segmentation accuracy.
+
+## CT Normalization And Cascade
+
+The [MSD Task06 Lung archive](https://medicaldecathlon.com/dataaws/) supplies
+labeled NIfTI CT volumes. This bounded audit used the ten smallest labeled
+image members, in size order: `057`, `043`, `042`, `078`, `037`, `038`, `065`,
+`051`, `061`, and `059`. Native slice spacing ranged from about `1.244` to
+`2.500` mm, and in-plane spacing from `0.604` to `0.859` mm. The subset is
+not intended to represent the entire dataset.
+
+Both planners selected the following configurations:
+
+| Configuration | Target spacing (mm) | Patch | Batch |
+| --- | --- | --- | ---: |
+| `2d` | `0.78125 x 0.78125` | `512 x 512` | 12 |
+| `3d_fullres` | `1.24425 x 0.78125 x 0.78125` | `80 x 192 x 160` | 2 |
+| `3d_lowres` | `2.38411 x 1.49696 x 1.49696` | `80 x 192 x 160` | 2 |
+
+The pooling strides and convolution kernels matched. Both enabled
+`3d_cascade_fullres`, using the full-resolution geometry and the low-resolution
+stage as its prerequisite. This verifies eligibility and planning, not cascade
+training or the prediction handoff on this cohort.
+
+The `CT` channel was unmasked in both frameworks. Both clip before applying
+the mean and standard deviation of the **unclipped** pooled foreground samples.
+The statistics differed at an equal 10,000-sample per-case budget:
+
+| CT statistic (HU) | Upstream | MedicAI |
+| --- | ---: | ---: |
+| Mean | -338.41 | -303.02 |
+| Standard deviation | 310.08 | 311.18 |
+| 0.5th percentile | -929 | -918 |
+| 99.5th percentile | 228 | 222.14 |
+
+Upstream draws 10,000 samples with replacement from every nonempty case in
+this audit. MedicAI samples without replacement above the cap and keeps all
+voxels below it. The ten lesion masks contained 756 to 31,406 voxels; the
+largest mask contributed about 24% of MedicAI's sampled pool versus 10% of
+upstream's. The equal budget therefore does not mean equal case weighting.
+
+Both preprocessed `lung_057` to `112 x 512 x 512` for `2d`, `225 x 512 x 512`
+for `3d_fullres`, and `117 x 267 x 267` for `3d_lowres`. The crop boxes and
+target spacings matched, and all three cached label maps were identical. With
+each framework's own CT statistics, the mean absolute image error was about
+`0.0967` normalized units in each configuration. Repeating full-resolution
+MedicAI preprocessing in a scratch cache with the upstream statistics gave
+identical image arrays. In this case the measured image gap comes from the
+CT fingerprint sampling, not the resampler. Sampling policy remains a
+follow-up; this audit does not change the CT foreground draw.
+
+To reproduce, build a `DatasetManifest` with these ten image/label pairs
+in the stated order and `TaskSpec` modality `CT`, then use `--manifest` with
+`--preprocess --preprocess-cases 1`. The full cohort still determines the
+fingerprint and plan; only `lung_057` is written to the comparison caches.
 
 ## Augmentation On The Same Patch
 

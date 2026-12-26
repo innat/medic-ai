@@ -83,6 +83,43 @@ def test_saved_selection_is_restored_by_a_new_pipeline_instance(tmp_path):
     assert pipeline.configuration == "2d"
 
 
+@pytest.mark.unit
+def test_variable_spacing_ct_plans_same_cascade_as_upstream():
+    # Cropped shapes and header spacings from the ten-case MSD Lung audit.
+    scans = [
+        (112, 2.5, 0.78125),
+        (129, 2.5, 0.769531),
+        (125, 2.5, 0.732422),
+        (115, 2.478261, 0.603516),
+        (126, 2.5, 0.78125),
+        (125, 2.5, 0.78125),
+        (128, 2.5, 0.726562),
+        (155, 2.5, 0.78125),
+        (211, 1.244076, 0.859375),
+        (218, 1.244266, 0.820312),
+    ]
+    fingerprint = DatasetFingerprint(
+        n_cases=len(scans),
+        sizes=[[depth, 512, 512] for depth, _, _ in scans],
+        spacings=[[depth_step, in_plane, in_plane] for _, depth_step, in_plane in scans],
+        median_size=[127, 512, 512],
+        median_spacing=[2.5, 0.78125, 0.78125],
+        task_type="binary",
+        modalities=["CT"],
+        output_channels=1,
+    )
+
+    plan = planners.nnUNetPlanner(fingerprint).plan()
+
+    assert plan.normalization_schemes == ["ct"]
+    assert plan.target_spacing == pytest.approx([1.244247, 0.78125, 0.78125])
+    assert plan.use_cascade
+    assert plan.network_type == "3d_cascade"
+    assert plan.plan_3d_lowres.target_spacing == pytest.approx([2.384106, 1.496956, 1.496956])
+    assert plan.plan_3d_fullres.patch_size == plan.plan_3d_lowres.patch_size == [80, 192, 160]
+    assert plan.plan_3d_fullres.batch_size == plan.plan_3d_lowres.batch_size == 2
+
+
 @pytest.mark.parametrize("n_cases", [1, 3, 50])
 def test_planner_caps_batch_coverage_by_volume_in_both_configurations(monkeypatch, n_cases):
     monkeypatch.setattr(planners, "_conv_activation_budget", lambda *_: 1e15)
