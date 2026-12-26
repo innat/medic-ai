@@ -6,6 +6,9 @@ user: create a `manifest.json`, validate the data, plan preprocessing, save a
 reusable cache, train, and then predict. The API follows the nnU-Net workflow
 but intentionally does not copy the official command-line/API surface.
 
+See the [readiness checklist](READINESS.md) for verified milestones and
+remaining release checks.
+
 The public entry point is `nnUNetPipeline`. Analysis, planning, preprocessing,
 training, prediction, and nnU-Net-specific data support live under
 `medicai.trainers.nnunet`; reusable generic data-loading code remains in

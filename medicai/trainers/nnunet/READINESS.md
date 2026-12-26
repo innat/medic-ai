@@ -1,0 +1,49 @@
+# nnU-Net Readiness Checklist
+
+Checked items are implemented and verified within the stated scope. Smoke-test
+coverage does not constitute full upstream parity or release sign-off.
+
+### Inputs And Planning
+
+- [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts.
+- [x] Reuse validated fingerprints and invalidate them when the manifest, raw inputs, or fingerprint rules change.
+- [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
+- [ ] Broaden planner parity checks across native 2D datasets, residual-encoder presets, and additional 3D geometries.
+
+### Preprocessing And Patch Loading
+
+- [x] Preprocess and reuse versioned full-case caches with joint cropping, MRI/CT normalization, cubic-spline image resampling, and label-aware resampling.
+- [x] Compare cached MRI and CT outputs against upstream on matched anisotropic grids and a shared CT sampling budget.
+- [x] Verify deterministic PyGrain patch sampling, foreground oversampling, deep-supervision targets, and joint image/label spatial augmentation.
+- [ ] Finish augmentation parity and validate default recipe choices, including the currently opt-in intensity transforms.
+
+### Training And Recovery
+
+- [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
+- [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
+- [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
+- [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
+
+### Evaluation, Cascade And Export
+
+- [x] Export held-out predictions, score and select configurations, ensemble folds/configurations, and learn connected-component cleanup from validation results.
+- [x] Verify the bounded real Lung CT cascade: low-resolution folds, out-of-fold priors, cascade fit, and cache-free prediction on the original NIfTI grid.
+- [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
+- [ ] Verify native-size Lung CT cascade training and export. The local JAX CPU run hit an augmentation-memory limit; the Kaggle probe is not yet signed off.
+
+### Release Gates And Follow-Ups
+
+- [ ] Check native-patch augmentation memory for low-resolution and cascade stages and reduce it without changing the planned output patch or label/prior alignment.
+- [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
+- [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
+
+Distributed training, automatic hardware memory probing, and importing upstream
+CLI artifacts are outside the current release checklist. Matching upstream's
+public API or reproducing its RNG bit-for-bit is not a workflow requirement.
+
+## Evidence
+
+- [Planner and preprocessing audits](../../../benchmarks/nnunet_plan_parity.md)
+- [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
+- [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
+- [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
