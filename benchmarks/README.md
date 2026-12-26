@@ -2832,3 +2832,24 @@ On this workload, the loader change cut warm training time per batch by
 not an upstream comparison. The candidate remains benchmark-only; any
 integration should verify live parity and performance with the native
 production decoder and preserve fallback behavior for other paths.
+
+[Kaggle v123](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/123)
+verified `ca85c98` with the native decoder on a T4. All 90 tests and
+five fits passed with 128 updates per fit. The target fits reused both
+executables and matched the first image and all five target heads. Both
+traces matched the same 95 warm fetches and one buffered final batch.
+
+| Native-decoder metric | Reference | Shared neighbors |
+| --- | ---: | ---: |
+| Untraced warm seconds per batch, epochs 2-4 | 1.052 | 1.047 |
+| Untraced fit | 199.41 s | 197.74 s |
+| Mean traced input wait per fetch | 13.46 ms | 12.25 ms |
+| Traced fetches taking at least 250 ms | 0/95 | 0/95 |
+| Untraced peak process RSS | 8.730 GiB | 9.481 GiB |
+| Untraced sampled GPU peak | 9.570 GiB | 9.570 GiB |
+
+The native-decoder comparison did not reproduce the v122 training gain.
+Warm intervals improved only 0.4% while peak process RSS rose by 0.75 GiB.
+The reference loader was already keeping up on this workload. Leave the
+shared vote benchmark-only rather than enabling it by default; revisit it
+when the production decoder changes or a workload is demonstrably input-bound.
