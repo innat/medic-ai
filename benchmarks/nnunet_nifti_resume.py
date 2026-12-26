@@ -1,4 +1,4 @@
-"""Verify interrupted training and source-space export on real thick-slice NIfTI cases."""
+"""Verify interrupted training and source-space export on real 3D NIfTI datasets."""
 
 import argparse
 import os
@@ -10,20 +10,30 @@ import nibabel as nib
 import numpy as np
 
 from benchmarks.nnunet_fit_batches import _array_digest
-from benchmarks.nnunet_paired_brats import _read_json, _write_json
-from benchmarks.nnunet_thick_slice import _CONFIGURATION, _prepare_cases
+from benchmarks.nnunet_paired_brats import (
+    _MODALITIES,
+    _REGIONS,
+    _find_cases,
+    _read_json,
+    _write_json,
+)
+from benchmarks.nnunet_thick_slice import _prepare_cases as _prepare_prostate
 from medicai.trainers.nnunet import (
+    CaseRecord,
     CrossValidationConfig,
     DatasetManifest,
     PerFoldFactory,
+    TaskSpec,
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
 from medicai.trainers.nnunet.planning.planners import _patch_topology
 from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
 
 _EPOCHS = 2
 _UPDATES_PER_EPOCH = 2
+_CONFIGURATION = "3d_fullres"
 
 
 class _IntentionalInterruption(RuntimeError):
@@ -87,22 +97,51 @@ def _train(pipeline: nnUNetPipeline, manifest: DatasetManifest, audit: _ObserveE
         )
 
 
-def _start(dataset_root: Path, work_dir: Path) -> dict:
+def _prepare_brats(dataset_root: Path) -> tuple[DatasetManifest, list[Path]]:
+    cases = [
+        CaseRecord(case_id, **paths) for case_id, paths in _find_cases(dataset_root, 3).items()
+    ]
+    references = [Path(case.image_paths[0]) for case in cases]
+    for reference in references:
+        spacing = nib.load(reference).header.get_zooms()[:3]
+        np.testing.assert_allclose(spacing, spacing[0], rtol=1e-4)
+    task = TaskSpec(
+        "region_based",
+        list(_MODALITIES),
+        {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
+        regions=_REGIONS,
+        regions_class_order=[2, 1, 4],
+    )
+    return DatasetManifest(task=task, cases=cases, name="BraTSIsotropicResume"), references
+
+
+def _start(dataset_root: Path, work_dir: Path, dataset: str) -> dict:
     work_dir.mkdir(parents=True, exist_ok=True)
     if any(work_dir.iterdir()):
         raise ValueError(f"Use an empty work directory: {work_dir}.")
-    modalities = work_dir / "modality_volumes"
-    modalities.mkdir()
-    manifest, references = _prepare_cases(dataset_root, modalities)
+    if dataset == "brats":
+        manifest, references = _prepare_brats(dataset_root)
+    else:
+        modalities = work_dir / "modality_volumes"
+        modalities.mkdir()
+        manifest, references = _prepare_prostate(dataset_root, modalities)
     pipeline = nnUNetPipeline(work_dir)
     manifest.to_json(pipeline.manifest_file)
     pipeline.analyze().raise_if_errors()
     plan = pipeline.plan()
     pipeline.set_configuration(_CONFIGURATION)
-    assert plan.uses_separate_coarse_axis(_CONFIGURATION)
     cfg = plan.get_configuration(_CONFIGURATION)
+    reference = nib.load(references[0])
+    source_spacing = [float(spacing) for spacing in reference.header.get_zooms()[:3]]
+    reader_spacing = source_spacing[::-1]
+    planned_source_spacing = [reader_spacing[axis] for axis in plan.transpose_forward]
+    coarse_axis = (
+        _coarse_axis(planned_source_spacing, cfg.target_spacing)
+        if plan.uses_separate_coarse_axis(_CONFIGURATION)
+        else None
+    )
+    assert (coarse_axis is not None) == (dataset == "prostate")
     # Keep the real target spacing and axis order; only bound the training geometry.
-    coarse_axis = int(np.argmax(cfg.target_spacing))
     cfg.patch_size = [16 if axis == coarse_axis else 64 for axis in range(3)]
     cfg.pool_op_kernel_sizes, cfg.conv_kernel_sizes = _patch_topology(
         cfg.patch_size, cfg.target_spacing
@@ -110,6 +149,7 @@ def _start(dataset_root: Path, work_dir: Path) -> dict:
     cfg.n_pooling = len(cfg.pool_op_kernel_sizes)
     cfg.kernel_size = cfg.conv_kernel_sizes[0]
     cfg.base_filters, cfg.max_filters, cfg.batch_size = 2, 8, 1
+    plan.selected_configuration = _CONFIGURATION
     plan.to_json(pipeline.plan_path)
     pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)
 
@@ -127,13 +167,14 @@ def _start(dataset_root: Path, work_dir: Path) -> dict:
     return {
         "pid": os.getpid(),
         "backend": keras.config.backend(),
+        "dataset": dataset,
         "held_out_case": manifest.cases[0].id,
         "reference": str(references[0]),
-        "source_spacing_xyz": [
-            float(spacing) for spacing in nib.load(references[0]).header.get_zooms()[:3]
-        ],
+        "source_shape_xyz": reference.shape[:3],
+        "source_spacing_xyz": source_spacing,
         "target_spacing": cfg.target_spacing,
         "transpose_forward": plan.transpose_forward,
+        "effective_coarse_axis": coarse_axis,
         "backup_epoch": 1,
         "optimizer_updates": audit.final_state["updates"],
         "learning_rate": audit.learning_rates[0],
@@ -144,6 +185,9 @@ def _start(dataset_root: Path, work_dir: Path) -> dict:
 def _resume(work_dir: Path) -> dict:
     interrupted = _read_json(work_dir / "start.json")
     pipeline = nnUNetPipeline(work_dir)
+    backups = list(pipeline.output_path.rglob("training_backup"))
+    if len(backups) != 1 or _read_backup_epoch(backups[0], _EPOCHS) != 1:
+        raise ValueError("Resume requires the epoch-1 backup from the start phase.")
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
     cache = pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)["configurations"][
         _CONFIGURATION
@@ -157,7 +201,7 @@ def _resume(work_dir: Path) -> dict:
     assert audit.epochs == [1] and audit.final_state["updates"] == _EPOCHS * _UPDATES_PER_EPOCH
     expected_lr = interrupted["learning_rate"] * 0.5**0.9
     np.testing.assert_allclose(audit.learning_rates, [expected_lr], rtol=1e-6)
-    assert len(history["loss"]) == 1 and np.isfinite(history["val_loss"]).all()
+    assert len(history["loss"]) == 1 and np.isfinite([*history["loss"], *history["val_loss"]]).all()
     assert not list(pipeline.output_path.rglob("training_backup"))
     return {
         "pid": os.getpid(),
@@ -188,18 +232,32 @@ def _export(work_dir: Path) -> dict:
     prediction = nib.load(path)
     assert prediction.shape == reference.shape[:3]
     np.testing.assert_allclose(prediction.affine, reference.affine, rtol=0, atol=1e-5)
+    task = manifest.task
+    region_based = task.task_type == "region_based"
+    channels = (
+        list(task.regions) if region_based else sorted(task.labels, key=task.labels.__getitem__)
+    )
     with np.load(scores_path, allow_pickle=False) as archive:
         scores = archive["probabilities"]
-        assert scores.shape == (*reference.shape[:3], len(manifest.task.labels))
+        assert scores.shape == (*reference.shape[:3], len(channels))
+        assert archive["channel_names"].tolist() == channels
         assert np.isfinite(scores).all()
-        np.testing.assert_allclose(scores.sum(axis=-1), 1, atol=1e-4)
+        assert scores.min() >= -1e-6 and scores.max() <= 1 + 1e-6
         np.testing.assert_allclose(archive["affine"], reference.affine, rtol=0, atol=1e-5)
-        np.testing.assert_array_equal(np.asanyarray(prediction.dataobj), scores.argmax(axis=-1))
+        if region_based:
+            decoded = np.zeros(prediction.shape, dtype=np.int32)
+            for index, label_id in enumerate(task.regions_class_order):
+                decoded[scores[..., index] > 0.5] = label_id
+        else:
+            np.testing.assert_allclose(scores.sum(axis=-1), 1, atol=1e-4)
+            decoded = scores.argmax(axis=-1)
+        np.testing.assert_array_equal(np.asanyarray(prediction.dataobj), decoded)
     return {
         "pid": os.getpid(),
         "case": held_out.id,
         "exported_shape_xyz": prediction.shape,
         "exported_probability_channels": scores.shape[-1],
+        "channel_names": channels,
         "source_affine_verified": True,
     }
 
@@ -209,14 +267,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("start", "resume", "export"))
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--dataset-root", type=Path, help="MSD Task05 Prostate root for start.")
+    parser.add_argument("--dataset", choices=("prostate", "brats"), default="prostate")
+    parser.add_argument("--dataset-root", type=Path, help="MSD Task05 or BraTS2020 root for start.")
     args = parser.parse_args()
     work_dir = args.work_dir.resolve()
     keras.utils.set_random_seed(12345)
     if args.phase == "start":
         if args.dataset_root is None:
             parser.error("start requires --dataset-root")
-        result = _start(args.dataset_root.resolve(), work_dir)
+        result = _start(args.dataset_root.resolve(), work_dir, args.dataset)
     elif args.phase == "resume":
         result = _resume(work_dir)
     else:

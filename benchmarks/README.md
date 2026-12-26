@@ -338,23 +338,23 @@ in-plane differed from the nearest-neighbor cache at 484 and 359 voxels,
 respectively, with no new IDs. The smoke fit, checkpoint reload, and
 source-space export passed under the new saved plan.
 
-### Interrupted Thick-Slice Training
+### Interrupted 3D NIfTI Training
 
 Use the same local dataset to verify recovery and export in separate processes:
 
 ```bash
 export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
-python -m benchmarks.nnunet_thick_slice_resume start --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
-python -m benchmarks.nnunet_thick_slice_resume resume --work-dir path/to/empty_work_dir
-python -m benchmarks.nnunet_thick_slice_resume export --work-dir path/to/empty_work_dir
+python -m benchmarks.nnunet_nifti_resume start --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
+python -m benchmarks.nnunet_nifti_resume resume --work-dir path/to/empty_work_dir
+python -m benchmarks.nnunet_nifti_resume export --work-dir path/to/empty_work_dir
 ```
 
 This probe retains the planner's spacing and axis order, but reduces patch
 and model size for a bounded CPU fit. The first process stops after saving
 epoch 1. The second checks that every preprocessed case is reused, restores the
 optimizer and weights byte-for-byte, and finishes epoch 2. The third loads the
-final checkpoint and verifies the held-out NIfTI shape and affine and its
-normalized multiclass probabilities. The three JSON reports are workflow
+final checkpoint and verifies the held-out NIfTI shape, affine, probability
+channels, and decoded labels. The three JSON reports are workflow
 evidence, not performance or segmentation-quality measurements.
 
 The Windows JAX CPU run passed on `prostate_00` through `prostate_02`.
@@ -363,6 +363,20 @@ The second process reused all three cases and restored the state at two
 optimizer updates, then finished at four updates. The third process restored
 the held-out `prostate_00` shape `(320, 320, 15)`, its original affine, and
 three normalized probability channels.
+
+For the isotropic region-based workflow, start with `--dataset brats` and
+point `--dataset-root` at BraTS2020 training data. Use the same `resume` and
+`export` commands with that workspace. The BraTS check verifies ordered
+region thresholds and label overwrite precedence, not an exclusive softmax
+or argmax.
+
+The Windows JAX CPU run on `BraTS20_Training_001` through `_003` used a
+1 mm isotropic plan with no effective coarse resampling axis. It reused all
+three caches, restored weights and optimizer state exactly, and finished at
+four optimizer updates. A fresh process exported held-out case `_001` at
+`(240, 240, 155)` with its source affine and the ordered `whole_tumor`,
+`tumor_core`, and `enhancing_tumor` probability channels. The hard labels
+matched thresholding those channels in region class order.
 
 ### Cubic Convolution Compared With Cubic Spline
 
