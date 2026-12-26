@@ -29,9 +29,6 @@ _FOLD = 1
 _STEPS = 32
 _EPOCHS = 4
 _READERS = 4
-_CONTROL = "jax_shuffle_all_reused"
-_CANDIDATE = "jax_shuffle_all_shared_vote"
-_TRACES = {"reference": "jax_shuffle_all_loader_trace", "shared": f"{_CANDIDATE}_trace"}
 
 
 @contextmanager
@@ -215,14 +212,24 @@ def _run_loader_study(dataset: Path, work: Path, output: Path) -> None:
     _write_json(path, {"pairs": pairs, "matched_sampler_order_and_audit": True})
 
 
-def _run_fit_study(dataset: Path, work: Path, output: Path) -> None:
+def _fit_arms(decoder: str) -> tuple[str, str, str, dict[str, str]]:
+    from benchmarks import nnunet_workflow_timing as timing
+
+    seed, control = timing._DECODER_PAIRS[decoder]
+    prefix = f"jax_{decoder}"
+    candidate = f"{prefix}_shared_vote"
+    traces = {"reference": f"{prefix}_loader_trace", "shared": f"{candidate}_trace"}
+    return seed, control, candidate, traces
+
+
+def _run_fit_study(dataset: Path, work: Path, output: Path, *, decoder: str) -> None:
     from benchmarks import nnunet_workflow_timing as timing
 
     cases = _find_cases(dataset, 12)
-    seed = timing._DECODER_PAIRS["shuffle_all"][0]
+    seed, reference, candidate, traces = _fit_arms(decoder)
     arms = {}
     path = output / "vote_fit_timing.json"
-    for name in (seed, _CONTROL, _CANDIDATE, _TRACES["shared"], _TRACES["reference"]):
+    for name in (seed, reference, candidate, traces["shared"], traces["reference"]):
         arms[name] = timing._run_arm(
             name,
             dataset,
@@ -233,20 +240,22 @@ def _run_fit_study(dataset: Path, work: Path, output: Path) -> None:
             training_only=True,
             audit_first_batch=name != seed,
             audit_validation_cache=True,
-            trace_warm_loader=name in _TRACES.values(),
+            trace_warm_loader=name in traces.values(),
             train_reader_threads=_READERS,
-            shared_neighbor_vote=name in (_CANDIDATE, _TRACES["shared"]),
+            shared_neighbor_vote=name in (candidate, traces["shared"]),
         )
-        _write_json(path, {"arms": arms})
+        _write_json(path, {"decoder": decoder, "arms": arms})
         if arms[name]["returncode"]:
             raise RuntimeError(f"The fit failed: {name}. See its per-process log.")
+        if arms[name]["fit"]["decoder_operator"] != decoder:
+            raise ValueError(f"Expected the {decoder} decoder: {name}.")
     summary = timing._summarize(arms)
-    control = arms[_CONTROL]
-    for name in (_CONTROL, _CANDIDATE, *_TRACES.values()):
+    control = arms[reference]
+    for name in (reference, candidate, *traces.values()):
         arm = arms[name]
         timing._validate_warm_target(arms[seed], control, arm, name)
         fit = arm["fit"]
-        is_shared = name in (_CANDIDATE, _TRACES["shared"])
+        is_shared = name in (candidate, traces["shared"])
         if (
             fit["shared_vote_traced"] != is_shared
             or fit["grain_read_options"] != control["fit"]["grain_read_options"]
@@ -255,10 +264,10 @@ def _run_fit_study(dataset: Path, work: Path, output: Path) -> None:
             raise ValueError(f"Unmatched vote path, Grain settings, or fit updates: {name}.")
     loader = timing._summarize_warm_loader(
         arms,
-        targets=_TRACES,
-        controls={"reference": (seed, _CONTROL), "shared": (seed, _CANDIDATE)},
+        targets=traces,
+        controls={"reference": (seed, reference), "shared": (seed, candidate)},
     )
-    _write_json(path, {"arms": arms, **summary, "warm_loader": loader})
+    _write_json(path, {"decoder": decoder, "arms": arms, **summary, "warm_loader": loader})
 
 
 def main() -> None:
@@ -268,6 +277,12 @@ def main() -> None:
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--decoder",
+        choices=("native", "shuffle_all"),
+        default="native",
+        help="Decoder for the GPU fit. Use shuffle_all to repeat the experimental baseline.",
+    )
     parser.add_argument("--variant", choices=("reference", "shared"), default="reference")
     parser.add_argument("--pace", choices=("paced", "saturated"), default="saturated")
     args = parser.parse_args()
@@ -288,7 +303,7 @@ def main() -> None:
         _write_json(output / f"vote_loader_{args.pace}_{args.variant}.json", report)
     elif args.stage == "fit":
         work.mkdir(parents=True)
-        _run_fit_study(dataset, work, output)
+        _run_fit_study(dataset, work, output, decoder=args.decoder)
     else:
         _run_loader_study(dataset, work, output)
 

@@ -2775,9 +2775,10 @@ loader stalls, and peak host/GPU memory before enabling the new vote in
 production.
 
 Use `benchmarks.nnunet_vote_live fit` for a training-only comparison on a
-single GPU. The reference and candidate use the same cached all-stage JAX
-decoder, four Grain readers, and default prefetch buffer. The new vote is
-scoped to 3D center-output label warps for the candidate only. Verify the
+single GPU. The reference and candidate use the same cached native JAX
+decoder, four Grain readers, and default prefetch buffer. Use
+`--decoder shuffle_all` to reproduce the experimental v122 decoder. The
+new vote is scoped to 3D center-output label warps for the candidate only. Verify the
 first consumed batch including every target head, the ordered warm
 sampler keys in the traces, and matching optimizer updates. Compare the
 untraced warm epoch times and sampled host and GPU memory.

@@ -5,10 +5,11 @@ import keras
 import numpy as np
 import pytest
 
+from benchmarks import nnunet_categorical_vote as categorical_vote
 from benchmarks import nnunet_workflow_timing as timing
 from benchmarks.nnunet_categorical_vote import live_shared_neighbor_vote
 from benchmarks.nnunet_loader_stages import LoaderStageProbe
-from benchmarks.nnunet_vote_live import _consume, _match_loader_arms
+from benchmarks.nnunet_vote_live import _consume, _fit_arms, _match_loader_arms, _run_fit_study
 from medicai.trainers.nnunet.data.augmentation.spatial import _LabelAwareAffine
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -48,6 +49,45 @@ def test_live_vote_scope_matches_seeded_augmentation_and_restores_reference():
         for value, reference in zip(actual, expected, strict=True):
             np.testing.assert_array_equal(value, reference)
     assert _LabelAwareAffine._apply_tensor is original
+
+
+@pytest.mark.parametrize(
+    ("patch_size", "center_output", "key"),
+    [((6, 8), True, "label"), ((4, 6, 8), False, "label"), ((4, 6, 8), True, "image")],
+    ids=["2d-label", "full-grid-3d-label", "center-output-image"],
+)
+def test_live_vote_leaves_noneligible_warps_on_the_reference_path(
+    monkeypatch, patch_size, center_output, key
+):
+    if keras.config.backend() != "jax":
+        pytest.skip("The benchmark vote requires JAX CPU.")
+    import jax
+
+    def unexpected_vote(*args, **kwargs):
+        pytest.fail("The shared vote should only run on 3D center-output labels.")
+
+    monkeypatch.setattr(categorical_vote, "_shared_neighbor_vote", unexpected_vote)
+    with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
+        augmentor = AugmentationPipeline(
+            AugmentationConfig(intensity_augmentation=True, label_fill_value=-1),
+            patch_size=patch_size,
+            seed=19,
+            label_ids=(0, 1, 2, 4),
+            center_output=center_output,
+        )
+        affine = augmentor.transform.transforms[0].transforms[-1]
+        rng = np.random.default_rng(19)
+        values = jax.device_put(
+            rng.choice([-1, 0, 1, 2, 4], size=(*augmentor.initial_patch_size, 1)).astype(np.float32)
+        )
+        matrix = np.eye(len(patch_size) + 1, dtype=np.float32)[None]
+        matrix[0, 0, -1] = -0.5
+        matrix = jax.device_put(matrix)
+        reference = affine._apply_tensor(values, key, matrix)
+        with live_shared_neighbor_vote() as proof:
+            actual = affine._apply_tensor(values, key, matrix)
+            assert not proof["shared_vote_traced"]
+        np.testing.assert_array_equal(actual, reference)
 
 
 def test_loader_study_measures_pacing_and_matches_grain_order():
@@ -93,7 +133,8 @@ def test_loader_study_measures_pacing_and_matches_grain_order():
         _match_loader_arms(base, candidate)
 
 
-def test_live_fit_vote_override_applies_only_to_candidate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("decoder", ["native", "shuffle_all"])
+def test_live_fit_vote_override_applies_only_to_candidate(tmp_path, monkeypatch, decoder):
     calls = []
 
     def run(command, *, env, stdout, stderr, check):
@@ -101,17 +142,36 @@ def test_live_fit_vote_override_applies_only_to_candidate(tmp_path, monkeypatch)
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(timing.subprocess, "run", run)
-    for candidate in (False, True):
+    seed, reference, candidate, traces = _fit_arms(decoder)
+    for name in (seed, reference, candidate, traces["shared"], traces["reference"]):
         timing._run_arm(
-            "jax_shuffle_all_shared_vote" if candidate else "jax_shuffle_all_reused",
+            name,
             tmp_path,
             tmp_path,
             tmp_path,
             {},
             training_only=True,
-            shared_neighbor_vote=candidate,
+            shared_neighbor_vote=name in (candidate, traces["shared"]),
         )
-    assert calls[0][1] == calls[1][1]
-    assert "--shared-neighbor-vote" not in calls[0][0]
-    assert "--shared-neighbor-vote" in calls[1][0]
-    assert all("--medicai-jax-shuffle-all" in command for command, _ in calls)
+    assert len({cache for _, cache in calls}) == 1
+    for index, (command, _) in enumerate(calls):
+        assert command[command.index("--fold") + 1] == ("0" if index == 0 else "1")
+        assert ("--shared-neighbor-vote" in command) == (index in (2, 3))
+        assert ("--medicai-jax-shuffle-all" in command) == (decoder == "shuffle_all")
+        if decoder == "native":
+            assert "--medicai-jax-padding" not in command
+            assert "--medicai-jax-shuffle" not in command
+
+
+def test_native_vote_study_stops_if_an_arm_uses_the_wrong_decoder(tmp_path, monkeypatch):
+    monkeypatch.setattr("benchmarks.nnunet_vote_live._find_cases", lambda *_: {})
+    calls = []
+
+    def run(name, *_args, **_kwargs):
+        calls.append(name)
+        return {"returncode": 0, "fit": {"decoder_operator": "shuffle_all"}}
+
+    monkeypatch.setattr(timing, "_run_arm", run)
+    with pytest.raises(ValueError, match="Expected the native decoder: jax_seed"):
+        _run_fit_study(tmp_path, tmp_path, tmp_path, decoder="native")
+    assert calls == ["jax_seed"]
