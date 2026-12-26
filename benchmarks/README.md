@@ -378,6 +378,10 @@ four optimizer updates. A fresh process exported held-out case `_001` at
 `tumor_core`, and `enhancing_tumor` probability channels. The hard labels
 matched thresholding those channels in region class order.
 
+The [planner and augmentation parity audit](nnunet_plan_parity.md) compares
+the native plans from those same two subsets without running training or
+using the bounded patch overrides.
+
 ### Cubic Convolution Compared With Cubic Spline
 
 MedicAI's opt-in `bicubic` and `tricubic` modes use Keys cubic convolution
