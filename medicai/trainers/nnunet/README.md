@@ -335,7 +335,9 @@ normalization uses every voxel in the cropped channel, including zeros.
 Masked Z-score uses the hole-filled union of nonzero image voxels across
 modalities and leaves the exterior unchanged before resampling. The same
 image-derived mask is used in training and prediction; it does not depend
-on the ground-truth labels. CT normalization is unchanged.
+on the ground-truth labels. A channel named `CT` (case-insensitive) uses
+dataset-level CT clipping and standardization instead; names such as `OCT`
+do not select that recipe.
 
 New plans record the normalization recipe automatically. To adopt it in an
 existing workspace, run `plan()` and `preprocess()` and start a new training

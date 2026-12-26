@@ -11,6 +11,11 @@ from medicai.trainers.nnunet.utils.config import (
 )
 
 
+def _is_ct_modality(name: str) -> bool:
+    """Match the upstream CT channel name without classifying OCT as CT."""
+    return name.casefold() == "ct"
+
+
 def _normalization_mask(image: np.ndarray, version: int) -> np.ndarray:
     """Build the shared spatial mask from a cropped HWC or DHWC image."""
     mask = np.any(image != 0, axis=-1)
@@ -38,7 +43,7 @@ class CTNormalizer(BaseNormalizer):
     CT-specific normalization following nnU-Net:
       1. Clip intensities to [global_p00_5, global_p99_5] computed from the
          entire training dataset (provided via *stats*).
-      2. Z-score using the global mean and std (within the clipped range).
+      2. Z-score using the global mean and std of the unclipped foreground samples.
 
     Parameters
     ----------

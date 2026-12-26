@@ -6,7 +6,10 @@ import numpy as np
 from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.normalization import compute_intensity_stats
+from medicai.trainers.nnunet.data.preprocessing.normalization import (
+    _is_ct_modality,
+    compute_intensity_stats,
+)
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
     _hash_source_file,
     _load_image_channels,
@@ -21,7 +24,7 @@ from medicai.trainers.nnunet.utils.io import (
     normalize_layout,
 )
 
-_FINGERPRINT_SOURCE_VERSION = 2
+_FINGERPRINT_SOURCE_VERSION = 3
 
 
 def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
@@ -42,10 +45,6 @@ def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _is_ct_modality(modality_name):
-    return "ct" in modality_name.lower()
 
 
 def _resolve_output_channels(task_type, class_names, target_class_ids):
@@ -197,6 +196,7 @@ def fingerprint_dataset(
     class_voxel_counts = {class_id: 0 for class_id in range(n_classes)}
     total_voxels = 0
     all_images_per_modality = {modality_idx: [] for modality_idx in range(len(modalities))}
+    ct_modalities = [_is_ct_modality(name) for name in modalities]
     rng = np.random.default_rng(0)
 
     for item in tqdm(items, desc="Fingerprinting"):
@@ -293,12 +293,10 @@ def fingerprint_dataset(
                 return rng.choice(pixels, 10_000, replace=False)
             return pixels
 
-        is_ct_modality = [_is_ct_modality(name) for name in modalities]
-
         for mod_idx, channel in enumerate(channels):
             all_images_per_modality[mod_idx].append(
                 _sample_intensities(
-                    channel[bbox], foreground_mask, nonzero_only=not is_ct_modality[mod_idx]
+                    channel[bbox], foreground_mask, nonzero_only=not ct_modalities[mod_idx]
                 )
             )
 
@@ -328,12 +326,15 @@ def fingerprint_dataset(
         freq = class_voxel_counts[class_id] / max(total_voxels, 1)
         class_stats[class_names[class_id]] = round(freq, 6)
 
-    image_type = "CT" if any(is_ct_modality) else "MRI"
+    image_type = "CT" if any(ct_modalities) else "MRI"
 
     # Use the upstream criterion: masking applies when the median crop loses over 25%.
     median_rel_size = float(np.median(median_relative_sizes)) if median_relative_sizes else 1.0
     use_mask_for_norm_flag = median_rel_size < 0.75
-    use_mask_for_norm = {m: (use_mask_for_norm_flag and not _is_ct_modality(m)) for m in modalities}
+    use_mask_for_norm = {
+        name: use_mask_for_norm_flag and not is_ct
+        for name, is_ct in zip(modalities, ct_modalities, strict=True)
+    }
 
     fp = DatasetFingerprint(
         dataset_name=dataset_name,

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from medicai.trainers.nnunet.data.preprocessing.normalization import _is_ct_modality
 from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
 from medicai.trainers.nnunet.planning.activation_budget import (
     _conv_activation_budget,
@@ -309,7 +310,7 @@ def _select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
     """
     schemes = []
     for mod in fingerprint.modalities:
-        if "ct" in mod.lower():
+        if _is_ct_modality(mod):
             schemes.append("ct")
         else:
             schemes.append("z_score")

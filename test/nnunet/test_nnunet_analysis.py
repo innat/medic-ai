@@ -144,11 +144,11 @@ def test_plan_revalidates_fingerprint_without_source_provenance(tmp_path):
     assert DatasetFingerprint.from_json(pipeline.fingerprint_path).n_cases == 1
 
 
-def _modalities_dataset(root, mri, ct, label):
+def _modalities_dataset(root, mri, ct, label, modalities=("T1", "CT")):
     paths = [root / f"{key}.npy" for key in ("mri", "ct", "label")]
     for path, value in zip(paths, (mri, ct, label), strict=True):
         np.save(path, value)
-    task = TaskSpec("binary", ["T1", "CT"], {"background": 0, "foreground": 1})
+    task = TaskSpec("binary", list(modalities), {"background": 0, "foreground": 1})
     case = CaseRecord("case_001", paths[:2], paths[2], "DHW", (1.0, 1.0, 1.0))
     pipeline = nnUNetPipeline(root)
     DatasetManifest(task, [case]).to_json(pipeline.manifest_file)
@@ -190,6 +190,18 @@ def test_masked_normalization_uses_upstream_retained_fraction_cutoff(tmp_path, e
     report.raise_if_errors()
 
     assert report.fingerprint.use_mask_for_norm == {"T1": masked, "CT": False}
+
+
+@pytest.mark.unit
+def test_only_exact_ct_channel_name_selects_ct_normalization(tmp_path):
+    image = np.zeros((8, 8, 8), dtype=np.float32)
+    image[:4] = 1
+    label = np.zeros(image.shape, dtype=np.int16)
+    label[1, 1, 1] = 1
+    pipeline = _modalities_dataset(tmp_path, image, image, label, modalities=("OCT", "cT"))
+
+    assert pipeline.analyze().fingerprint.use_mask_for_norm == {"OCT": True, "cT": False}
+    assert pipeline.plan().normalization_schemes == ["z_score", "ct"]
 
 
 @pytest.mark.unit
