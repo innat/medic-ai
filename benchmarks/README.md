@@ -2809,3 +2809,25 @@ over the 250 ms threshold were more frequent (58 to 66 saturated, 29 to
 38 paced), but the total wait and the p95 both fell. This confirms a CPU
 loader improvement, not yet a GPU training speedup. Keep the shared vote
 benchmark-only until the matched GPU fit confirms throughput and memory.
+
+[Kaggle v122](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/122)
+verified `5330c0e` on a T4. All 85 tests and five fits passed with 128
+updates per fit. The four target fits matched initial weights and the
+first image and all five target heads exactly. Both traces matched the
+same 95 warm fetches and one buffered final batch. Both variants reused
+training and validation executables and used the same all-stage decoder.
+
+| Live target-fold metric | Reference | Shared neighbors |
+| --- | ---: | ---: |
+| Untraced warm seconds per batch, epochs 2-4 | 0.946 | 0.852 |
+| Untraced fit, including validation and checkpoints | 182.96 s | 170.31 s |
+| Mean traced input wait per fetch | 0.294 s | 0.186 s |
+| Traced fetches taking at least 250 ms | 26/95 | 21/95 |
+| Untraced peak process RSS | 8.446 GiB | 8.366 GiB |
+| Untraced sampled GPU peak | 9.577 GiB | 9.577 GiB |
+
+On this workload, the loader change cut warm training time per batch by
+10% and total fit time by 7%, without a measured memory increase. This is
+not an upstream comparison. The candidate remains benchmark-only; any
+integration should verify live parity and performance with the native
+production decoder and preserve fallback behavior for other paths.
