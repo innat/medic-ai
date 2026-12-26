@@ -1,0 +1,230 @@
+"""Verify interrupted training and source-space export on real thick-slice NIfTI cases."""
+
+import argparse
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import keras
+import nibabel as nib
+import numpy as np
+
+from benchmarks.nnunet_fit_batches import _array_digest
+from benchmarks.nnunet_paired_brats import _read_json, _write_json
+from benchmarks.nnunet_thick_slice import _CONFIGURATION, _prepare_cases
+from medicai.trainers.nnunet import (
+    CrossValidationConfig,
+    DatasetManifest,
+    PerFoldFactory,
+    nnUNetPipeline,
+)
+from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.planning.planners import _patch_topology
+from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
+
+_EPOCHS = 2
+_UPDATES_PER_EPOCH = 2
+
+
+class _IntentionalInterruption(RuntimeError):
+    """Stop after the epoch backup commits, not in the middle of a batch."""
+
+
+def _training_state(model: keras.Model) -> dict:
+    return {
+        "updates": int(keras.ops.convert_to_numpy(model.optimizer.iterations)),
+        "optimizer": [
+            _array_digest(keras.ops.convert_to_numpy(var)) for var in model.optimizer.variables
+        ],
+        "weights": [_array_digest(weight) for weight in model.get_weights()],
+    }
+
+
+class _ObserveEpoch(keras.callbacks.Callback):
+    def __init__(self, *, interrupt: bool) -> None:
+        super().__init__()
+        self.interrupt = interrupt
+        self.epochs = []
+        self.learning_rates = []
+        self.initial_state = None
+        self.final_state = None
+
+    def on_train_begin(self, logs=None):
+        self.initial_state = _training_state(self.model)
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.epochs.append(epoch)
+        self.learning_rates.append(
+            float(keras.ops.convert_to_numpy(self.model.optimizer.learning_rate))
+        )
+
+    def on_epoch_end(self, epoch, logs=None):
+        self.final_state = _training_state(self.model)
+        if self.interrupt:
+            raise _IntentionalInterruption("Stopped after the first saved epoch.")
+
+
+def _train(pipeline: nnUNetPipeline, manifest: DatasetManifest, audit: _ObserveEpoch) -> dict:
+    case_ids = [case.id for case in manifest.cases]
+    splits = [
+        {"val": [case], "train": [other for other in case_ids if other != case]}
+        for case in case_ids
+    ]
+    pipeline.compile(jit_compile=keras.config.backend() == "jax")
+    with patch.multiple(
+        pipeline_module,
+        _DEFAULT_STEPS_PER_EPOCH=_UPDATES_PER_EPOCH,
+        _DEFAULT_VALIDATION_STEPS=1,
+        _DEFAULT_NUM_THREADS=1,
+    ):
+        return pipeline.train(
+            fold=0,
+            epochs=_EPOCHS,
+            cross_validation=CrossValidationConfig(splits=splits),
+            resume=True,
+            callbacks=[PerFoldFactory(lambda: audit)],
+            verbose=0,
+        )
+
+
+def _start(dataset_root: Path, work_dir: Path) -> dict:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if any(work_dir.iterdir()):
+        raise ValueError(f"Use an empty work directory: {work_dir}.")
+    modalities = work_dir / "modality_volumes"
+    modalities.mkdir()
+    manifest, references = _prepare_cases(dataset_root, modalities)
+    pipeline = nnUNetPipeline(work_dir)
+    manifest.to_json(pipeline.manifest_file)
+    pipeline.analyze().raise_if_errors()
+    plan = pipeline.plan()
+    pipeline.set_configuration(_CONFIGURATION)
+    assert plan.uses_separate_coarse_axis(_CONFIGURATION)
+    cfg = plan.get_configuration(_CONFIGURATION)
+    # Keep the real target spacing and axis order; only bound the training geometry.
+    coarse_axis = int(np.argmax(cfg.target_spacing))
+    cfg.patch_size = [16 if axis == coarse_axis else 64 for axis in range(3)]
+    cfg.pool_op_kernel_sizes, cfg.conv_kernel_sizes = _patch_topology(
+        cfg.patch_size, cfg.target_spacing
+    )
+    cfg.n_pooling = len(cfg.pool_op_kernel_sizes)
+    cfg.kernel_size = cfg.conv_kernel_sizes[0]
+    cfg.base_filters, cfg.max_filters, cfg.batch_size = 2, 8, 1
+    plan.to_json(pipeline.plan_path)
+    pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)
+
+    audit = _ObserveEpoch(interrupt=True)
+    try:
+        _train(pipeline, manifest, audit)
+    except _IntentionalInterruption:
+        pass
+    else:
+        raise RuntimeError("The smoke run did not interrupt at the epoch boundary.")
+
+    (backup,) = pipeline.output_path.rglob("training_backup")
+    assert _read_backup_epoch(backup, _EPOCHS) == 1
+    assert audit.epochs == [0] and audit.final_state["updates"] == _UPDATES_PER_EPOCH
+    return {
+        "pid": os.getpid(),
+        "backend": keras.config.backend(),
+        "held_out_case": manifest.cases[0].id,
+        "reference": str(references[0]),
+        "source_spacing_xyz": [
+            float(spacing) for spacing in nib.load(references[0]).header.get_zooms()[:3]
+        ],
+        "target_spacing": cfg.target_spacing,
+        "transpose_forward": plan.transpose_forward,
+        "backup_epoch": 1,
+        "optimizer_updates": audit.final_state["updates"],
+        "learning_rate": audit.learning_rates[0],
+        "saved_state": audit.final_state,
+    }
+
+
+def _resume(work_dir: Path) -> dict:
+    interrupted = _read_json(work_dir / "start.json")
+    pipeline = nnUNetPipeline(work_dir)
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    cache = pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)["configurations"][
+        _CONFIGURATION
+    ]
+    assert not cache["processed_cases"]
+    assert set(cache["skipped_cases"]) == {case.id for case in manifest.cases}
+
+    audit = _ObserveEpoch(interrupt=False)
+    history = _train(pipeline, manifest, audit)
+    assert audit.initial_state == interrupted["saved_state"]
+    assert audit.epochs == [1] and audit.final_state["updates"] == _EPOCHS * _UPDATES_PER_EPOCH
+    expected_lr = interrupted["learning_rate"] * 0.5**0.9
+    np.testing.assert_allclose(audit.learning_rates, [expected_lr], rtol=1e-6)
+    assert len(history["loss"]) == 1 and np.isfinite(history["val_loss"]).all()
+    assert not list(pipeline.output_path.rglob("training_backup"))
+    return {
+        "pid": os.getpid(),
+        "resumed_epoch_index": audit.epochs[0],
+        "restored_weights_and_optimizer_exactly": True,
+        "reused_cases": cache["skipped_cases"],
+        "optimizer_updates": audit.final_state["updates"],
+        "learning_rate": audit.learning_rates[0],
+    }
+
+
+def _export(work_dir: Path) -> dict:
+    interrupted = _read_json(work_dir / "start.json")
+    _read_json(work_dir / "resume.json")
+    pipeline = nnUNetPipeline(work_dir)
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    held_out = next(case for case in manifest.cases if case.id == interrupted["held_out_case"])
+    reference = nib.load(interrupted["reference"])
+    scores_path = work_dir / "held_out_probabilities.npz"
+    path = pipeline.predict(
+        held_out.image,
+        work_dir / "held_out_prediction.nii.gz",
+        folds=0,
+        checkpoint="final",
+        probabilities_path=scores_path,
+        overlap=0.25,
+    )
+    prediction = nib.load(path)
+    assert prediction.shape == reference.shape[:3]
+    np.testing.assert_allclose(prediction.affine, reference.affine, rtol=0, atol=1e-5)
+    with np.load(scores_path, allow_pickle=False) as archive:
+        scores = archive["probabilities"]
+        assert scores.shape == (*reference.shape[:3], len(manifest.task.labels))
+        assert np.isfinite(scores).all()
+        np.testing.assert_allclose(scores.sum(axis=-1), 1, atol=1e-4)
+        np.testing.assert_allclose(archive["affine"], reference.affine, rtol=0, atol=1e-5)
+        np.testing.assert_array_equal(np.asanyarray(prediction.dataobj), scores.argmax(axis=-1))
+    return {
+        "pid": os.getpid(),
+        "case": held_out.id,
+        "exported_shape_xyz": prediction.shape,
+        "exported_probability_channels": scores.shape[-1],
+        "source_affine_verified": True,
+    }
+
+
+def main() -> None:
+    """Run each stage in a separate process; the workspace holds its evidence."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("start", "resume", "export"))
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--dataset-root", type=Path, help="MSD Task05 Prostate root for start.")
+    args = parser.parse_args()
+    work_dir = args.work_dir.resolve()
+    keras.utils.set_random_seed(12345)
+    if args.phase == "start":
+        if args.dataset_root is None:
+            parser.error("start requires --dataset-root")
+        result = _start(args.dataset_root.resolve(), work_dir)
+    elif args.phase == "resume":
+        result = _resume(work_dir)
+    else:
+        result = _export(work_dir)
+    report = work_dir / f"{args.phase}.json"
+    _write_json(report, result)
+    print(f"{args.phase} passed: {report}")
+
+
+if __name__ == "__main__":
+    main()
