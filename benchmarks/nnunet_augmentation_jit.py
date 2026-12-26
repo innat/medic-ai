@@ -16,7 +16,7 @@ from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.transforms import Compose, RandomContrast, RandomGamma
+from medicai.transforms import Compose, RandomContrast, RandomGamma, TensorBundle
 
 _SHARED_CONTROLS = {
     "contrast": RandomContrast,
@@ -25,6 +25,39 @@ _SHARED_CONTROLS = {
 }
 _LABEL_IDS = (0, 1, 2, 4)
 _RTOL, _ATOL = 1e-4, 2e-5
+
+
+class _NoBarrierCompose(Compose):
+    def apply(self, bundle: TensorBundle) -> TensorBundle:
+        # Compose honors an apply override instead of inserting CPU barriers.
+        return super().apply(bundle)
+
+
+class _StagedCompose(Compose):
+    def __init__(self, transforms: list):
+        super().__init__(transforms, jit_compile=True)
+        self.stages = tuple(Compose([transform], jit_compile=True) for transform in transforms)
+
+    def __call__(self, inputs, meta=None) -> TensorBundle:
+        if not self.stages:
+            return super().__call__(inputs, meta)
+        result = self.stages[0](inputs, meta)
+        for stage in self.stages[1:]:
+            result = stage(result)
+        return result
+
+
+def _boundary_compose(transforms: list, mode: str) -> Compose:
+    if mode == "barrier_jit":
+        return Compose(transforms, jit_compile=True)
+    if mode == "no_barrier_jit":
+        return _NoBarrierCompose(transforms, jit_compile=True)
+    if mode == "staged_jit":
+        return _StagedCompose(transforms)
+    raise ValueError(f"Unknown JIT boundary mode: {mode!r}.")
+
+
+_BOUNDARY_REFERENCES = {"no_barrier_jit": "barrier_jit", "staged_jit": "barrier_jit"}
 
 
 def _timed_call(call: Callable, step: int) -> tuple[float, np.ndarray | tuple]:
@@ -95,19 +128,27 @@ def _measure(
                 median(changed[name]) if changed[name] else None
             )
     comparisons = {name: {"reference": pairs[name], **check} for name, check in checks.items()}
-    return {
-        "timing": timing,
-        "eager_over_jit": timing["eager"]["warm_median_ms"] / timing["jit"]["warm_median_ms"],
-        "comparisons": comparisons,
-    }
+    result = {"timing": timing, "comparisons": comparisons}
+    if "eager" in timing:
+        result["eager_over_jit"] = (
+            timing["eager"]["warm_median_ms"] / timing["jit"]["warm_median_ms"]
+        )
+    if "barrier_jit" in warm:
+        ratios = {}
+        for name, reference in _BOUNDARY_REFERENCES.items():
+            paired = [x / y for x, y in zip(warm[name], warm[reference], strict=True)]
+            ratios[name] = {"median": median(paired), "faster_calls": sum(x < 1.0 for x in paired)}
+        result["paired_warm_ratios_over_barrier_jit"] = ratios
+    return result
 
 
-def _image_call(stages: list, image: jax.Array, jit: bool) -> Callable:
-    compose = Compose(stages, jit_compile=jit)
+def _image_call(compose: Compose, image: jax.Array) -> Callable:
     return lambda _: compose({"image": image})["image"]
 
 
-def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
+def _intensity_report(
+    image: np.ndarray, args: argparse.Namespace, *, boundaries: bool = False
+) -> dict:
     layout = "HWC" if image.ndim == 3 else "DHWC"
     tensor = jax.device_put(image).block_until_ready()
     config = AugmentationConfig(intensity_augmentation=True)
@@ -121,6 +162,20 @@ def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
                     stage.channel_prob = options["channel_prob"] = 1.0
         return stages, settings
 
+    if boundaries:
+        arms = {
+            mode: _image_call(_boundary_compose(recipe()[0], mode), tensor)
+            for mode in ("barrier_jit", *_BOUNDARY_REFERENCES)
+        }
+        return _measure(
+            arms,
+            _BOUNDARY_REFERENCES,
+            args.warmup,
+            args.iterations,
+            image.shape,
+            unchanged_image=image,
+        )
+
     eager_stages, settings = recipe()
     jit_stages, _ = recipe()
     report = {}
@@ -129,8 +184,8 @@ def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
     ):
         name = setting["transform"]
         arms = {
-            "eager": _image_call([eager], tensor, False),
-            "jit": _image_call([jit], tensor, True),
+            "eager": _image_call(Compose([eager]), tensor),
+            "jit": _image_call(Compose([jit], jit_compile=True), tensor),
         }
         pairs = {"jit": "eager"}
         if name in _SHARED_CONTROLS:
@@ -140,7 +195,7 @@ def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
                 shared = _SHARED_CONTROLS[name](
                     "image", input_layout=layout, seed=args.seed + index, **options
                 )
-                arms[key] = _image_call([shared], tensor, compile_enabled)
+                arms[key] = _image_call(Compose([shared], jit_compile=compile_enabled), tensor)
             pairs.update(shared_eager="eager", shared_jit="jit")
         result = _measure(
             arms, pairs, args.warmup, args.iterations, image.shape, unchanged_image=image
@@ -153,8 +208,8 @@ def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
         report[name] = {"implementation": type(eager).__name__, "recipe": setting, **result}
 
     arms = {
-        "eager": _image_call(recipe()[0], tensor, False),
-        "jit": _image_call(recipe()[0], tensor, True),
+        "eager": _image_call(Compose(recipe()[0]), tensor),
+        "jit": _image_call(Compose(recipe()[0], jit_compile=True), tensor),
     }
     report["intensity_compose"] = _measure(
         arms, {"jit": "eager"}, args.warmup, args.iterations, image.shape, unchanged_image=image
@@ -162,8 +217,12 @@ def _intensity_report(image: np.ndarray, args: argparse.Namespace) -> dict:
     return report
 
 
-def _patch_report(patch_size: tuple[int, ...], args: argparse.Namespace) -> dict:
+def _patch_report(
+    patch_size: tuple[int, ...], args: argparse.Namespace, *, boundaries: bool = False
+) -> dict:
     report = {}
+    modes = ("barrier_jit", *_BOUNDARY_REFERENCES) if boundaries else ("eager", "jit")
+    pairs = _BOUNDARY_REFERENCES if boundaries else {"jit": "eager"}
     for intensity in (False, True):
         augmentors = {
             key: AugmentationPipeline(
@@ -171,11 +230,20 @@ def _patch_report(patch_size: tuple[int, ...], args: argparse.Namespace) -> dict
                 patch_size=patch_size,
                 label_ids=_LABEL_IDS,
                 seed=args.seed,
-                jit_compile=jit,
+                jit_compile=key != "eager",
             )
-            for key, jit in (("eager", False), ("jit", True))
+            for key in modes
         }
-        source_shape = augmentors["jit"].initial_patch_size
+        if boundaries:
+            for key in _BOUNDARY_REFERENCES:
+                augmentor = augmentors[key]
+                # Reuse this arm's transform objects so patch-key seeding stays intact.
+                augmentor.transform = _boundary_compose(augmentor.transform.transforms, key)
+                if augmentor.patch_transform is not None:
+                    augmentor.patch_transform = _boundary_compose(
+                        augmentor.patch_transform.transforms, key
+                    )
+        source_shape = augmentors[modes[0]].initial_patch_size
         rng = np.random.default_rng(args.seed)
         image = rng.standard_normal((*source_shape, args.channels), dtype=np.float32)
         label = rng.choice(np.asarray(_LABEL_IDS, dtype=np.int32), size=source_shape)
@@ -188,7 +256,7 @@ def _patch_report(patch_size: tuple[int, ...], args: argparse.Namespace) -> dict
             "source_shape": image.shape,
             **_measure(
                 {key: patch_call(augmentor) for key, augmentor in augmentors.items()},
-                {"jit": "eager"},
+                pairs,
                 args.warmup,
                 args.iterations,
                 (*patch_size, args.channels),
@@ -205,7 +273,9 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--iterations", type=int, default=24)
     parser.add_argument("--seed", type=int, default=12345)
-    parser.add_argument("--suite", choices=("intensity", "patch", "all"), default="all")
+    parser.add_argument(
+        "--suite", choices=("intensity", "patch", "boundaries", "all"), default="all"
+    )
     parser.add_argument(
         "--force-active", action="store_true", help="Force isolated intensity gates."
     )
@@ -239,6 +309,13 @@ def main() -> None:
             report["intensity"] = _intensity_report(image, args)
         if args.suite in ("patch", "all"):
             report["patch"] = _patch_report(patch_size, args)
+        if args.suite == "boundaries":
+            image = np.random.default_rng(args.seed).standard_normal(shape, dtype=np.float32)
+            report["boundaries"] = {
+                "intensity_force_active": args.force_active,
+                "intensity_compose": _intensity_report(image, args, boundaries=True),
+                "patch": _patch_report(patch_size, args, boundaries=True),
+            }
     encoded = json.dumps(report, indent=2, allow_nan=False)
     if args.output is not None:
         args.output.write_text(encoded + "\n", encoding="utf-8")

@@ -635,6 +635,30 @@ materialization, so compare the matched controls in this report rather than
 dividing timings across the two tools. Use `--suite patch` for just the patch
 path, or omit `--suite` to run both.
 
+For the effect of **JIT boundaries on a chain**, run the separate ablation:
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.nnunet_augmentation_jit \
+  --suite boundaries --patch-size 64 64 64 --channels 4 --iterations 50 \
+  --output nnunet-jit-boundaries.json
+```
+
+`barrier_jit` is standard `Compose` on JAX CPU: one compiled callable per
+chain, with an XLA optimization barrier between adjacent transforms.
+`no_barrier_jit` compiles the same chain as one callable without barriers.
+`staged_jit` dispatches one compiled callable per transform and waits only at
+the end of the patch. The arms use fresh transforms with the same seeds and
+preserve nnU-Net's existing split around the crop. No production setting is
+changed. The separate single-transform benchmarks have no adjacent transforms
+and therefore no barrier effects to measure.
+
+The report covers the intensity chain and both patch recipes. Read first-call
+latency and warm p95 separately from the paired warm-time ratios. A ratio below
+1 favors the alternative to the default barrier arm; `faster_calls` counts how
+often it won on the same patch key or intensity seed sequence. Rerun in fresh
+processes before interpreting a small gap. `--force-active` only affects the
+intensity-only chain in this ablation, not the patch recipes.
+
 #### Lazy Gaussian Noise
 
 [Kaggle v44](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/44)
