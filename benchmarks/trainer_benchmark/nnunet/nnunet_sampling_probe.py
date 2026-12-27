@@ -12,6 +12,7 @@ import keras
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_profile import _CONFIGURATION, _SEED
 from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import _array_digest, _batch_arrays
+from benchmarks.trainer_benchmark.nnunet.recipes import SpatialOnlyPipeline
 from medicai.trainers.nnunet import CrossValidationConfig, nnUNetPipeline
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
@@ -27,7 +28,7 @@ def _read(
     work_dir: Path, *, batches: int, probes: int, threads: int, crop_only: bool
 ) -> list[dict[str, str]]:
     keras.utils.set_random_seed(_SEED)
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=not crop_only)
+    pipeline = (SpatialOnlyPipeline if crop_only else nnUNetPipeline)(work_dir)
     transform_context = (
         patch.object(pipeline_module, "AugmentationPipeline", _crop_only)
         if crop_only

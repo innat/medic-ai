@@ -25,6 +25,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_cascade import (
     _case_root,
     _volume,
 )
+from benchmarks.trainer_benchmark.nnunet.recipes import SpatialOnlyPipeline, comparison_plan
 from medicai.trainers.nnunet import (
     CaseRecord,
     CrossValidationConfig,
@@ -69,7 +70,7 @@ def _prepare(
             nib.save(nib.Nifti1Image(mask, source.affine), label)
         cases.append(CaseRecord(case, [_volume(root, case, m) for m in _MODALITIES], label))
     DatasetManifest(task, cases, name="BraTSAugmentationProfile").to_json(pipeline.manifest_file)
-    plan = pipeline.plan(image_resampling=image_resampling)
+    plan = comparison_plan(pipeline, image_resampling)
     if spacing_scale != 1.0:
         # Keep the topology fixed while exercising nonidentity resampling in each arm.
         plan.target_spacing = [step * spacing_scale for step in plan.target_spacing]
@@ -106,7 +107,8 @@ def _matched_augmentor(enabled: bool):
 
 def _profile(work_dir: Path, enabled: bool, batches: int) -> dict:
     keras.utils.set_random_seed(_SEED)
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    pipeline_class = nnUNetPipeline if enabled else SpatialOnlyPipeline
+    pipeline = pipeline_class(work_dir)
     fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
 
     with patch.object(pipeline_module, "AugmentationPipeline", _matched_augmentor(enabled)):

@@ -43,6 +43,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | Script | Purpose |
 | --- | --- |
 | `nnunet_batched_sliding_window.py` | Compare eager/compiled tile calls and dedicated CPU stitching; isolate blending with frozen tile replay. |
+| `nnunet_inference_stages.py` | Run independent upstream, resident forward, transfer, full-window, and GPU TTA checks against a shared preprocessed case. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_resident_step.py` | Measure synchronized forward and update time with matched patches already on the accelerator. |
@@ -77,3 +78,4 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_vote_live.py` | Measure vote candidates in live streams, including input wait and host memory. |
 | `nnunet_resampling_profile.py` | Measure one image resampler in a fresh process, separating setup from warm performance. |
 | `nnunet_spline_reference.py` | Validate the Keras cubic-spline experiment against a scikit-image reference. |
+| `recipes.py` | Isolate spatial-only and linear comparison settings from the public pipeline API. |

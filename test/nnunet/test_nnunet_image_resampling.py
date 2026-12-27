@@ -71,8 +71,9 @@ def test_default_spline_updates_cache_and_prediction_input(tmp_path):
     )
     pipeline = nnUNetPipeline(tmp_path / "work")
     manifest.to_json(pipeline.manifest_file)
-    linear_plan = pipeline.plan(image_resampling="linear")
-    assert linear_plan.image_resampling == "linear"
+    linear_plan = pipeline.plan()
+    assert linear_plan.image_resampling == "cubic_spline"
+    linear_plan.image_resampling = "linear"
     linear_plan.get_configuration("2d").target_spacing = [0.5, 0.5]
     linear_plan.to_json(pipeline.plan_path)
     cache_dir = pipeline.preprocessed_dir / "2d"

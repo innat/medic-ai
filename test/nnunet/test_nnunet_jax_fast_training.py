@@ -17,11 +17,8 @@ from medicai.trainers.nnunet.utils.config import NetworkConfig
 
 @pytest.mark.unit
 def test_fast_training_is_opt_in_and_limited_to_supported_geometry(tmp_path):
-    with pytest.raises(ValueError, match="intensity_augmentation"):
-        nnUNetPipeline(tmp_path, jax_fast_training=True)
-
-    default = nnUNetPipeline(tmp_path, intensity_augmentation=True)
-    fast = nnUNetPipeline(tmp_path, intensity_augmentation=True, jax_fast_training=True)
+    default = nnUNetPipeline(tmp_path)
+    fast = nnUNetPipeline(tmp_path, jax_fast_training=True)
     cfg = NetworkConfig(patch_size=[8, 8, 8], pool_op_kernel_sizes=[[2, 2, 2]])
     assert not default._uses_jax_fast_training("3d_fullres", cfg)
     assert fast._uses_jax_fast_training("3d_fullres", cfg) == (keras.config.backend() == "jax")
@@ -53,7 +50,7 @@ def test_fast_training_records_recipe_and_checkpoint_keeps_native_inference(tmp_
         np.save(label_path, label)
         cases.append(CaseRecord(f"case_{i}", image_path, label_path, "DHW", (1, 1, 1)))
 
-    pipe = nnUNetPipeline(tmp_path, intensity_augmentation=True, jax_fast_training=True)
+    pipe = nnUNetPipeline(tmp_path, jax_fast_training=True)
     task = TaskSpec("binary", ["MR"], {"background": 0, "object": 1})
     DatasetManifest(task, cases, name="Fast3D").to_json(pipe.manifest_file)
     plan = pipe.plan()

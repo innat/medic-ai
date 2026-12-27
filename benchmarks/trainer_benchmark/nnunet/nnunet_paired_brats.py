@@ -499,7 +499,7 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=Non
     from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
 
     trainer_options = {"trainer": trainer} if trainer is not None else {}
-    pipeline = nnUNetPipeline(work, intensity_augmentation=True, **trainer_options)
+    pipeline = nnUNetPipeline(work, **trainer_options)
     DatasetManifest(
         TaskSpec(
             "region_based",
@@ -513,7 +513,7 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=Non
     ).to_json(pipeline.manifest_file)
     start = perf_counter()
     pipeline.analyze().raise_if_errors()
-    plan = pipeline.plan(image_resampling="cubic_spline")
+    plan = pipeline.plan()
     config = plan.configurations[_CONFIG]
     report["native_plan"] = {
         "batch_size": config.batch_size,

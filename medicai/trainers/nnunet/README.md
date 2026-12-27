@@ -263,8 +263,7 @@ After valid raw-data changes, run `plan()` and then `preprocess()` before traini
 | `output_path` | Optional | Model/checkpoint root; defaults to `<input_path>/outputs`. |
 | `manifest_file` | Optional | Manifest path; defaults to `<input_path>/manifest.json`. |
 | `trainer` | Optional | `nnUNetTrainer` subclass or configured recipe instance; defaults to `nnUNetTrainer()`. |
-| `intensity_augmentation` | Optional | Defaults to `None`: full recipe for built-in training. Pass `False` to reproduce a spatial-only run. Custom inputs are unchanged. |
-| `jax_fast_training` | Optional | Defaults to `False`. Opt into the JAX 3D training path below; requires the full intensity recipe. |
+| `jax_fast_training` | Optional | Defaults to `False`. Opt into the JAX 3D training path below. |
 
 ## 4. Plan Configurations
 
@@ -273,10 +272,7 @@ from the fingerprint and the planner's built-in resource heuristic. Inspect the
 result before preprocessing:
 
 ```python
-plan = pipeline.plan(
-    planner=None,  # Optional advanced override; default planner is automatic.
-    image_resampling="cubic_spline",  # Optional; pass "linear" to override.
-)
+plan = pipeline.plan()  # Pass planner=... only to select a different preset.
 print(plan.configurations.keys())
 print(plan.selected_configuration)
 ```
@@ -286,10 +282,9 @@ print(plan.selected_configuration)
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `planner` | `None` | Omit for the plain `nnUNetPlanner`, or choose `"nnUNetPlannerResEncM"`, `"nnUNetPlannerResEncL"`, or `"nnUNetPlannerResEncXL"` for a residual encoder. |
-| `image_resampling` | `"cubic_spline"` | Prefiltered order-3 interpolation for normalized input images, with edge extension and intensity clipping. Pass `"linear"` for the former recipe. |
-
-This setting is saved in the plan and shared by training and prediction
-preprocessing. It does not change label interpolation or prediction export.
+New plans use prefiltered cubic spline for normalized input images. This recipe
+is saved in the plan and shared by training and prediction preprocessing. It
+does not change label interpolation or prediction export.
 Existing plans keep their recipe when loaded; plans without this field use
 linear interpolation. Keep the original plan and cache when resuming a run.
 
@@ -1182,10 +1177,9 @@ the spatial warp and final crop, the image-only recipe
 applies noise, blur, multiplicative brightness, contrast, simulated low
 resolution, and inverted and regular gamma, in that order. Labels and cascade
 priors only receive the joint spatial transforms. Validation and prediction
-are unchanged, and custom training inputs manage their own augmentation. Keep
-the same recipe on resume. For an older spatial-only run, reopen the pipeline
-with `intensity_augmentation=False`. To switch recipes, start a new run in a
-different `output_path` rather than resuming an incompatible checkpoint.
+are unchanged, and custom training inputs manage their own augmentation.
+Resume pre-release spatial-only runs with the MedicAI revision that created
+them. Start a new run in a different `output_path` to use the full recipe.
 
 For datasets that use masked normalization, preprocessing saves the spatial
 mask it used for normalization. Patch sampling warps and mirrors it with the

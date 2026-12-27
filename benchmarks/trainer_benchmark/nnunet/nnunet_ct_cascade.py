@@ -1,6 +1,8 @@
 """Verify the nnU-Net cascade on whole CT volumes, not segmentation quality."""
 
 import argparse
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from shutil import copyfile
 from time import perf_counter
@@ -19,6 +21,7 @@ from medicai.trainers.nnunet import (
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.preprocessing import hash_source_file
+from medicai.trainers.nnunet.transforms import AugmentationConfig
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,
@@ -46,6 +49,15 @@ def _empty_workspace(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if any(path.iterdir()):
         raise ValueError(f"Use an empty smoke-test workspace: {path}.")
+
+
+class SpatialOnlyCTPipeline(nnUNetPipeline):
+    """Keep this standalone runner's spatial comparison usable from a wheel."""
+
+    def _training_augmentation_config(self, ignore_class_ids: Sequence[int]) -> AugmentationConfig:
+        return replace(
+            super()._training_augmentation_config(ignore_class_ids), intensity_augmentation=False
+        )
 
 
 class _EpochTimer(keras.callbacks.Callback):
@@ -187,7 +199,7 @@ def _probe(work_dir: Path, configuration: str = _LOWRES) -> dict:
     """Check one augmented batch without building a model."""
     setup = load_json(work_dir / "prepare_report.json")
     enabled = setup["intensity_augmentation"]
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    pipeline = (nnUNetPipeline if enabled else SpatialOnlyCTPipeline)(work_dir)
     keras.utils.set_random_seed(42)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     config = plan.get_configuration(configuration)
@@ -247,7 +259,7 @@ def _fit_lowres(work_dir: Path) -> dict:
             "Run the augmented-batch probe successfully before training native patches."
         )
     enabled = setup["intensity_augmentation"]
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    pipeline = (nnUNetPipeline if enabled else SpatialOnlyCTPipeline)(work_dir)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     cv = _folds(setup["train_cases"])
     pipeline.set_configuration(_LOWRES)
@@ -291,7 +303,7 @@ def _fit_cascade(work_dir: Path, handoff: dict) -> dict:
     if setup["planned"] and not (work_dir / "probe-cascade_report.json").is_file():
         raise ValueError("Run the augmented cascade batch probe before fitting the cascade.")
     enabled = setup["intensity_augmentation"]
-    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    pipeline = (nnUNetPipeline if enabled else SpatialOnlyCTPipeline)(work_dir)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     pipeline.set_configuration(_CASCADE)
     if not setup["planned"]:

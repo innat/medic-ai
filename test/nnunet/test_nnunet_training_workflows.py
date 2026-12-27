@@ -7,6 +7,7 @@ import keras
 import numpy as np
 import pytest
 
+from benchmarks.trainer_benchmark.nnunet.recipes import SpatialOnlyPipeline, comparison_plan
 from medicai.trainers.nnunet import (
     CaseRecord,
     CrossValidationConfig,
@@ -129,16 +130,16 @@ def _fixture_pipeline(
 
     def open_pipeline(*, intensity_augmentation=False, output_path=None):
         kwargs = {} if trainer_factory is None else {"trainer": trainer_factory()}
-        return nnUNetPipeline(
+        pipeline_class = nnUNetPipeline if intensity_augmentation else SpatialOnlyPipeline
+        return pipeline_class(
             input_path=tmp_path,
             output_path=output_path or tmp_path / "models",
-            intensity_augmentation=intensity_augmentation,
             **kwargs,
         )
 
     pipeline = open_pipeline()
     pipeline.analyze().raise_if_errors()
-    plan = pipeline.plan(image_resampling=image_resampling)
+    plan = comparison_plan(pipeline, image_resampling)
     config = plan.configurations[configuration]
     if target_spacing is not None:
         config.target_spacing = target_spacing
@@ -154,6 +155,18 @@ def _fixture_pipeline(
     report = pipeline.preprocess(configurations=configuration, num_workers=1)
     assert report["configurations"][configuration]["processed_cases"] == [c.id for c in cases]
     return open_pipeline, config, CrossValidationConfig(n_folds=len(cases))
+
+
+@pytest.mark.unit
+def test_pipeline_rejects_the_retired_intensity_override(tmp_path):
+    with pytest.raises(TypeError, match="intensity_augmentation"):
+        nnUNetPipeline(tmp_path, intensity_augmentation=False)
+
+
+@pytest.mark.unit
+def test_pipeline_rejects_the_retired_resampling_override(tmp_path):
+    with pytest.raises(TypeError, match="image_resampling"):
+        nnUNetPipeline(tmp_path).plan(image_resampling="linear")
 
 
 @pytest.mark.integration

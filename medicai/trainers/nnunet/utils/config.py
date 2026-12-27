@@ -491,18 +491,7 @@ class TrainingConfig:
 
     @classmethod
     def from_json(cls, path):
-        data = load_json(path)
-        # TODO(release-cleanup): Remove the obsolete-key shim once training
-        # configs from pre-release runs are no longer replayed.
-        for legacy_key in (
-            "use_mixed_precision",
-            "use_wandb",
-            "wandb_project",
-            "wandb_run_name",
-            "early_stopping_patience",
-        ):
-            data.pop(legacy_key, None)
-        return cls(**data)
+        return cls(**load_json(path))
 
 
 def load_json(path):

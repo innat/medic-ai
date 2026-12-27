@@ -10,6 +10,7 @@ import keras
 import nibabel as nib
 import numpy as np
 
+from benchmarks.trainer_benchmark.nnunet.recipes import comparison_plan
 from medicai.trainers.nnunet import (
     CaseRecord,
     CrossValidationConfig,
@@ -94,7 +95,7 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
     pipeline = nnUNetPipeline(work_dir)
     manifest.to_json(pipeline.manifest_file)
     pipeline.analyze().raise_if_errors()
-    plan = pipeline.plan(image_resampling=image_resampling)
+    plan = comparison_plan(pipeline, image_resampling)
     pipeline.set_configuration(_CONFIGURATION)
     network = plan.get_configuration(_CONFIGURATION)
     assert plan.uses_separate_coarse_axis(_CONFIGURATION)

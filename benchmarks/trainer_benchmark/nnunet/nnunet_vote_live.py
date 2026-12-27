@@ -111,7 +111,7 @@ def _profile_loader(work: Path, *, candidate: bool, pace: float) -> dict:
         )
     keras.utils.set_random_seed(_SEED)
     keras.mixed_precision.set_global_policy("mixed_float16")
-    pipeline = nnUNetPipeline(work, intensity_augmentation=True)
+    pipeline = nnUNetPipeline(work)
     cases = DatasetManifest.from_json(pipeline.manifest_file).cases
     cv = CrossValidationConfig(splits=_folds([case.id for case in cases]))
     build = pipeline_module.build_pygrain_dataset

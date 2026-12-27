@@ -45,7 +45,7 @@ def main() -> None:
         parser.error("Run on JAX CPU with nonnegative sampler indices.")
 
     keras.mixed_precision.set_global_policy("mixed_float16")
-    pipeline = nnUNetPipeline(args.work_dir, intensity_augmentation=True)
+    pipeline = nnUNetPipeline(args.work_dir)
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
     folds = CrossValidationConfig(splits=_folds([case.id for case in manifest.cases]))
     datasets = []

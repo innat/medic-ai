@@ -19,6 +19,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_profile import (
 )
 from benchmarks.trainer_benchmark.nnunet.nnunet_cascade import _FoldAudit, _verify_export
 from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import BatchTrace, replay_dataset
+from benchmarks.trainer_benchmark.nnunet.recipes import SpatialOnlyPipeline
 from medicai.trainers.nnunet import (
     CrossValidationConfig,
     DatasetManifest,
@@ -91,7 +92,8 @@ def _run(
     keras.mixed_precision.set_global_policy(
         "mixed_float16" if device.platform == "gpu" else "float32"
     )
-    pipeline = nnUNetPipeline(work_dir, output_path=output_dir, intensity_augmentation=enabled)
+    pipeline_class = nnUNetPipeline if enabled else SpatialOnlyPipeline
+    pipeline = pipeline_class(work_dir, output_path=output_dir)
     pipeline.set_configuration(_CONFIGURATION)
     fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
     manifest = DatasetManifest.from_json(pipeline.manifest_file)

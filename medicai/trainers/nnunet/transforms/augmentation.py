@@ -82,8 +82,8 @@ class AugmentationPipeline:
         previous_stage_ids: tuple[int, ...] | None = None,
         *,
         center_output: bool = False,
-        # TODO(release-cleanup): Fold this experimental vote gate into the JAX
-        # fast-path decision or remove it if the native path wins.
+        # The JAX fast-training recipe selects this vote; native training uses
+        # the reference implementation unless a benchmark opts in explicitly.
         shared_neighbor_vote: bool = False,
     ):
         if config is None:

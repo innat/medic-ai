@@ -79,7 +79,6 @@ from medicai.trainers.nnunet.transforms import (
 )
 from medicai.trainers.nnunet.transforms.spatial.axes import dummy_2d_axes
 from medicai.trainers.nnunet.utils.config import (
-    _DEFAULT_IMAGE_RESAMPLING,
     _LEGACY_NORMALIZATION_VERSION,
     DatasetFingerprint,
     NetworkConfig,
@@ -113,7 +112,6 @@ class nnUNetPipeline:
         manifest_file: str | Path | None = None,
         trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
         *,
-        intensity_augmentation: bool | None = None,
         # TODO(release-cleanup): Drop the public benchmark switch after deciding
         # whether to select the fast path internally or keep the native path alone.
         jax_fast_training: bool = False,
@@ -125,24 +123,13 @@ class nnUNetPipeline:
             output_path: Output directory. Defaults to ``input_path / "outputs"``.
             manifest_file: Manifest path. Defaults to ``input_path / "manifest.json"``.
             trainer: Trainer subclass or a model-free trainer recipe instance.
-            intensity_augmentation: ``None`` (default) uses the full image-only
-                recipe for built-in training inputs and leaves custom inputs alone.
-                ``False`` uses the spatial-only built-in recipe, for example to
-                resume an older run. ``True`` requires built-in training inputs.
-                Masked modalities require a cache with normalization masks.
             jax_fast_training: Use the shuffle decoder and shared label voting
-                on JAX with supported 3D full-resolution plans. Requires
-                the full intensity recipe and the built-in network hook.
+                on JAX with supported 3D full-resolution plans and the built-in network hook.
                 Unsupported plans and backends keep their native training path.
         """
-        if intensity_augmentation is not None and not isinstance(intensity_augmentation, bool):
-            raise TypeError("intensity_augmentation must be a boolean or None.")
         if not isinstance(jax_fast_training, bool):
             raise TypeError("jax_fast_training must be a boolean.")
-        if jax_fast_training and intensity_augmentation is False:
-            raise ValueError("jax_fast_training requires the full intensity augmentation recipe.")
 
-        self._intensity_augmentation = intensity_augmentation
         self._jax_fast_training = jax_fast_training
         self.input_path = Path(input_path)
         self.output_path = Path(output_path) if output_path else self.input_path / "outputs"
@@ -485,14 +472,7 @@ class nnUNetPipeline:
         fingerprint.to_json(self.fingerprint_path)
         return fingerprint
 
-    def plan(
-        self,
-        planner: str | None = None,
-        *,
-        # TODO(release-cleanup): Remove the public linear comparison override once
-        # cubic is signed off; preserve the stored recipe for artifact validation.
-        image_resampling: str = _DEFAULT_IMAGE_RESAMPLING,
-    ) -> nnUNetPlan:
+    def plan(self, planner: str | None = None) -> nnUNetPlan:
         """Derive and save every suitable configuration for this dataset.
 
         Preprocessing caches all planned configurations by default. Planning
@@ -501,12 +481,6 @@ class nnUNetPipeline:
 
         Args:
             planner: Registered planner name. Defaults to ``"nnUNetPlanner"``.
-            image_resampling: ``"cubic_spline"`` (default) or ``"linear"`` for
-                resampling normalized images during preprocessing and prediction.
-                Cubic spline clips to the input intensity range and uses
-                nearest-neighbor sampling along a separate coarse axis. It does
-                not change label or prediction-probability interpolation.
-                Loading a saved plan retains its interpolation policy.
 
         Returns:
             The saved plan, including the image interpolation recipe. Run
@@ -532,7 +506,7 @@ class nnUNetPipeline:
             ) from exc
         # TODO: Add backend/device-aware memory estimation when reliable
         # discovery is available across GPU, TPU, and other accelerators.
-        planner_instance = planner_class(fingerprint=fp, image_resampling=image_resampling)
+        planner_instance = planner_class(fingerprint=fp)
         plan = planner_instance.plan()
         plan.regions = manifest.task.regions
         plan.regions_class_order = manifest.task.regions_class_order
@@ -686,6 +660,11 @@ class nnUNetPipeline:
             DatasetFingerprint.from_json(self.fingerprint_path),
         )
 
+    def _training_augmentation_config(self, ignore_class_ids: Sequence[int]) -> AugmentationConfig:
+        return AugmentationConfig(
+            intensity_augmentation=True, label_fill_value=padding_label_id(ignore_class_ids)
+        )
+
     def _build_datasets(
         self,
         plan,
@@ -816,9 +795,9 @@ class nnUNetPipeline:
         if num_threads < 1:
             raise ValueError("num_threads must be positive.")
 
-        intensity_augmentation = self._intensity_augmentation is not False
+        augmentation_config = self._training_augmentation_config(plan.ignore_class_ids)
         mask_channels = ()
-        if intensity_augmentation:
+        if augmentation_config.intensity_augmentation:
             fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
             mask_channels = tuple(
                 index
@@ -830,10 +809,7 @@ class nnUNetPipeline:
         else:
             label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
         augmentor = AugmentationPipeline(
-            AugmentationConfig(
-                intensity_augmentation=intensity_augmentation,
-                label_fill_value=padding_label_id(plan.ignore_class_ids),
-            ),
+            augmentation_config,
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
             seed=seed,
@@ -1073,8 +1049,6 @@ class nnUNetPipeline:
             raise ValueError("resume must be a boolean.")
         if x is not None and self._jax_fast_training:
             raise ValueError("jax_fast_training requires the built-in training patch stream.")
-        if x is not None and self._intensity_augmentation is True:
-            raise ValueError("intensity_augmentation requires the built-in training patch stream.")
 
         # Every fold gets a fresh model and compile-time state. The plan and
         # preprocessed cache are reusable, but optimizer/loss/metric objects

@@ -251,7 +251,7 @@ def _medicai(args, root: Path, batches: list, report: dict) -> None:
     keras.utils.set_random_seed(args.seed)
     keras.mixed_precision.set_global_policy("mixed_float16")
     start = perf_counter()
-    pipeline = nnUNetPipeline(root / "source", intensity_augmentation=True)
+    pipeline = nnUNetPipeline(root / "source")
     pipeline.set_configuration(_CONFIG)
     disable_metrics = args.stage == "medicai_no_metrics"
     pipeline.compile(jit_compile=True, **({"metrics": []} if disable_metrics else {}))

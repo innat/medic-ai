@@ -121,6 +121,27 @@ def trace_windows(predict) -> dict:
     }
 
 
+def save_window_fixture(predictor, image: np.ndarray, provenance: dict, work: Path) -> None:
+    """Save the exact upstream preprocessed tensor and its planned network settings."""
+    cfg = predictor.configuration_manager
+    arch = cfg.network_arch_init_kwargs
+    task = predictor.dataset_json
+    heads = predictor.label_manager.num_segmentation_heads
+    _write_json(
+        work / "input.json",
+        {
+            **provenance,
+            "patch_size": cfg.patch_size,
+            "spacing": list(cfg.spacing),
+            "mirror_axes": list(predictor.allowed_mirroring_axes or ()),
+            "architecture": arch,
+            "n_classes": heads,
+            "regions_class_order": task["regions_class_order"],
+        },
+    )
+    np.save(work / "input.npy", np.ascontiguousarray(np.moveaxis(image, 0, -1)))
+
+
 def run_upstream(args: argparse.Namespace) -> dict:
     """Preprocess upstream once and save the exact tensor used by all arms."""
     import torch
@@ -128,21 +149,7 @@ def run_upstream(args: argparse.Namespace) -> dict:
     predictor, image, provenance = load_frozen_case(args.artifacts, args.dataset_root, args.device)
     predictor.network.to(predictor.device).eval()
     source = torch.from_numpy(np.ascontiguousarray(image, dtype=np.float32))
-    cfg = predictor.configuration_manager
-    arch = cfg.network_arch_init_kwargs
-    task = predictor.dataset_json
-    heads = predictor.label_manager.num_segmentation_heads
-    _write_json(
-        args.work / "input.json",
-        {
-            **provenance,
-            "patch_size": cfg.patch_size,
-            "architecture": arch,
-            "n_classes": heads,
-            "regions_class_order": task["regions_class_order"],
-        },
-    )
-    np.save(args.work / "input.npy", np.ascontiguousarray(np.moveaxis(image, 0, -1)))
+    save_window_fixture(predictor, image, provenance, args.work)
 
     def memory_stats():
         return {
