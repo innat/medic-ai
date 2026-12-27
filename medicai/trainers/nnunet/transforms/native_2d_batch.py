@@ -1,4 +1,4 @@
-"""Experimental CPU batch dispatch for native 2D nnU-Net augmentation on JAX."""
+"""CPU batch dispatch for native 2D nnU-Net augmentation on JAX."""
 
 import keras
 import numpy as np

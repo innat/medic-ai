@@ -881,6 +881,7 @@ class nnUNetPipeline:
                 previous_stage=previous_stage,
                 regions=manifest.regions,
                 properties_dirname=plan.preprocessed_properties_dirname,
+                source_spatial_dims=len(plan.transpose_forward),
             )
             return build_pygrain_dataset(
                 patch_dataset,
@@ -960,6 +961,8 @@ class nnUNetPipeline:
         Batch size is fixed by the selected plan. The sampler exposes the
         nnU-Net training iteration count as its finite epoch length. The
         selected configuration must already have a preprocessed cache.
+        On JAX, native 2D training batches are augmented after stacking;
+        volumes and slices from volumes retain per-patch augmentation.
 
         Args:
             split: ``"train"`` for augmented patches or ``"validation"`` for

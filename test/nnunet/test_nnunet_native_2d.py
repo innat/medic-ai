@@ -1,5 +1,6 @@
 import json
 
+import keras
 import numpy as np
 import pytest
 
@@ -96,11 +97,24 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     cv = CrossValidationConfig(
         splits=[{"train": [c.id for c in cases if c != val], "val": [val.id]} for val in cases]
     )
+    streams = []
+    build_stream = pipeline_module.build_pygrain_dataset
+
+    def record_augmentation(dataset, **kwargs):
+        streams.append((dataset.augment, dataset._batch_augmentor is not None))
+        return build_stream(dataset, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "build_pygrain_dataset", record_augmentation)
+    use_batch_augmentor = keras.config.backend() == "jax"
     images, targets = next(iter(reopened.dataset(cross_validation=cv)))
+    assert streams == [(True, use_batch_augmentor)]
     assert images.shape == (2, *network.patch_size, channels)
     assert targets["final"].shape == (2, *network.patch_size, 3 if packed else 1)
     reopened.compile(jit_compile=False)
     history = reopened.train(cross_validation=cv, epochs=1, verbose=0)
+    assert (True, use_batch_augmentor) in streams[1:]
+    assert (False, False) in streams[1:]
+    assert (False, True) not in streams
     assert np.isfinite(history["val_loss"]).all()
     assert (
         reopened.load_model(checkpoint="final").nnunet_output_spec["channels"]["final"]

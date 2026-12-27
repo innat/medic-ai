@@ -8,13 +8,13 @@ from medicai.trainers.nnunet.sampling.dataset import build_pygrain_dataset, nnUN
 from medicai.trainers.nnunet.transforms.augmentation import AugmentationConfig, AugmentationPipeline
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
-pytestmark = [
-    pytest.mark.unit,
-    pytest.mark.skipif(keras.config.backend() != "jax", reason="Native 2D batching requires JAX"),
-]
+pytestmark = pytest.mark.unit
+requires_jax = pytest.mark.skipif(
+    keras.config.backend() != "jax", reason="Native 2D batching requires JAX"
+)
 
 
-def make_dataset(tmp_path, *, batched, intensity=False, volume=False, task_type="region_based"):
+def make_dataset(tmp_path, *, intensity=False, volume=False, task_type="region_based", jit=None):
     shape = (3, 18, 20) if volume else (18, 20)
     image = np.random.default_rng(7).uniform(0.0, 1.0, (*shape, 2)).astype(np.float32)
     label = np.zeros(shape, dtype=np.int32)
@@ -33,10 +33,10 @@ def make_dataset(tmp_path, *, batched, intensity=False, volume=False, task_type=
         config,
         patch_size=(16, 16),
         seed=41,
+        jit_compile=jit,
         label_ids=(0, 1, 4, 9),
         normalization_mask_channels=(0,),
     )
-    kwargs = {"batch_augmentation": True} if batched else {}
     return nnUNetDataset(
         [case],
         batch_size=3,
@@ -48,16 +48,19 @@ def make_dataset(tmp_path, *, batched, intensity=False, volume=False, task_type=
         task_type=task_type,
         regions=((1, 4), (4,)) if task_type == "region_based" else (),
         ignore_class_ids=(9,),
-        **kwargs,
+        source_spatial_dims=len(shape),
     )
 
 
 @pytest.mark.parametrize("intensity", [False, True], ids=["spatial", "full-intensity"])
 @pytest.mark.parametrize("task_type", ["multi_class", "region_based"])
+@requires_jax
 def test_native_2d_batched_augmentation_preserves_keyed_patches(tmp_path, intensity, task_type):
     kwargs = dict(intensity=intensity, task_type=task_type)
-    baseline = make_dataset(tmp_path, batched=False, **kwargs)
-    batched = make_dataset(tmp_path, batched=True, **kwargs)
+    baseline = make_dataset(tmp_path, **kwargs)
+    baseline._batch_augmentor = None
+    batched = make_dataset(tmp_path, **kwargs)
+    assert batched._batch_augmentor is not None
     for index in range(3):
         expected_image, expected_targets = baseline[index]
         image, targets = batched[index]
@@ -69,9 +72,10 @@ def test_native_2d_batched_augmentation_preserves_keyed_patches(tmp_path, intens
             np.testing.assert_array_equal(targets[key], expected_targets[key])
 
 
+@requires_jax
 def test_native_2d_batched_augmentation_keeps_grain_reproducibility(tmp_path):
     pytest.importorskip("grain")
-    dataset = make_dataset(tmp_path, batched=True)
+    dataset = make_dataset(tmp_path)
     settings = dict(shuffle=True, seed=27, num_epochs=2, prefetch_buffer_size=2)
     baseline = list(build_pygrain_dataset(dataset, num_threads=1, **settings))
     replay = list(build_pygrain_dataset(dataset, num_threads=2, start_epoch=1, **settings))
@@ -82,7 +86,16 @@ def test_native_2d_batched_augmentation_keeps_grain_reproducibility(tmp_path):
         np.testing.assert_array_equal(targets["final"], expected_targets["final"])
 
 
-def test_native_2d_batch_augmentation_rejects_slices_from_volumes(tmp_path):
-    dataset = make_dataset(tmp_path, batched=True, volume=True)
-    with pytest.raises(ValueError, match="requires native 2D"):
-        dataset[0]
+def test_native_2d_batch_augmentation_is_not_selected_for_volumetric_sources(tmp_path):
+    dataset = make_dataset(tmp_path, volume=True)
+    assert dataset._batch_augmentor is None
+
+
+@pytest.mark.parametrize("jit", [None, False], ids=["backend-default", "eager"])
+def test_native_2d_batch_augmentation_requires_jax_jit(tmp_path, jit):
+    dataset = make_dataset(tmp_path, jit=jit)
+    expected = jit is None and keras.config.backend() == "jax"
+    assert (dataset._batch_augmentor is not None) == expected
+    images, targets = dataset[0]
+    assert images.shape == (3, 16, 16, 2)
+    assert targets["final"].shape == (3, 16, 16, 3)

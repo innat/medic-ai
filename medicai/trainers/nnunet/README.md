@@ -778,6 +778,11 @@ plan/sampler, not user arguments.
 Training patch augmentation runs on CPU. nnU-Net compiles its transform
 chain by default on JAX and uses eager transforms on TensorFlow and Torch.
 This is separate from the model's `compile(jit_compile=...)` option.
+For native 2D datasets on JAX, nnU-Net stacks `HWC` training patches into
+`BHWC` and augments the batch in one JIT call. Each patch keeps its own random
+draws, shared with its label and mask. Slices sampled from 3D volumes, full 3D
+patches (including dummy-2D), and non-JAX backends use per-patch augmentation.
+Validation patches are not augmented.
 Rotation and scaling are selected independently per patch. If both are
 selected, one resampling pass applies the combined operation. If neither is
 selected, only flips and the final crop run. TensorFlow augmentation stays
@@ -787,8 +792,8 @@ When JAX JIT and intensity augmentation are enabled for a supported
 `3d_fullres` plan, the spatial affine samples only the final patch's
 output coordinates from the full enlarged source crop. It keeps the
 same interpolation and categorical voting. TensorFlow, Torch, 2D,
-dummy-2D, cascades, and spatial-only recipes still use the original
-path. The active output path is tracked in run metadata; resume an
+dummy-2D, cascades, and spatial-only recipes still warp the full sampled
+patch before cropping. The active output path is tracked in run metadata; resume an
 interrupted run with the same augmentation recipe.
 
 Binary and sparse multiclass targets are `int32` batches with one trailing

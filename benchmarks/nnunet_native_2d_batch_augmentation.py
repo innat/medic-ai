@@ -48,7 +48,7 @@ def make_dataset(directory: Path, args: argparse.Namespace) -> nnUNetDataset:
         case = directory / f"case_{i}.npz"
         np.savez(case, image=image, label=label, normalization_mask=label > 0)
         cases.append(case)
-    return nnUNetDataset(
+    dataset = nnUNetDataset(
         cases,
         batch_size=args.batch_size,
         patch_size=augmentor.initial_patch_size,
@@ -57,8 +57,12 @@ def make_dataset(directory: Path, args: argparse.Namespace) -> nnUNetDataset:
         train_cfg=TrainingConfig(iters_per_epoch=args.batches, deep_supervision=False),
         net_cfg=None,
         case_cache_size=len(cases),
-        batch_augmentation=args.mode == "batch",
+        source_spatial_dims=2,
     )
+    if args.mode == "patch":
+        # Use the per-patch reference without exposing a pipeline option.
+        dataset._batch_augmentor = None
+    return dataset
 
 
 class FitBatchCount(keras.metrics.Metric):

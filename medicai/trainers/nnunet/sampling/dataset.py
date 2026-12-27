@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, Sequence
 
+import keras
 import numpy as np
 
 from medicai.trainers.nnunet.cascade_priors import append_previous_stage, load_previous_stage
@@ -59,8 +60,9 @@ class nnUNetDataset:
             channels are generated after the spatial warp, with a trailing
             valid-voxel channel if ignore IDs are configured.
         properties_dirname: Planned directory containing per-case sampling metadata.
-        batch_augmentation: Experimental JAX mode for native 2D training only.
-            Stack sampled patches before dispatching augmentation in one CPU JIT call.
+        source_spatial_dims: Rank of the source cases from the plan, not the patch rank.
+            Native 2D training stacks patches before JAX JIT augmentation. If the
+            source rank is unknown, keep the per-patch path.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
@@ -86,8 +88,7 @@ class nnUNetDataset:
         regions: Sequence[Sequence[int]] = (),
         properties_dirname: str = "properties",
         *,
-        # TODO(release-cleanup): Choose an internal native 2D policy after matched GPU fits.
-        batch_augmentation: bool = False,
+        source_spatial_dims: int | None = None,
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -132,9 +133,13 @@ class nnUNetDataset:
             raise ValueError("Region-based patch sampling requires ordered region definitions.")
 
         self._batch_augmentor = None
-        if batch_augmentation:
-            if not augment or not isinstance(augmentor, AugmentationPipeline):
-                raise ValueError("Batch augmentation requires the nnU-Net training augmentor.")
+        if (
+            source_spatial_dims == len(self.patch_size) == 2
+            and augment
+            and isinstance(augmentor, AugmentationPipeline)
+            and augmentor.transform.jit_compile
+            and keras.config.backend() == "jax"
+        ):
             self._batch_augmentor = Native2DBatchAugmentor(augmentor, self.final_patch_size)
 
         self.properties_map = {}

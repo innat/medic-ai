@@ -3149,8 +3149,10 @@ the opt-in.
 Run `benchmarks.nnunet_native_2d_batch_augmentation` with `KERAS_BACKEND=jax`
 in a fresh process for each `--mode patch` and `--mode batch`, with optional
 `--intensity`. Both paths augment on the CPU. The batch path uses a compiled
-loop with per-patch random seeds, not a vectorized warp. It does not support
-volumes or 2D slices sampled from volumes, and is not enabled by the pipeline.
+loop with per-patch random seeds, not a vectorized warp. It is the pipeline
+default for native 2D JAX training; volumes and 2D slices sampled from
+volumes still use the per-patch path. `--mode patch` selects the benchmark
+reference, not a pipeline option.
 
 Local Windows CPU probe: three synthetic RGB cases, batch size 8, two Grain
 readers with prefetch 2, three warm epochs of 24 batches per arm. The last
@@ -3191,6 +3193,6 @@ Both pairs matched the sampled target checksums and processed all 256
 batches per arm. Applied updates matched by epoch: `[61, 63, 64, 64]`
 for spatial and `[62, 64, 64, 64]` for full intensity. Losses were close,
 not bit-identical. Warm fit time fell by 57% and 29%, with roughly 43 and
-200 MiB more peak loader RSS. Keep the experiment opt-in until representative
-native 2D data confirm the speed and host memory tradeoff. This run says
-nothing about volumetric or slice-from-volume augmentation.
+200 MiB more peak loader RSS. The speed and host memory tradeoff on
+representative real native 2D data is still open. This run does not measure
+volumetric or slice-from-volume augmentation.
