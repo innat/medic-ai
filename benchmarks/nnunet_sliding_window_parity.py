@@ -141,7 +141,7 @@ def compare_sliding_window(predictor: Any, image: np.ndarray, *, atol: float = 1
     }
 
 
-def run_frozen_case(artifacts: Path, dataset_root: Path, output: Path, device: str) -> dict:
+def load_frozen_case(artifacts: Path, dataset_root: Path, device: str) -> tuple[Any, Any, dict]:
     """Restore a trusted upstream fold and preprocess its reserved BraTS case once."""
     import torch
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
@@ -187,7 +187,7 @@ def run_frozen_case(artifacts: Path, dataset_root: Path, output: Path, device: s
         predictor.configuration_manager,
         predictor.dataset_json,
     )
-    report = {
+    provenance = {
         "upstream_version": version("nnunetv2"),
         "case_id": case,
         "fold": run["fold"],
@@ -195,8 +195,14 @@ def run_frozen_case(artifacts: Path, dataset_root: Path, output: Path, device: s
         "checkpoint_sha256": run["checkpoint"]["sha256"],
         "preprocessed_shape_cdhw": image.shape,
         "preprocessed_sha256": hashlib.sha256(np.ascontiguousarray(image)).hexdigest(),
-        **compare_sliding_window(predictor, image),
     }
+    return predictor, image, provenance
+
+
+def run_frozen_case(artifacts: Path, dataset_root: Path, output: Path, device: str) -> dict:
+    """Compare both stitchers on the replayed fold and write the audit report."""
+    predictor, image, provenance = load_frozen_case(artifacts, dataset_root, device)
+    report = {**provenance, **compare_sliding_window(predictor, image)}
     _write_json(output, report)
     return report
 

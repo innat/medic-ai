@@ -48,6 +48,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify native-plan Lung CT capacity with all seven intensity stages recorded, separate loader and fit memory probes, and cache-free export on one T4 (v3).
 - [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
+- [ ] Measure dedicated CPU stitching with batched GPU forwards against one-tile MedicAI and native upstream inference before selecting a default.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
 Distributed training, automatic hardware memory probing, and importing upstream

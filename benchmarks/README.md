@@ -228,6 +228,23 @@ The local two-head synthetic fixture passed with six overlapping tiles and
 asymmetric padding. Mirroring, fold aggregation, and throughput are outside
 this probe.
 
+#### Batched Window Timing
+
+`benchmarks.nnunet_batched_sliding_window` times the existing one-tile path
+and a dedicated CPU stitcher with one, two, or four tiles per JAX model call.
+All arms use the same upstream-preprocessed held-out BraTS case, tile geometry,
+Gaussian weights, and no mirroring. The JAX arms reload the same deterministic
+full-width MedicAI weights (untrained); the upstream timing arm reuses the
+trained upstream checkpoint. Only the JAX arms are a same-model speed and
+logit comparison. The upstream timing is a reference, not a quality comparison.
+
+Use a fresh process per arm. `upstream` prepares the shared tensor and times
+native inference; `seed` saves the MedicAI weights; `baseline` writes reference
+logits; `batch_1`, `batch_2`, and `batch_4` compare against them. Timed passes
+report the first volume, warm repeats, and sampled GPU/host memory. A separate
+diagnostic pass checks the JAX logit device and times forward/input staging,
+transfer, and dedicated blending. The default inference path is unchanged.
+
 ## How to run
 
 **Option 1**: `cli`

@@ -2,9 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from itertools import combinations, product
-from math import ceil
 from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal
@@ -12,7 +10,6 @@ from typing import Any, Literal
 import nibabel as nib
 import numpy as np
 from keras import ops
-from scipy.ndimage import gaussian_filter
 from scipy.special import expit, softmax
 
 from medicai.trainers.nnunet.metadata.manifest import _ARRAY_SUFFIXES, load_sidecar_spacing
@@ -21,6 +18,7 @@ from medicai.trainers.nnunet.preprocessing import (
     load_image_channels,
     normalize_and_resample_images,
 )
+from medicai.trainers.nnunet.sliding_window import gaussian_tile_weights, window_starts
 from medicai.trainers.nnunet.transforms.spatial.axes import validate_mirror_axes
 from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
 from medicai.trainers.nnunet.transforms.spatial.resampling import resize_spatial, select_coarse_axis
@@ -308,35 +306,21 @@ class FinalOutputPredictor:
             outputs = outputs[names.index("final")]
         return ops.stop_gradient(ops.cast(outputs, "float32"))
 
-    def predict(self, x: np.ndarray, verbose: int = 0) -> np.ndarray:
+    def predict_tensor(self, x: Any) -> Any:
+        """Return the final-head scores before converting to NumPy."""
         if not self._flip_groups:
-            return ops.convert_to_numpy(self._predict_head(x))
+            return self._predict_head(x)
 
         x = ops.convert_to_tensor(x)
         prediction = self._predict_head(x)
         for axes in self._flip_groups:
             mirrored = self._predict_head(ops.flip(x, axis=axes))
             prediction = prediction + ops.flip(mirrored, axis=axes)
-        return ops.convert_to_numpy(prediction / (len(self._flip_groups) + 1))
+        return prediction / (len(self._flip_groups) + 1)
 
-
-def window_starts(size: int, patch: int, overlap: float) -> tuple[int, ...]:
-    extent = size - patch
-    if extent == 0:
-        return (0,)
-    intervals = ceil(extent / (patch * (1 - overlap)))
-    step = extent / intervals
-    return tuple(round(step * i) for i in range(intervals + 1))
-
-
-@lru_cache(maxsize=2)
-def gaussian_tile_weights(size: tuple[int, ...]) -> np.ndarray:
-    impulse = np.zeros(size, dtype=np.float64)
-    impulse[tuple(length // 2 for length in size)] = 1
-    weights = gaussian_filter(impulse, sigma=tuple(length / 8 for length in size), mode="constant")
-    weights = (weights / weights.max()).astype(np.float32)
-    weights[weights == 0] = weights[weights > 0].min()
-    return weights
+    def predict(self, x: np.ndarray, verbose: int = 0) -> np.ndarray:
+        """Return tile scores on the host for CPU blending."""
+        return ops.convert_to_numpy(self.predict_tensor(x))
 
 
 def predict_volume(
