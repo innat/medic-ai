@@ -422,7 +422,7 @@ def test_patch_intensity_only_corrects_active_patches(
     if jit:
         import jax
 
-    config = AugmentationConfig(intensity_augmentation=True, **{f"p_{name}": 0.4})
+    config = AugmentationConfig(intensity_augmentation=True, **{f"prob_{name}": 0.4})
     stages, metadata = image_transforms(config, layout, (), seed=5)
     stage, options = next(
         (stage, info)
