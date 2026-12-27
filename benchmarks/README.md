@@ -206,6 +206,28 @@ zero differing mask voxels. Maximum absolute probability error was `1.2e-7`
 in every case. This verifies real isotropic region-based export separately
 from model execution, sliding-window blending, and anisotropic resampling.
 
+### Shared-Patch Sliding-Window Parity
+
+Use the same upstream fold and preprocessing for both arms, with mirroring
+disabled. The benchmark-only adapter invokes the upstream Torch network for
+each MedicAI tile and returns raw logits, not already stitched predictions.
+The replay verifies the recorded checkpoint hash and uses the reserved BraTS
+case from the v1 run without retraining:
+
+```bash
+KERAS_BACKEND=torch nnUNet_compile=false python -m benchmarks.nnunet_sliding_window_parity \
+  --artifacts /path/to/shared_artifacts --dataset-root /path/to/BraTS2020 \
+  --output /tmp/sliding_window_parity.json --device cuda
+```
+
+The audit compares actual tile starts, padded inputs, Gaussian weights, and
+stitched logits against upstream's geometry and a matched float32 reference.
+It also reports the difference from upstream's native inference (float16
+accumulation and, on CUDA, autocast) separately from the `1e-5` parity gate.
+The local two-head synthetic fixture passed with six overlapping tiles and
+asymmetric padding. Mirroring, fold aggregation, and throughput are outside
+this probe.
+
 ## How to run
 
 **Option 1**: `cli`

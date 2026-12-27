@@ -39,7 +39,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
 - [ ] Extend real shared-artifact coverage to class-wise cleanup and export with anisotropic resampling.
-- [ ] Compare sliding-window inference on the same preprocessed inputs and upstream patch model through a benchmark-only adapter; verify mirroring and fold aggregation separately.
+- [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
+- [ ] Repeat sliding-window parity on the frozen BraTS fold, then verify mirroring and fold aggregation separately.
 
 ### Release Gates And Follow-Ups
 
@@ -60,6 +61,7 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 - [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
 - [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
 - [Real BraTS postprocessing and export comparison](../../../benchmarks/README.md#shared-mask-postprocessing-parity)
+- [Shared-patch sliding-window comparison](../../../benchmarks/README.md#shared-patch-sliding-window-parity)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
 - [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
 - [Full-intensity Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)
