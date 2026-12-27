@@ -167,6 +167,14 @@ fixtures on ordered rules, Dice, IoU, and source geometry, with zero voxel
 differences across all six fit masks and three held-out replay masks. This is
 synthetic method coverage; a real upstream out-of-fold artifact run is still open.
 
+`benchmarks.nnunet_shared_brats_artifacts` runs one bounded upstream 3D BraTS
+fold on one GPU. It fits cleanup on two held-out-from-training masks and
+replays it on a third validation case reserved before rule selection. The
+output keeps the raw masks, both reference sets in separate directories,
+upstream plans and dataset JSON, and the final checkpoint. It also saves the
+channel-first logits and upstream case properties as `pre_export/*.npz` for
+the subsequent export audit, without rerunning the network.
+
 ## How to run
 
 **Option 1**: `cli`
