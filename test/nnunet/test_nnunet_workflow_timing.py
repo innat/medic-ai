@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from benchmarks import nnunet_workflow_timing as timing
+from benchmarks.trainer_benchmark.nnunet import nnunet_workflow_timing as timing
 
 pytestmark = pytest.mark.unit
 

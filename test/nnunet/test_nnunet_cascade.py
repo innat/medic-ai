@@ -12,7 +12,7 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.inference import ensemble_contract
+from medicai.trainers.nnunet.inference.predictor import ensemble_contract
 from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.transforms.augmentation import (

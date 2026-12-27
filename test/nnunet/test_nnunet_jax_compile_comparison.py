@@ -6,8 +6,8 @@ from argparse import Namespace
 
 import pytest
 
-from benchmarks import nnunet_jax_compile_comparison as compile_comparison
-from benchmarks.nnunet_jax_compile_comparison import (
+from benchmarks.trainer_benchmark.nnunet import nnunet_jax_compile_comparison as compile_comparison
+from benchmarks.trainer_benchmark.nnunet.nnunet_jax_compile_comparison import (
     _SHARED_FIELDS,
     _aligned_slow_producers,
     _arm_env,

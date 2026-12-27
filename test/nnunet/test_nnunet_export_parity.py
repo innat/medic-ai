@@ -2,7 +2,7 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_export_parity import compare_export
+from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_export
 
 
 @pytest.mark.integration

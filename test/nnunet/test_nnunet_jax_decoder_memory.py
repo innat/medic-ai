@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.nnunet_jax_decoder_memory import _compare, _measure_phases
-from benchmarks.nnunet_paired_brats import _profile_fit
+from benchmarks.trainer_benchmark.nnunet.nnunet_jax_decoder_memory import _compare, _measure_phases
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _profile_fit
 
 pytestmark = pytest.mark.unit
 

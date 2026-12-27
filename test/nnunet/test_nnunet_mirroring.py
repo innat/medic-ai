@@ -5,12 +5,12 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.inference import FinalOutputPredictor
+from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.trainers.nnunet.tta import TTAConfig
 
 
 def _asymmetric_prediction(x):

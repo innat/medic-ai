@@ -5,7 +5,7 @@ import sys
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_recipe_comparison import compare_recipes
+from benchmarks.trainer_benchmark.nnunet.nnunet_recipe_comparison import compare_recipes
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def test_recipe_comparison_checks_every_case_in_a_fresh_process(matched_recipes,
         [
             sys.executable,
             "-m",
-            "benchmarks.nnunet_recipe_comparison",
+            "benchmarks.trainer_benchmark.nnunet.nnunet_recipe_comparison",
             "--baseline-work",
             baseline,
             "--candidate-work",

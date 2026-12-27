@@ -4,7 +4,7 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_spatial_warp import (
+from benchmarks.trainer_benchmark.nnunet.nnunet_spatial_warp import (
     _capture_patch,
     _center_kernels,
     _kernels,

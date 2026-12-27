@@ -263,8 +263,8 @@ After valid raw-data changes, run `plan()` and then `preprocess()` before traini
 | `output_path` | Optional | Model/checkpoint root; defaults to `<input_path>/outputs`. |
 | `manifest_file` | Optional | Manifest path; defaults to `<input_path>/manifest.json`. |
 | `trainer` | Optional | `nnUNetTrainer` subclass or configured recipe instance; defaults to `nnUNetTrainer()`. |
-| `intensity_augmentation` | Optional | Defaults to `False`. Opt into image-only augmentation on final training patches. |
-| `jax_fast_training` | Optional | Defaults to `False`. Opt into the JAX 3D training path below; requires `intensity_augmentation=True`. |
+| `intensity_augmentation` | Optional | Defaults to `None`: full recipe for built-in training. Pass `False` to reproduce a spatial-only run. Custom inputs are unchanged. |
+| `jax_fast_training` | Optional | Defaults to `False`. Opt into the JAX 3D training path below; requires the full intensity recipe. |
 
 ## 4. Plan Configurations
 
@@ -1175,28 +1175,23 @@ fold count still match; changing `n_folds` regenerates them. Custom splits are
 used as supplied, and the selected fold assignment is recorded in training
 provenance for resume checks.
 
-## Experimental Intensity Augmentation
+## Intensity Augmentation
 
-```python
-pipeline = nnUNetPipeline(input_path=work_dir, intensity_augmentation=True)
-```
-
-Enable this when reopening a preprocessed workspace to preview training patches
-with `dataset()` or to run `fit()` with the built-in sampler. After the
-spatial warp and final crop, the image-only recipe
+The built-in training sampler uses the full intensity recipe by default. After
+the spatial warp and final crop, the image-only recipe
 applies noise, blur, multiplicative brightness, contrast, simulated low
 resolution, and inverted and regular gamma, in that order. Labels and cascade
 priors only receive the joint spatial transforms. Validation and prediction
-are unchanged. Keep the same setting when resuming a run; the effective recipe
-is saved in the training metadata. Use a different `output_path` if you want
-to preserve checkpoints from an earlier spatial-only run.
+are unchanged, and custom training inputs manage their own augmentation. Keep
+the same recipe on resume. For an older spatial-only run, reopen the pipeline
+with `intensity_augmentation=False`. To switch recipes, start a new run in a
+different `output_path` rather than resuming an incompatible checkpoint.
 
 For datasets that use masked normalization, preprocessing saves the spatial
 mask it used for normalization. Patch sampling warps and mirrors it with the
 images and zeros out the invalid voxels only in the affected modalities after
 augmentation. If the cache predates this change, rerun `preprocess()`; the
 incremental rebuild refreshes masked cases without rebuilding unmasked caches.
-The spatial-only recipe remains the default.
 
 ## Opt-In JAX 3D Training Path
 
@@ -1204,7 +1199,6 @@ The spatial-only recipe remains the default.
 pipeline = nnUNetPipeline(
     input_path=work_dir,
     output_path=work_dir / "outputs_jax_fast",
-    intensity_augmentation=True,
     jax_fast_training=True,
 )
 pipeline.set_configuration("3d_fullres")
@@ -1238,7 +1232,7 @@ are a workload-specific baseline, not a speed guarantee for other datasets.
 
 ## Next Steps
 
-- The [matched 3D BraTS benchmark](../../../benchmarks/README.md#brats-3d-on-one-t4)
+- The [matched 3D BraTS benchmark](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#brats-3d-on-one-t4)
   compares the supported JAX and TensorFlow recipes. For deeper profiling,
   isolate augmentation cost without enabling unsupported TensorFlow affine JIT.
 - Calibrate 3D patch and batch planning against measured allocator usage.
@@ -1258,7 +1252,7 @@ are a workload-specific baseline, not a speed guarantee for other datasets.
   and validity are derived from the resulting categorical map;
   normalization masks still use nearest-neighbor interpolation. Cascade priors
   also use training-only binary morphology and small-component removal.
-- The [real thick-slice smoke run](../../../benchmarks/README.md#real-thick-slice-3d-workflow)
+- The [real thick-slice smoke run](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#real-thick-slice-3d-workflow)
   verified coarse-axis resampling, checkpoint reload, and source-space export.
   Prefiltered cubic spline is the default for new plans after the
-  [20-case spacing audit](../../../benchmarks/nnunet_plan_parity.md#variable-spacing-and-thick-slices).
+  [20-case spacing audit](../../../benchmarks/trainer_benchmark/nnunet/nnunet_plan_parity.md#variable-spacing-and-thick-slices).

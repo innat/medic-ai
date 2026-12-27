@@ -5,7 +5,7 @@ import pytest
 from scipy.ndimage import zoom
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.inference import prepare_volume
+from medicai.trainers.nnunet.inference.predictor import prepare_volume
 from medicai.trainers.nnunet.transforms.spatial.resampling import resample_channels
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,

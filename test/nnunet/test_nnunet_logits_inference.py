@@ -6,7 +6,7 @@ import pytest
 from scipy.special import expit
 
 from medicai.trainers.nnunet import TaskSpec
-from medicai.trainers.nnunet.inference import (
+from medicai.trainers.nnunet.inference.predictor import (
     FinalOutputPredictor,
     PreparedVolume,
     VolumePrediction,
@@ -60,7 +60,7 @@ def test_custom_unet_head_does_not_implicitly_opt_in_to_logits():
 
 
 def test_logit_windows_and_mirrors_merge_before_activation_and_export(tmp_path):
-    from medicai.trainers.nnunet.tta import TTAConfig
+    from medicai.trainers.nnunet.inference.tta import TTAConfig
 
     image = np.tile(np.arange(-4, 2, dtype=np.float32)[None, :, None], (4, 1, 1))
     net = SimpleNamespace(spatial_dims=2, patch_size=(4, 4), n_classes=1)

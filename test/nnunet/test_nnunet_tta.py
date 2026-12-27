@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.inference import FinalOutputPredictor
-from medicai.trainers.nnunet.tta import TTAConfig
+from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 
 
 def _resolve(names, rank, mirror_axes=(), spacing=None, patch=None):

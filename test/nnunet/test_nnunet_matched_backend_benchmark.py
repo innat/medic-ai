@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_matched_backend import _compare
-from benchmarks.nnunet_paired_brats import _write_json
+from benchmarks.trainer_benchmark.nnunet.nnunet_matched_backend import _compare
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
 
 pytestmark = pytest.mark.unit
 

@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.inference import FinalOutputPredictor, predict_volume
-from medicai.trainers.nnunet.tta import TTAConfig
+from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor, predict_volume
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 
 
 @pytest.mark.unit
@@ -39,7 +39,7 @@ def test_inference_compiles_the_final_tile_head_once():
 )
 @pytest.mark.parametrize("tiles_per_call", [1, 2, 4])
 def test_batched_sliding_window_matches_reference(shape, patch, tiles_per_call):
-    from medicai.trainers.nnunet.sliding_window import stitch_windows
+    from medicai.trainers.nnunet.inference.sliding_window import stitch_windows
 
     class PositionSensitiveHead:
         def __init__(self):
@@ -78,7 +78,7 @@ def test_batched_sliding_window_matches_reference(shape, patch, tiles_per_call):
 def test_benchmark_reloads_one_checkpoint_and_audits_tail(tmp_path, monkeypatch):
     import jax
 
-    from benchmarks.nnunet_batched_sliding_window import run_medicai
+    from benchmarks.trainer_benchmark.nnunet.nnunet_batched_sliding_window import run_medicai
 
     monkeypatch.setattr(keras.mixed_precision, "set_global_policy", lambda _: None)
     image = np.random.default_rng(7).normal(size=(5, 9, 14, 1)).astype(np.float32)

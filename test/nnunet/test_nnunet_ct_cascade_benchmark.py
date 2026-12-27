@@ -1,6 +1,6 @@
 import pytest
 
-from benchmarks import kaggle_ct_cascade, nnunet_ct_cascade
+from benchmarks.trainer_benchmark.nnunet import kaggle_ct_cascade, nnunet_ct_cascade
 from medicai.trainers.nnunet.training.specs import clone_callbacks
 from medicai.trainers.nnunet.transforms import AugmentationConfig
 from medicai.trainers.nnunet.transforms.random.random_intensity import image_transforms

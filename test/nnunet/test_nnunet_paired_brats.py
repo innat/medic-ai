@@ -5,8 +5,8 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-from benchmarks import nnunet_paired_brats as paired
-from benchmarks.nnunet_paired_brats import (
+from benchmarks.trainer_benchmark.nnunet import nnunet_paired_brats as paired
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import (
     _audit_plain_unet,
     _compare,
     _effective_patch,

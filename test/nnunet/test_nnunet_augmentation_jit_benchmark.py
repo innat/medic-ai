@@ -13,7 +13,7 @@ from medicai.transforms import ShiftIntensity
     ids=["barrier", "no-barrier", "staged"],
 )
 def test_benchmark_compilation_boundaries(mode, expected_barriers):
-    from benchmarks.nnunet_augmentation_jit import _boundary_compose
+    from benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_jit import _boundary_compose
 
     with keras.device("cpu"):
         compose = _boundary_compose(

@@ -3,9 +3,12 @@ import os
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_backend_training import _environment, _replay_builder
-from benchmarks.nnunet_fit_batches import _array_digest
-from benchmarks.nnunet_paired_brats import _write_json
+from benchmarks.trainer_benchmark.nnunet.nnunet_backend_training import (
+    _environment,
+    _replay_builder,
+)
+from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import _array_digest
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
 
 pytestmark = pytest.mark.unit
 

@@ -28,8 +28,8 @@ class AugmentationConfig:
 
     prob_rotation: float = 0.2
     prob_scale: float = 0.2
-    # TODO(release-cleanup): Retire the spatial-only A/B gate from the built-in
-    # recipe when the pipeline enables intensity augmentation by default.
+    # Low-level callers can construct a spatial-only recipe. The pipeline
+    # selects the full recipe for new built-in training runs by default.
     intensity_augmentation: bool = False
     prob_gamma: float = 0.3
     prob_inverted_gamma: float = 0.1

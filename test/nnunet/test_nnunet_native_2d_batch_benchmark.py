@@ -10,7 +10,10 @@ pytestmark = [
 
 def test_fit_audit_counts_batches_when_loss_scaling_skips_updates():
     pytest.importorskip("psutil")
-    from benchmarks.nnunet_native_2d_batch_augmentation import EpochTimer, FitBatchCount
+    from benchmarks.trainer_benchmark.nnunet.nnunet_native_2d_batch_augmentation import (
+        EpochTimer,
+        FitBatchCount,
+    )
 
     model = keras.Sequential(
         [keras.layers.Dense(1, use_bias=False, dtype="mixed_float16", kernel_initializer="ones")]

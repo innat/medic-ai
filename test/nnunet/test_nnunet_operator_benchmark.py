@@ -4,8 +4,14 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_operator_profile import _cases, _compare, _decoder_cases, _fixtures, _profile
-from benchmarks.nnunet_paired_brats import _write_json
+from benchmarks.trainer_benchmark.nnunet.nnunet_operator_profile import (
+    _cases,
+    _compare,
+    _decoder_cases,
+    _fixtures,
+    _profile,
+)
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
 
 pytestmark = pytest.mark.unit
 

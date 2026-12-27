@@ -19,14 +19,16 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify native 2D batch augmentation on matched synthetic T4 fits (v2): lower warm epoch time in both recipes, with higher peak loader RSS and matching updates per epoch.
 - [x] Enable batch augmentation by default for native 2D JAX training. Keep volumetric and slice-based inputs on the per-patch path.
 - [ ] Measure the default native 2D batch augmentation path on representative real data.
-- [ ] Finish augmentation parity and validate default recipe choices, including the currently opt-in intensity transforms.
+- [x] Use the full intensity recipe by default for built-in training; keep an explicit spatial-only override for recovery and comparisons.
+- [ ] Sign off the full default recipe on representative real workloads and across backends, including host memory.
 
 ### Training And Recovery
 
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
-- [ ] Compare training loss, deep-supervision reduction, and metrics on identical patches, targets, and logits; verify fit and resume separately from RNG parity.
+- [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
+- [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
 
 ### Evaluation, Cascade And Export
@@ -40,7 +42,9 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
 - [ ] Extend real shared-artifact coverage to class-wise cleanup and export with anisotropic resampling.
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
-- [ ] Repeat sliding-window parity on the frozen BraTS fold, then verify mirroring and fold aggregation separately.
+- [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
+- [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
+- [ ] Verify GPU mirror and fold aggregation on real frozen outputs and validate GPU `rot90` on a compatible grid.
 
 ### Release Gates And Follow-Ups
 
@@ -48,21 +52,27 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify native-plan Lung CT capacity with all seven intensity stages recorded, separate loader and fit memory probes, and cache-free export on one T4 (v3).
 - [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
-- [ ] Measure dedicated CPU stitching with batched GPU forwards against one-tile MedicAI and native upstream inference before selecting a default.
+- [x] Measure the dedicated CPU stitcher and verify exact frozen-logit and same-process replay on T4; do not promote multi-tile batching based on the measured speed and memory tradeoff.
+- [x] Compare single-tile eager and compiled inference, allocator retention, and cold/warm time on one T4. Whole-step Keras JIT was slower for the measured BraTS case.
+- [ ] Isolate resident tile forward and input/host transfer before choosing the JAX prediction default for production workloads.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
-Distributed training, automatic hardware memory probing, and importing upstream
-CLI artifacts are outside the current release checklist. Matching upstream's
+The multi-device follow-up is to validate Keras `DataParallel` with the JAX
+trainer, global Dice and batch reductions, Grain sharding, and resume.
+Automatic hardware memory probing and importing upstream CLI artifacts are
+outside the current release checklist. Matching upstream's
 public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 
 ## Evidence
 
-- [Planner and preprocessing audits](../../../benchmarks/nnunet_plan_parity.md)
-- [Native 2D batch augmentation benchmark](../../../benchmarks/README.md#native-2d-batch-augmentation)
-- [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
-- [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
-- [Real BraTS postprocessing and export comparison](../../../benchmarks/README.md#shared-mask-postprocessing-parity)
-- [Shared-patch sliding-window comparison](../../../benchmarks/README.md#shared-patch-sliding-window-parity)
+- [Public validation summary](../../../docs/misc/nnunet.md)
+- [Runnable benchmark index](../../../benchmarks/trainer_benchmark/nnunet/README.md)
+- [Planner and preprocessing audits](../../../benchmarks/trainer_benchmark/nnunet/nnunet_plan_parity.md)
+- [Native 2D batch augmentation benchmark](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#native-2d-batch-augmentation)
+- [Real Lung CT cascade smoke test](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#native-lung-ct-cascade)
+- [Interrupted NIfTI training checks](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#interrupted-3d-nifti-training)
+- [Real BraTS postprocessing and export comparison](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#shared-mask-postprocessing-parity)
+- [Shared-patch sliding-window comparison](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#shared-patch-sliding-window-parity)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
 - [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
 - [Full-intensity Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)

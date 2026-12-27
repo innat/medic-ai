@@ -5,11 +5,11 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks import nnunet_categorical_vote as categorical_vote
-from benchmarks import nnunet_workflow_timing as timing
-from benchmarks.nnunet_categorical_vote import live_shared_neighbor_vote
-from benchmarks.nnunet_loader_stages import LoaderStageProbe
-from benchmarks.nnunet_vote_live import (
+from benchmarks.trainer_benchmark.nnunet import nnunet_categorical_vote as categorical_vote
+from benchmarks.trainer_benchmark.nnunet import nnunet_workflow_timing as timing
+from benchmarks.trainer_benchmark.nnunet.nnunet_categorical_vote import live_shared_neighbor_vote
+from benchmarks.trainer_benchmark.nnunet.nnunet_loader_stages import LoaderStageProbe
+from benchmarks.trainer_benchmark.nnunet.nnunet_vote_live import (
     _consume,
     _fit_arms,
     _match_loader_arms,
@@ -170,7 +170,7 @@ def test_live_fit_vote_override_applies_only_to_candidate(tmp_path, monkeypatch,
 
 
 def test_native_vote_study_stops_if_an_arm_uses_the_wrong_decoder(tmp_path, monkeypatch):
-    monkeypatch.setattr("benchmarks.nnunet_vote_live._find_cases", lambda *_: {})
+    monkeypatch.setattr("benchmarks.trainer_benchmark.nnunet.nnunet_vote_live._find_cases", lambda *_: {})
     calls = []
 
     def run(name, *_args, **_kwargs):
@@ -184,7 +184,7 @@ def test_native_vote_study_stops_if_an_arm_uses_the_wrong_decoder(tmp_path, monk
 
 
 def test_decoder_vote_matrix_schedules_four_untraced_fits_and_one_upstream(tmp_path, monkeypatch):
-    monkeypatch.setattr("benchmarks.nnunet_vote_live._find_cases", lambda *_: {})
+    monkeypatch.setattr("benchmarks.trainer_benchmark.nnunet.nnunet_vote_live._find_cases", lambda *_: {})
     calls = []
 
     def run(name, *_args, **kwargs):
@@ -196,8 +196,8 @@ def test_decoder_vote_matrix_schedules_four_untraced_fits_and_one_upstream(tmp_p
 
     monkeypatch.setattr(timing, "_run_arm", run)
     monkeypatch.setattr(timing, "_summarize", lambda _: {"timings": {}})
-    monkeypatch.setattr("benchmarks.nnunet_vote_live._validate_vote_fits", lambda *_: None)
-    monkeypatch.setattr("benchmarks.nnunet_vote_live._summarize_fit_matrix", lambda *_: {})
+    monkeypatch.setattr("benchmarks.trainer_benchmark.nnunet.nnunet_vote_live._validate_vote_fits", lambda *_: None)
+    monkeypatch.setattr("benchmarks.trainer_benchmark.nnunet.nnunet_vote_live._summarize_fit_matrix", lambda *_: {})
     _run_fit_study(tmp_path, tmp_path, tmp_path, decoder=None)
 
     assert [name for name, _ in calls] == [

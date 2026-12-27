@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.evaluation import score_volume
+from medicai.trainers.nnunet.inference.evaluation import score_volume
 from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 

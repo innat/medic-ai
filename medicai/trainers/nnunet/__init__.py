@@ -1,4 +1,4 @@
-from .analysis import AnalysisReport
+from .metadata.analysis import AnalysisReport
 from .metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
 from .pipeline import nnUNetPipeline
 from .splits import CrossValidationConfig

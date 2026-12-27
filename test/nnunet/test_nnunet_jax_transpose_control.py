@@ -3,8 +3,8 @@ from dataclasses import replace
 import keras
 import pytest
 
-from benchmarks.nnunet_jax_transpose_control import _compare_case
-from benchmarks.nnunet_operator_profile import _cases
+from benchmarks.trainer_benchmark.nnunet.nnunet_jax_transpose_control import _compare_case
+from benchmarks.trainer_benchmark.nnunet.nnunet_operator_profile import _cases
 
 pytestmark = pytest.mark.unit
 

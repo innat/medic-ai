@@ -2,7 +2,7 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_categorical_vote import (
+from benchmarks.trainer_benchmark.nnunet.nnunet_categorical_vote import (
     profile_vote_kernels,
     vote_kernels,
 )

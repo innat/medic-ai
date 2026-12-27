@@ -1,0 +1,79 @@
+# nnU-Net Trainer Benchmarks
+
+Run these developer tools from the repository root. They are not part of the
+`medicai` package API. Use `python -m benchmarks.trainer_benchmark.nnunet.<name>`
+and `--help` where a script has command-line options. Install the `nnunet`
+extra and set `KERAS_BACKEND` before importing Keras. Upstream comparisons also
+need a separately installed, pinned `nnunetv2` and PyTorch. Real-data runs take
+local data paths; no input datasets or trained weights are bundled.
+
+Start with fixed-input parity before comparing independent fits. Record the
+revision, dataset and fold, plan, precision, TTA, and input digest. Compare
+warm inference and training separately from startup, and distinguish process
+VRAM from the backend allocator's live and reserved bytes. Use `tta=[]` for
+no-TTA comparisons. The [experiment history](RESULTS.md) includes past
+protocols, results, and caveats; the [public evidence summary](../../../docs/misc/nnunet.md)
+distills the findings independently of any runner.
+
+The fixed-input training audit needs no image data or GPU:
+
+```bash
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_training_math \
+  --output tmp/nnunet_training_math.json
+```
+
+## Workflow and parity
+
+| Script | Purpose |
+| --- | --- |
+| `nnunet_training_math.py` | Compare upstream and MedicAI loss, gradients, deep-supervision weighting, pooled Dice, and one SGD update on deterministic inputs. |
+| `nnunet_plan_parity.py` | Compare configurations and optional preprocessing on the same manifest; see the [planning audit](nnunet_plan_parity.md). |
+| `nnunet_shared_brats_artifacts.py` | Train upstream once and freeze held-out logits, masks, geometry, and case identities for reproduction. |
+| `nnunet_sliding_window_parity.py` | Run both window plans on the same upstream network and compare stitched scores against an FP32 reference. |
+| `nnunet_export_parity.py` | Replay frozen logits through both source-space exporters and compare masks, probabilities, and geometry. |
+| `nnunet_postprocessing_parity.py` | Fit and replay connected-component rules on shared masks, separating rule selection and replay cases. |
+| `nnunet_cascade.py` | Verify the BraTS cascade from held-out low-resolution priors to prediction of a new case. |
+| `nnunet_ct_cascade.py` | Exercise real CT cascade fit, memory, checkpoints, and cache-free source-space prediction. |
+| `kaggle_ct_cascade.py` | Runner wrapper for the staged CT memory checks; use `nnunet_ct_cascade.py` for the direct CLI. |
+| `nnunet_thick_slice.py` | Run an anisotropic prostate MRI workflow and verify coarse-axis resampling and export. |
+| `nnunet_nifti_resume.py` | Interrupt and resume a real 3D fit, then reload weights and verify NIfTI export. |
+
+## Training and inference performance
+
+| Script | Purpose |
+| --- | --- |
+| `nnunet_batched_sliding_window.py` | Compare eager/compiled tile calls and dedicated CPU stitching; isolate blending with frozen tile replay. |
+| `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
+| `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
+| `nnunet_resident_step.py` | Measure synchronized forward and update time with matched patches already on the accelerator. |
+| `nnunet_matched_backend.py` | Compare the same MedicAI network, inputs, and objective across Keras backends. |
+| `nnunet_backend_training.py` | Compare backend training using live Grain or prebuilt batches; can isolate Keras version effects. |
+| `nnunet_backend_comparison.py` | Summarize saved backend epoch profiles without rerunning training. |
+| `nnunet_jax_compile_comparison.py` | Compare cold compilation, cached execution, and reduced autotuning in JAX. |
+| `nnunet_operator_profile.py` | Time representative 3D operators and localize model-side bottlenecks. |
+| `nnunet_jax_transpose_control.py` | Compare Keras and native JAX transpose convolutions, including the explicit-padding control. |
+| `nnunet_jax_decoder_memory.py` | Compare cold and warm decoder memory for matched JAX candidates. |
+| `nnunet_jax_padded_fit.py` | Compare resident JAX training with the native and padded decoders. |
+| `nnunet_jax_padded_quality.py` | Screen decoder changes using held-out source-space Dice and matched consumed batches. |
+| `nnunet_jax_inference_drift.py` | Distinguish native repeat variability from decoder candidate output drift. |
+
+## Loading, augmentation, and resampling
+
+| Script | Purpose |
+| --- | --- |
+| `nnunet_native_2d_batch_augmentation.py` | Compare keyed patch augmentation with native 2D batch augmentation, including throughput and host RSS. |
+| `nnunet_loader_stages.py` | Attribute production Grain input wait, patch preparation, and device staging. |
+| `nnunet_fit_batches.py` | Record and replay the exact batches consumed by a live training run. |
+| `nnunet_sampling_probe.py` | Check that extra reads or changed access order do not affect seeded samples. |
+| `nnunet_augmentation_fit.py` | Run spatial-only and full-intensity training smokes under comparable controls. |
+| `nnunet_recipe_comparison.py` | Check that saved recipe comparisons used matching sampler and training controls. |
+| `nnunet_augmentation_profile.py` | Measure matched patch streams with and without intensity augmentation. |
+| `nnunet_augmentation_jit.py` | Compare eager and compiled augmentation on the same JAX CPU inputs. |
+| `nnunet_augmentation_stages.py` | Isolate individual intensity stages on a common JAX patch. |
+| `nnunet_augmentation_kernels.py` | Profile specific augmentation kernels on deterministic BraTS crops. |
+| `nnunet_spatial_warp.py` | Separate image interpolation and categorical voting cost. |
+| `nnunet_center_fit.py` | Assess center-output affine behavior in the real loader and fit. |
+| `nnunet_categorical_vote.py` | Compare reference and shared-neighbor label voting with exact mask comparisons. |
+| `nnunet_vote_live.py` | Measure vote candidates in live streams, including input wait and host memory. |
+| `nnunet_resampling_profile.py` | Measure one image resampler in a fresh process, separating setup from warm performance. |
+| `nnunet_spline_reference.py` | Validate the Keras cubic-spline experiment against a scikit-image reference. |

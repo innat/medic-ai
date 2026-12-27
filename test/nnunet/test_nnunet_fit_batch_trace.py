@@ -4,7 +4,7 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_fit_batches import (
+from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import (
     BatchTrace,
     probe_jax_steps,
     probe_warm_jax_steps,

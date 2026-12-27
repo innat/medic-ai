@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_fit_batches import _array_digest
-from benchmarks.nnunet_jax_inference_drift import _compare
-from benchmarks.nnunet_paired_brats import _write_json
+from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import _array_digest
+from benchmarks.trainer_benchmark.nnunet.nnunet_jax_inference_drift import _compare
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
 
 pytestmark = pytest.mark.unit
 
@@ -69,8 +69,8 @@ def test_inference_only_and_trainer_builds_are_compared_separately(tmp_path):
 def test_inference_only_loads_frozen_weights_without_a_trainer(tmp_path, monkeypatch):
     import keras
 
-    from benchmarks.nnunet_jax_inference_drift import _inference_only_model
-    from benchmarks.nnunet_matched_backend import _freeze
+    from benchmarks.trainer_benchmark.nnunet.nnunet_jax_inference_drift import _inference_only_model
+    from benchmarks.trainer_benchmark.nnunet.nnunet_matched_backend import _freeze
     from medicai.trainers.nnunet.models import blocks
     from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
     from medicai.trainers.nnunet.training.trainer import nnUNetTrainer

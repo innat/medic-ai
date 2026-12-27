@@ -16,7 +16,9 @@ def test_shared_patch_network_matches_upstream_padding_steps_and_float32_stitchi
     import torch
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 
-    from benchmarks.nnunet_sliding_window_parity import compare_sliding_window
+    from benchmarks.trainer_benchmark.nnunet.nnunet_sliding_window_parity import (
+        compare_sliding_window,
+    )
 
     predictor = nnUNetPredictor(
         device=torch.device("cpu"),

@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from benchmarks.nnunet_jax_padded_quality import (
+from benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_quality import (
     _ARMS,
     _COHORTS,
     _EPOCHS,

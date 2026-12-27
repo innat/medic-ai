@@ -9,7 +9,6 @@ from typing import Any, Literal
 import keras
 import numpy as np
 
-from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.cascade import (
     _CASCADE,
     _FULLRES,
@@ -18,9 +17,10 @@ from medicai.trainers.nnunet.cascade import (
     predict_cascade_input,
     prepare_cascade,
 )
-from medicai.trainers.nnunet.ensembling import average_archives, write_source_segmentation
-from medicai.trainers.nnunet.evaluation import evaluate_fold
-from medicai.trainers.nnunet.inference import (
+from medicai.trainers.nnunet.inference.ensembling import average_archives, write_source_segmentation
+from medicai.trainers.nnunet.inference.evaluation import evaluate_fold
+from medicai.trainers.nnunet.inference.postprocessing import fit_component_rules, replay_recipe
+from medicai.trainers.nnunet.inference.predictor import (
     _CHECKPOINT_FILES,
     _NIFTI_EXTENSIONS,
     decode,
@@ -31,6 +31,9 @@ from medicai.trainers.nnunet.inference import (
     prepare_volume,
     resolve_predict_folds,
 )
+from medicai.trainers.nnunet.inference.selection import select_configuration
+from medicai.trainers.nnunet.inference.tta import DEFAULT_TTA, TTAConfig, normalize_tta
+from medicai.trainers.nnunet.metadata.analysis import AnalysisReport
 from medicai.trainers.nnunet.metadata.fingerprint import (
     fingerprint_dataset,
     fingerprint_source_signature,
@@ -45,7 +48,6 @@ from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlannerResEncM,
     nnUNetPlannerResEncXL,
 )
-from medicai.trainers.nnunet.postprocessing import fit_component_rules, replay_recipe
 from medicai.trainers.nnunet.preprocessing import (
     load_image_channels,
     preprocess_dataset,
@@ -55,7 +57,6 @@ from medicai.trainers.nnunet.sampling.dataset import (
     build_pygrain_dataset,
     nnUNetDataset,
 )
-from medicai.trainers.nnunet.selection import select_configuration
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry
 from medicai.trainers.nnunet.splits import (
     CrossValidationConfig,
@@ -77,7 +78,6 @@ from medicai.trainers.nnunet.transforms import (
     AugmentationPipeline,
 )
 from medicai.trainers.nnunet.transforms.spatial.axes import dummy_2d_axes
-from medicai.trainers.nnunet.tta import DEFAULT_TTA, TTAConfig, normalize_tta
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _LEGACY_NORMALIZATION_VERSION,
@@ -113,9 +113,7 @@ class nnUNetPipeline:
         manifest_file: str | Path | None = None,
         trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
         *,
-        # TODO(release-cleanup): Make the full intensity recipe the default after
-        # native 2D, 3D, and cascade validation, then drop this rollout switch.
-        intensity_augmentation: bool = False,
+        intensity_augmentation: bool | None = None,
         # TODO(release-cleanup): Drop the public benchmark switch after deciding
         # whether to select the fast path internally or keep the native path alone.
         jax_fast_training: bool = False,
@@ -127,20 +125,22 @@ class nnUNetPipeline:
             output_path: Output directory. Defaults to ``input_path / "outputs"``.
             manifest_file: Manifest path. Defaults to ``input_path / "manifest.json"``.
             trainer: Trainer subclass or a model-free trainer recipe instance.
-            intensity_augmentation: Opt into the experimental nnU-Net image
-                augmentation chain on final training patches. Masked modalities
-                require a refreshed preprocessed cache. Applies only to built-in training inputs.
+            intensity_augmentation: ``None`` (default) uses the full image-only
+                recipe for built-in training inputs and leaves custom inputs alone.
+                ``False`` uses the spatial-only built-in recipe, for example to
+                resume an older run. ``True`` requires built-in training inputs.
+                Masked modalities require a cache with normalization masks.
             jax_fast_training: Use the shuffle decoder and shared label voting
                 on JAX with supported 3D full-resolution plans. Requires
-                ``intensity_augmentation=True`` and the built-in network hook.
+                the full intensity recipe and the built-in network hook.
                 Unsupported plans and backends keep their native training path.
         """
-        if not isinstance(intensity_augmentation, bool):
-            raise TypeError("intensity_augmentation must be a boolean.")
+        if intensity_augmentation is not None and not isinstance(intensity_augmentation, bool):
+            raise TypeError("intensity_augmentation must be a boolean or None.")
         if not isinstance(jax_fast_training, bool):
             raise TypeError("jax_fast_training must be a boolean.")
-        if jax_fast_training and not intensity_augmentation:
-            raise ValueError("jax_fast_training requires intensity_augmentation=True.")
+        if jax_fast_training and intensity_augmentation is False:
+            raise ValueError("jax_fast_training requires the full intensity augmentation recipe.")
 
         self._intensity_augmentation = intensity_augmentation
         self._jax_fast_training = jax_fast_training
@@ -816,8 +816,9 @@ class nnUNetPipeline:
         if num_threads < 1:
             raise ValueError("num_threads must be positive.")
 
+        intensity_augmentation = self._intensity_augmentation is not False
         mask_channels = ()
-        if self._intensity_augmentation:
+        if intensity_augmentation:
             fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
             mask_channels = tuple(
                 index
@@ -830,7 +831,7 @@ class nnUNetPipeline:
             label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
         augmentor = AugmentationPipeline(
             AugmentationConfig(
-                intensity_augmentation=self._intensity_augmentation,
+                intensity_augmentation=intensity_augmentation,
                 label_fill_value=padding_label_id(plan.ignore_class_ids),
             ),
             patch_size=patch_size,
@@ -1070,7 +1071,9 @@ class nnUNetPipeline:
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         if not isinstance(resume, bool):
             raise ValueError("resume must be a boolean.")
-        if x is not None and self._intensity_augmentation:
+        if x is not None and self._jax_fast_training:
+            raise ValueError("jax_fast_training requires the built-in training patch stream.")
+        if x is not None and self._intensity_augmentation is True:
             raise ValueError("intensity_augmentation requires the built-in training patch stream.")
 
         # Every fold gets a fresh model and compile-time state. The plan and

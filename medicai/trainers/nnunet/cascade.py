@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from medicai.trainers.nnunet.cascade_priors import append_previous_stage
-from medicai.trainers.nnunet.inference import (
+from medicai.trainers.nnunet.inference.predictor import (
     _CHECKPOINT_FILES,
     _LEGACY_WINDOW_POLICY,
     _NNUNET_WINDOW_POLICY,
@@ -20,11 +20,11 @@ from medicai.trainers.nnunet.inference import (
     resolve_predict_folds,
     restore_probabilities,
 )
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.splits import normalize_case_id, validate_splits
 from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
-from medicai.trainers.nnunet.tta import TTAConfig
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,

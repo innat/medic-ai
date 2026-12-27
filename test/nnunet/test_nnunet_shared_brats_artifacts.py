@@ -3,7 +3,10 @@ import json
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_shared_brats_artifacts import capture_logits, partition_validation
+from benchmarks.trainer_benchmark.nnunet.nnunet_shared_brats_artifacts import (
+    capture_logits,
+    partition_validation,
+)
 
 
 def test_partition_reserves_replay_before_fitting_cleanup():

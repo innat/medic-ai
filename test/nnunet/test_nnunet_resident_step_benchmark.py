@@ -4,8 +4,8 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_paired_brats import _write_json
-from benchmarks.nnunet_resident_step import (
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
+from benchmarks.trainer_benchmark.nnunet.nnunet_resident_step import (
     _compare,
     _jax_calls,
     _jax_gradient_probes,

@@ -106,9 +106,9 @@ def test_projection_shuffle_matches_native_values_and_pullback():
 
 @pytest.mark.parametrize("difference, passes", [(0.001, True), (0.5, False)])
 def test_training_comparison_measures_inference_drift(tmp_path, difference, passes):
-    from benchmarks.nnunet_fit_batches import _array_digest
-    from benchmarks.nnunet_jax_padded_fit import _compare
-    from benchmarks.nnunet_paired_brats import _write_json
+    from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import _array_digest
+    from benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_fit import _compare
+    from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
 
     metadata = {
         key: "same"
@@ -153,10 +153,14 @@ def test_training_comparison_measures_inference_drift(tmp_path, difference, pass
 def test_padded_workaround_runs_compiled_native_training_step(tmp_path):
     if keras.config.backend() != "jax":
         pytest.skip("Requires the JAX backend.")
-    from benchmarks.nnunet_jax_padded_fit import _compare, _compiled_model, _run_arm
-    from benchmarks.nnunet_matched_backend import _freeze
-    from benchmarks.nnunet_paired_brats import _write_json
-    from benchmarks.nnunet_resident_step import _read_batches
+    from benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_fit import (
+        _compare,
+        _compiled_model,
+        _run_arm,
+    )
+    from benchmarks.trainer_benchmark.nnunet.nnunet_matched_backend import _freeze
+    from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _write_json
+    from benchmarks.trainer_benchmark.nnunet.nnunet_resident_step import _read_batches
     from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
     source = tmp_path / "source"

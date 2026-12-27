@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from benchmarks.nnunet_backend_comparison import compare_profiles
+from benchmarks.trainer_benchmark.nnunet.nnunet_backend_comparison import compare_profiles
 
 pytestmark = pytest.mark.unit
 

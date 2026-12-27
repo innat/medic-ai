@@ -1,0 +1,76 @@
+# nnU-Net Validation and Benchmarks
+
+MedicAI aims for the upstream nnU-Net workflow, not the same CLI, file layout,
+or random number stream. The evidence below covers the single-device
+dataset-to-prediction workflow. It does not establish equivalent clinical
+performance or guarantee the same speed on different datasets or hardware.
+
+## What passed
+
+| Area | Evidence and limits |
+| --- | --- |
+| Planning and preprocessing | Compared representative BraTS MRI, thick-slice prostate MRI, and variable-spacing Lung CT plans and caches. Checked spacing-aware geometry, CT/MRI normalization, cubic image resampling, and label handling. This does not certify every plan topology or ResEnc capacity. |
+| Full workflow and recovery | Exercised train, checkpoint reload, and export for 2D/3D and real 3D CT cascade workflows. Interrupted NIfTI training recovered the epoch, optimizer state, and keyed sampler in the tested cases. These are workflow tests, not long-training quality comparisons. |
+| Postprocessing and export | Shared synthetic binary, multiclass, and region-based fixtures passed. On a real region-based BraTS fold, selected cleanup and disjoint replay masks matched; replayed source-space masks matched and the largest probability error was about `1.2e-7`. Broader real anisotropic and class-wise replay is still open. |
+| Sliding windows and TTA | On the same upstream network and held-out BraTS input, tile starts, padding, Gaussian weights, and FP32 stitched logits matched. Local tests verify exact flip and quarter-turn inversion, combined view deduplication, and source-space evaluation reporting for `tta`. `rot90` is a MedicAI extension and is not enabled by default. |
+| Fixed-input training math | Twelve CPU cases compared upstream 2.8.1 and MedicAI on binary, multiclass, and overlapping-region logits in 2D/3D, with and without ignore voxels. Largest per-head loss difference after the constant offset was `2.4e-7`; largest gradient difference was `1.9e-9`. Foreground Dice matched exactly and the largest active-head SGD parameter difference after one update was `1.5e-8`. |
+| Native 2D loading | On synthetic matched JAX T4 fits, batch augmentation lowered warm fit time by 57% for the spatial recipe and 29% for the full intensity recipe. Peak loader RSS increased. Real native 2D throughput still needs measurement. |
+
+## What did not pass or improve
+
+- Upstream's native CUDA FP16 window accumulation was not bit-identical to
+  the matched FP32 reference. Compare the stitchers at matching precision
+  before interpreting numerical differences as geometry bugs.
+- The first separate-process one-tile stitch comparison did not reproduce
+  the reference mask: 1,252 of 3.18 million voxels changed on one BraTS volume.
+  A follow-up T4 run checked identical input tiles and got exact stitched scores
+  with both frozen logits and live forwards in the same process. The
+  separate-process drift was not reproduced by changing the stitcher alone.
+- Four-tile batching improved warm inference only from 2.27 to 2.11 seconds
+  on the measured T4 while increasing peak device usage from 4.56 to 11.48 GiB.
+  It is not the default. Native upstream took 0.92 seconds in the same
+  timing protocol, but used different weights. This is not a Dice comparison.
+- A full 3D augmentation recipe fit on a T4 under the measured CT workload;
+  local CPU augmentation can still exhaust host memory on larger plans.
+  Measure host RSS independently of accelerator memory.
+
+## Compiled Tile Prediction
+
+The follow-up T4 benchmark used eight windows, one tile per call, mixed
+precision, and no TTA. The three MedicAI arms used the same frozen weights;
+upstream used its own checkpoint and serves as a timing reference only.
+
+| Path | First volume | Warm median | Peak sampled device memory | Device memory after warm inference |
+| --- | ---: | ---: | ---: | ---: |
+| Upstream Torch | 8.06 s | 0.96 s | 2.28 GiB | 0.72 GiB |
+| MedicAI JAX, direct forward | 31.25 s | 2.30 s | 4.56 GiB | 4.56 GiB |
+| MedicAI JAX, compiled Keras prediction step | 39.00 s | 3.24 s | 4.56 GiB | 4.56 GiB |
+| MedicAI JAX, compiled with diagnostic platform allocator | 51.70 s | 6.02 s | 2.95 GiB | 0.73 GiB |
+
+Compiling the Keras prediction step did not accelerate this case. The default
+JAX allocator reported about 0.13 GiB live after warm inference, with about
+4.00 GiB retained in its pool and about 2.47 GiB peak live in the compiled arm.
+The high post-inference device reading reflects retention in this run, not
+evidence of a leak. The platform allocator released memory but increased latency.
+
+## What to measure next
+
+- Use the same tile and weights in one process to separate resident forwarding,
+  input staging, and host transfer. JAX can compile individual operations even
+  without a compiled Keras prediction step. Compare the two paths before
+  deciding which should be the default; keep `tta=[]` for speed controls.
+- Extend the fixed-logit evidence to matched model fits, update trajectories,
+  and mixed-precision resume. The CPU audit did not compare model weights,
+  inactive-head optimizer behavior, or independent augmentations. Recheck the
+  default intensity recipe on real native 2D and thick-slice or cascade cases
+  before declaring it universally equivalent in capacity or accuracy.
+- Verify real anisotropic and class-wise replay, GPU TTA with recorded mirror
+  axes, and longer matched workflows before release. For data parallelism,
+  use [Keras `DataParallel`](https://keras.io/api/distribution/data_parallel/)
+  as the JAX starting point. Still validate global batch and Dice reductions,
+  Grain sharding, and checkpoint recovery on more than one device.
+
+Runnable probes are under `benchmarks/trainer_benchmark/nnunet/`. Each report
+should identify the revision, dataset and fold, configuration, precision,
+TTA, backend, and cold versus warm timings. Preserve the first failing stage
+and its tolerance instead of relying on one aggregate Dice score.

@@ -6,7 +6,11 @@ import pytest
 from scipy.special import expit
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.inference import PreparedVolume, VolumePrediction, export_prediction
+from medicai.trainers.nnunet.inference.predictor import (
+    PreparedVolume,
+    VolumePrediction,
+    export_prediction,
+)
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 
@@ -193,7 +197,7 @@ def test_ensemble_averages_window_probabilities_before_source_export(
     nifti_case, tmp_path, monkeypatch, configuration
 ):
     from medicai.trainers.nnunet import pipeline as pipeline_module
-    from medicai.trainers.nnunet.inference import ensemble_contract
+    from medicai.trainers.nnunet.inference.predictor import ensemble_contract
     from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
     pipeline, plan, images, affine, extent, mask = nifti_case
@@ -256,7 +260,7 @@ def test_ensemble_averages_window_probabilities_before_source_export(
 
 
 def test_ensemble_merges_fold_logits_and_rejects_mixed_scores(nifti_case, tmp_path, monkeypatch):
-    from medicai.trainers.nnunet.inference import ensemble_contract
+    from medicai.trainers.nnunet.inference.predictor import ensemble_contract
     from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
     class ConstantLogits:
@@ -304,7 +308,7 @@ def test_prediction_rejects_invalid_fold_selection(nifti_case, tmp_path, folds):
 
 
 def test_all_available_folds_only_discovers_requested_checkpoints(tmp_path):
-    from medicai.trainers.nnunet.inference import resolve_predict_folds
+    from medicai.trainers.nnunet.inference.predictor import resolve_predict_folds
 
     for name, weights in [
         ("fold_10", "final"),

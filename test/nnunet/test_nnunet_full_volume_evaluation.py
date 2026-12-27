@@ -10,7 +10,7 @@ from medicai.trainers.nnunet.preprocessing import hash_source_file
 
 @pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based"])
 def test_full_volume_metrics_mask_ignore_and_keep_false_positives(task_type):
-    from medicai.trainers.nnunet.evaluation import score_volume, summarize_scores
+    from medicai.trainers.nnunet.inference.evaluation import score_volume, summarize_scores
 
     labels = {"background": 0, "target": 1}
     if task_type != "binary":

@@ -1,6 +1,9 @@
 import pytest
 
-from benchmarks.nnunet_postprocessing_parity import _fixture, compare_postprocessing
+from benchmarks.trainer_benchmark.nnunet.nnunet_postprocessing_parity import (
+    _fixture,
+    compare_postprocessing,
+)
 
 
 @pytest.mark.integration

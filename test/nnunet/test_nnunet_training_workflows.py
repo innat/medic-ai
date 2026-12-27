@@ -157,6 +157,18 @@ def _fixture_pipeline(
 
 
 @pytest.mark.integration
+def test_default_intensity_recipe_is_enabled_only_for_training_patches(tmp_path, monkeypatch):
+    _fixture, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = nnUNetPipeline(tmp_path)
+    monkeypatch.setattr(pipeline_module, "build_pygrain_dataset", lambda dataset, **_: dataset)
+
+    training = pipeline.dataset(cross_validation=cv)
+    validation = pipeline.dataset(split="validation", cross_validation=cv)
+    assert len(training.augmentor.intensity_recipe["stages"]) == 7
+    assert training.augment and not validation.augment
+
+
+@pytest.mark.integration
 def test_jax_fullres_loader_enables_center_output_and_matches_reference(tmp_path, monkeypatch):
     if keras.config.backend() != "jax":
         pytest.skip("The optimized full-resolution path is JAX-only.")
@@ -233,7 +245,7 @@ def test_categorical_training_from_saved_cache(
     [("2d", "linear"), ("2d", "cubic_spline"), ("3d_fullres", "cubic_spline")],
     ids=["linear-slices", "cubic-slices", "cubic-volume"],
 )
-def test_opt_in_intensity_recipe_trains_and_records_provenance(
+def test_default_intensity_recipe_trains_and_records_provenance(
     tmp_path, monkeypatch, configuration, resampling
 ):
     pytest.importorskip("grain")
@@ -246,7 +258,7 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
         image_resampling=resampling,
         target_spacing=spacing,
     )
-    pipeline = open_pipeline(intensity_augmentation=True)
+    pipeline = nnUNetPipeline(tmp_path)
     if spacing is not None:
         expected_grid = (16, 13, 13) if configuration == "2d" else (13, 13, 13)
         with np.load(pipeline.preprocessed_dir / configuration / "case_00.npz") as cached:
@@ -272,7 +284,7 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
     assert recipe["stages"][4]["transform"] == "low_resolution"
     assert recipe["stages"][4]["ignore_axes"] == []
     if spacing is not None:
-        reopened = open_pipeline(intensity_augmentation=True)
+        reopened = nnUNetPipeline(tmp_path)
         result = reopened.evaluate(save_probabilities=True)
         assert result["source_provenance"] == "verified"
         (case,) = result["metric_per_case"]
@@ -280,17 +292,17 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
         with np.load(case["probabilities_file"]) as archive:
             assert archive["probabilities"].shape == (16, 16, 16, 1)
             assert np.isfinite(archive["probabilities"]).all()
-    spatial_only = open_pipeline()
+    spatial_only = open_pipeline(output_path=pipeline.output_path)
     spatial_only.compile(jit_compile=False)
     with pytest.raises(ValueError, match="training settings differ"):
         spatial_only.fit(cross_validation=cv, epochs=1, verbose=0, resume=True)
 
 
 @pytest.mark.integration
-def test_intensity_opt_in_requires_and_uses_cached_normalization_mask(tmp_path, monkeypatch):
+def test_default_intensity_requires_and_uses_cached_normalization_mask(tmp_path, monkeypatch):
     pytest.importorskip("grain")
-    open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
-    pipeline = open_pipeline(intensity_augmentation=True)
+    _, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    pipeline = nnUNetPipeline(tmp_path)
     fingerprint = json.loads(pipeline.fingerprint_path.read_text())
     fingerprint["use_mask_for_norm"] = {"T1": True}
     pipeline.fingerprint_path.write_text(json.dumps(fingerprint))

@@ -6,8 +6,11 @@ from weakref import ref
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_fit_batches import probe_jax_steps
-from benchmarks.nnunet_loader_stages import LoaderStageProbe, summarize_loader_steps
+from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import probe_jax_steps
+from benchmarks.trainer_benchmark.nnunet.nnunet_loader_stages import (
+    LoaderStageProbe,
+    summarize_loader_steps,
+)
 
 pytestmark = pytest.mark.unit
 

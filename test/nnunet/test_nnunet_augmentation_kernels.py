@@ -2,7 +2,11 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.nnunet_augmentation_kernels import _build_probes, _check_outputs, _profile_patch
+from benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_kernels import (
+    _build_probes,
+    _check_outputs,
+    _profile_patch,
+)
 from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
