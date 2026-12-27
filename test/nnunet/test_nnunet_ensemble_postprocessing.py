@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.evaluation import _score_volume
+from medicai.trainers.nnunet.evaluation import score_volume
 from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 
@@ -59,7 +59,7 @@ def ensemble_inputs(tmp_path):
                         ).hexdigest(),
                         "prediction_file": str(prediction_file),
                         "probabilities_file": str(probability_file),
-                        "metrics": _score_volume(truth, predicted, task),
+                        "metrics": score_volume(truth, predicted, task),
                     }
                 ],
             }

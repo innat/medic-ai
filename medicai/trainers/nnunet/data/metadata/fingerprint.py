@@ -7,13 +7,13 @@ from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.data.preprocessing.normalization import (
-    _is_ct_modality,
     compute_intensity_stats,
+    is_ct_modality,
 )
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    _hash_source_file,
-    _load_image_channels,
     compute_nonzero_bbox,
+    hash_source_file,
+    load_image_channels,
 )
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 from medicai.trainers.nnunet.utils.io import (
@@ -29,7 +29,7 @@ _INTENSITY_SAMPLES_PER_CASE = 10_000
 _CT_SAMPLE_SEED = 1234
 
 
-def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
+def fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
     """Bind validated statistics to the resolved manifest and source file contents."""
     paths = set()
     for item in manifest.items:
@@ -37,7 +37,7 @@ def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
         labels = item.labels if isinstance(item.labels, list) else [item.labels]
         paths.update(path for path in labels if path is not None)
     try:
-        hashes = {path: _hash_source_file(path) for path in sorted(paths)}
+        hashes = {path: hash_source_file(path) for path in sorted(paths)}
     except OSError:
         # Let analysis report missing or unreadable files with case context.
         return None
@@ -49,7 +49,7 @@ def _fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _resolve_output_channels(task_type, class_names, target_class_ids):
+def resolve_output_channels(task_type, class_names, target_class_ids):
     if task_type == "binary":
         return 1
     if task_type == "multi-label":
@@ -59,20 +59,20 @@ def _resolve_output_channels(task_type, class_names, target_class_ids):
     return len(class_names)
 
 
-def _resolve_regions(item, manifest):
+def resolve_regions(item, manifest):
     return item.regions or manifest.regions
 
 
-def _resolve_multilabel_output_channels(item, manifest):
+def resolve_multilabel_output_channels(item, manifest):
     if (item.label_output or manifest.label_output) == "regions":
-        return len(_resolve_regions(item, manifest))
+        return len(resolve_regions(item, manifest))
     target_class_ids = manifest.target_class_ids
     if target_class_ids:
         return len(target_class_ids)
     return max(1, len(manifest.class_names) - 1)
 
 
-def _collect_multilabel_class_stats(item, manifest, spatial_dims, target_class_ids):
+def collect_multilabel_class_stats(item, manifest, spatial_dims, target_class_ids):
     if item.labels is None:
         return {}, 0
 
@@ -95,7 +95,7 @@ def _collect_multilabel_class_stats(item, manifest, spatial_dims, target_class_i
             layout=label_layout,
         )
         label_data = collapse_single_channel(label_data, label_dims)
-        regions = _resolve_regions(item, manifest)
+        regions = resolve_regions(item, manifest)
         for region_idx, class_ids in enumerate(regions, start=1):
             region_mask = np.isin(label_data.astype(np.int64), class_ids)
             counts[region_idx] = int(region_mask.sum())
@@ -182,14 +182,14 @@ def fingerprint_dataset(
     dataset_name = dataset_name or manifest.dataset_name
     n_classes = len(class_names)
     if task_type == "multi-label":
-        output_channels = _resolve_multilabel_output_channels(items[0], manifest)
+        output_channels = resolve_multilabel_output_channels(items[0], manifest)
     elif task_type == "region_based":
-        region_definitions = _resolve_regions(items[0], manifest)
+        region_definitions = resolve_regions(items[0], manifest)
         if not region_definitions:
             raise ValueError("Region-based tasks require at least one region definition.")
         output_channels = len(region_definitions)
     else:
-        output_channels = _resolve_output_channels(task_type, class_names, target_class_ids)
+        output_channels = resolve_output_channels(task_type, class_names, target_class_ids)
 
     spacings = []
     sizes = []
@@ -198,7 +198,7 @@ def fingerprint_dataset(
     class_voxel_counts = {class_id: 0 for class_id in range(n_classes)}
     total_voxels = 0
     all_images_per_modality = {modality_idx: [] for modality_idx in range(len(modalities))}
-    ct_modalities = [_is_ct_modality(name) for name in modalities]
+    ct_modalities = [is_ct_modality(name) for name in modalities]
     has_ct = any(ct_modalities)
     ct_fallback_samples: dict[int, list[np.ndarray]] = {}
     rng = np.random.default_rng(0)
@@ -210,7 +210,7 @@ def fingerprint_dataset(
             continue
         image_layout = item.image_layout or manifest.image_layout
 
-        channels, spacing, full_shape, case_spatial_dims, _ = _load_image_channels(
+        channels, spacing, full_shape, case_spatial_dims, _ = load_image_channels(
             case_files,
             expected_spatial_dims=manifest.spatial_dims,
             original_spacing_override=item.spacing,
@@ -242,7 +242,7 @@ def fingerprint_dataset(
         if item.labels is not None:
             if task_type == "multi-label":
                 # For intensity stats, we just need ANY foreground
-                # (This part is simplified vs _collect_multilabel_class_stats to avoid double-loading)
+                # (This part is simplified vs collect_multilabel_class_stats to avoid double-loading)
                 label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
                 combined_mask = None
                 for lp in label_paths:
@@ -258,7 +258,7 @@ def fingerprint_dataset(
                 ct_mask = combined_mask if has_ct else None
 
                 # Still need counts for JSON
-                multilabel_counts, case_total = _collect_multilabel_class_stats(
+                multilabel_counts, case_total = collect_multilabel_class_stats(
                     item, manifest, case_spatial_dims, target_class_ids
                 )
                 for class_id, count in multilabel_counts.items():
@@ -298,7 +298,7 @@ def fingerprint_dataset(
         if ct_count:
             ct_fallback_samples.clear()
 
-        def _sample_intensities(img, mask=None, nonzero_only=True, sampler=rng):
+        def sample_intensities(img, mask=None, nonzero_only=True, sampler=rng):
             if mask is not None and np.any(mask):
                 pixels = img[mask]
             elif nonzero_only:
@@ -316,13 +316,13 @@ def fingerprint_dataset(
                 indices = ct_rng.choice(ct_count, _INTENSITY_SAMPLES_PER_CASE, replace=True)
             samples = all_images_per_modality[mod_idx]
             if not ct_modalities[mod_idx]:
-                samples.append(_sample_intensities(cropped, foreground_mask))
+                samples.append(sample_intensities(cropped, foreground_mask))
             elif ct_rng is not None:
                 samples.append(cropped[ct_mask][indices])
             elif not samples:
                 # Only use crop intensities if the entire dataset lacks CT foreground.
                 ct_fallback_samples.setdefault(mod_idx, []).append(
-                    _sample_intensities(cropped, nonzero_only=False, sampler=fallback_rng)
+                    sample_intensities(cropped, nonzero_only=False, sampler=fallback_rng)
                 )
 
     intensity_stats = {}

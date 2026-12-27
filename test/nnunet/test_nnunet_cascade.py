@@ -17,7 +17,7 @@ from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationPipeline,
 )
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
-from medicai.trainers.nnunet.inference import _ensemble_contract
+from medicai.trainers.nnunet.inference import ensemble_contract
 from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
@@ -87,7 +87,7 @@ def cascade_source(tmp_path, monkeypatch):
                 "n_folds": 2,
                 "fold_train_cases": [cases[1 - fold].id],
                 "fold_validation_cases": [case.id],
-                "ensemble_contract": _ensemble_contract(manifest, plan, fingerprint, "3d_lowres"),
+                "ensemble_contract": ensemble_contract(manifest, plan, fingerprint, "3d_lowres"),
             },
         }
         (directory / "training_run.json").write_text(json.dumps(provenance), encoding="utf-8")

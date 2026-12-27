@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.evaluation import _score_volume
+from medicai.trainers.nnunet.evaluation import score_volume
 from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 
@@ -86,7 +86,7 @@ def _array_reports(tmp_path, rank, file_format="npy"):
                         "prediction_file": str(folder / f"{case.id}.npy"),
                         "probabilities_file": str(folder / f"{case.id}.npz"),
                         "array_geometry": geometry,
-                        "metrics": _score_volume(target.transpose(axis_order), prediction, task),
+                        "metrics": score_volume(target.transpose(axis_order), prediction, task),
                     }
                 ],
             }

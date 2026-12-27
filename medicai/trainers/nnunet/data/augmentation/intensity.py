@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from .transforms import AugmentationConfig
 
 
-class _RandomPatchGaussianNoise(RandomTransform):
+class RandomPatchGaussianNoise(RandomTransform):
     """Sample one stddev for all modalities, with independent voxel noise."""
 
     def __init__(self, stddev_range: tuple[float, float], prob: float, seed: int | None) -> None:
@@ -59,7 +59,7 @@ class _RandomPatchGaussianNoise(RandomTransform):
         return self.record_random_transform(bundle, params={"keys": ["image"]}, applied=active)
 
 
-def _gated_patch_correction(
+def gated_patch_correction(
     transform: RandomGamma | RandomContrast,
     tensor: Any,
     apply_mask: Any,
@@ -94,24 +94,24 @@ def _gated_patch_correction(
     return restore_from_batch_axis(output, added_batch), apply_mask
 
 
-class _RandomPatchGamma(RandomGamma):
+class RandomPatchGamma(RandomGamma):
     """Skip the gamma correction when no channel is selected."""
 
     def _transform_tensor(self, tensor: Any, apply_mask: Any) -> tuple[Any, Any]:
         if self.prob == 1 and self.channel_prob == 1:
             return super()._transform_tensor(tensor, apply_mask)
-        return _gated_patch_correction(
+        return gated_patch_correction(
             self, tensor, apply_mask, self._sample_exponents, self._adjust_gamma
         )
 
 
-class _RandomPatchContrast(RandomContrast):
+class RandomPatchContrast(RandomContrast):
     """Skip contrast correction when no channel is selected."""
 
     def _transform_tensor(self, tensor: Any, apply_mask: Any) -> tuple[Any, Any]:
         if self.prob == 1 and self.channel_prob == 1:
             return super()._transform_tensor(tensor, apply_mask)
-        return _gated_patch_correction(
+        return gated_patch_correction(
             self,
             tensor,
             apply_mask,
@@ -121,7 +121,7 @@ class _RandomPatchContrast(RandomContrast):
         )
 
 
-def _image_transforms(
+def image_transforms(
     config: AugmentationConfig, layout: str, ignored_axes: tuple[int, ...], seed: int | None
 ) -> tuple[list[RandomTransform], list[dict[str, Any]]]:
     """Build the nnU-Net image-only recipe and its ordered provenance."""
@@ -135,7 +135,7 @@ def _image_transforms(
     specs = (
         (
             "gaussian_noise",
-            _RandomPatchGaussianNoise,
+            RandomPatchGaussianNoise,
             config.p_noise,
             {"stddev_range": config.noise_stddev_range},
         ),
@@ -151,7 +151,7 @@ def _image_transforms(
             },
         ),
         ("brightness", RandomScaleIntensity, config.p_brightness, contrast),
-        ("contrast", _RandomPatchContrast, config.p_contrast, {**contrast, "preserve_range": True}),
+        ("contrast", RandomPatchContrast, config.p_contrast, {**contrast, "preserve_range": True}),
         (
             "low_resolution",
             RandomSimulateLowResolution,
@@ -166,11 +166,11 @@ def _image_transforms(
         ),
         (
             "inverted_gamma",
-            _RandomPatchGamma,
+            RandomPatchGamma,
             config.p_inverted_gamma,
             {**gamma, "invert_image": True},
         ),
-        ("gamma", _RandomPatchGamma, config.p_gamma, {**gamma, "invert_image": False}),
+        ("gamma", RandomPatchGamma, config.p_gamma, {**gamma, "invert_image": False}),
     )
     transforms, stages = [], []
     for index, (name, transform, prob, options) in enumerate(specs):
@@ -180,7 +180,7 @@ def _image_transforms(
             continue
         kwargs = {"prob": prob, **options}
         stage_seed = None if seed is None else seed + index
-        if transform is _RandomPatchGaussianNoise:
+        if transform is RandomPatchGaussianNoise:
             transforms.append(transform(seed=stage_seed, **kwargs))
         else:
             transforms.append(transform("image", input_layout=layout, seed=stage_seed, **kwargs))

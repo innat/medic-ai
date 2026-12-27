@@ -3,8 +3,8 @@ import pytest
 
 from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocessing
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    _collect_class_locations,
-    _load_labels,
+    collect_class_locations,
+    load_labels,
 )
 
 
@@ -17,10 +17,10 @@ def test_thick_slice_preprocessing_keeps_planes_separate(source_spacing, target_
     values = np.asarray([0, 2, 4, 7], dtype=np.float32)
     source = np.moveaxis(np.broadcast_to(values[:, None, None], (4, 2, 3)), 0, axis)
     labels = source.astype(np.int64)
-    (image,) = preprocessing._resample_channels(
+    (image,) = preprocessing.resample_channels(
         [source], source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
     )
-    label = preprocessing._resample_label_map(
+    label = preprocessing.resample_label_map(
         labels, source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
     )
     expected = np.repeat(values, 2) if axis != 2 else values[1::2]
@@ -34,8 +34,8 @@ def test_thick_slice_preprocessing_keeps_planes_separate(source_spacing, target_
 def test_thick_slice_preprocessing_does_not_choose_an_arbitrary_tied_axis():
     image = np.arange(12, dtype=np.float32).reshape(3, 2, 2)
     source, target = (4, 4, 1), (2, 2, 1)
-    (ordinary,) = preprocessing._resample_channels([image], source, target, "3d_fullres")
-    (tied,) = preprocessing._resample_channels(
+    (ordinary,) = preprocessing.resample_channels([image], source, target, "3d_fullres")
+    (tied,) = preprocessing.resample_channels(
         [image], source, target, "3d_fullres", separate_coarse_axis=True
     )
     np.testing.assert_array_equal(tied, ordinary)
@@ -79,7 +79,7 @@ def test_image_modalities_must_have_matching_spatial_shapes(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not match the other modalities"):
-        preprocessing._load_image_channels(
+        preprocessing.load_image_channels(
             list(arrays), expected_spatial_dims=3, image_layout="DHW"
         )
 
@@ -96,7 +96,7 @@ def test_nifti_modalities_must_have_matching_affines(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not match"):
-        preprocessing._load_image_channels(
+        preprocessing.load_image_channels(
             list(arrays), expected_spatial_dims=3, image_layout="DHW"
         )
 
@@ -111,7 +111,7 @@ def test_modalities_must_have_matching_spacing(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="spacing .* expected .* other modalities"):
-        preprocessing._load_image_channels(
+        preprocessing.load_image_channels(
             list(arrays), expected_spatial_dims=3, image_layout="DHW"
         )
 
@@ -124,7 +124,7 @@ def test_channel_free_image_layout_gets_channel_axis_when_stacked(monkeypatch):
         lambda _: _loaded(source, spacing=(0.7, 0.8, 2.5)),
     )
 
-    channels, spacing, _, spatial_dims, _ = preprocessing._load_image_channels(
+    channels, spacing, _, spatial_dims, _ = preprocessing.load_image_channels(
         ["case.npy"], expected_spatial_dims=3, image_layout="HWD"
     )
     image = np.stack(channels, axis=-1)
@@ -142,7 +142,7 @@ def test_image_loader_returns_source_nifti_affine(monkeypatch):
         lambda _: _loaded(np.zeros((4, 5, 6), dtype=np.float32), affine),
     )
 
-    *_, source_affine = preprocessing._load_image_channels(
+    *_, source_affine = preprocessing.load_image_channels(
         ["case.nii.gz"], expected_spatial_dims=3, image_layout="DHW"
     )
 
@@ -163,7 +163,7 @@ def test_preprocessing_preserves_configured_ignore_label_id(monkeypatch, task_ty
         lambda _: _loaded(labels),
     )
 
-    result = _load_labels(
+    result = load_labels(
         "label.npy",
         spatial_dims=3,
         task_type=task_type,
@@ -178,7 +178,7 @@ def test_preprocessing_preserves_configured_ignore_label_id(monkeypatch, task_ty
 def test_foreground_locations_exclude_configured_ignore_label_id():
     labels = np.asarray([0, 1, 2, 0, 1, 2, 0, 1], dtype=np.int16).reshape(2, 2, 2)
 
-    locations = _collect_class_locations(labels, ignore_class_ids=[2])
+    locations = collect_class_locations(labels, ignore_class_ids=[2])
 
     assert set(locations) == {"1"}
 
@@ -194,7 +194,7 @@ def test_label_must_match_image_shape_and_nifti_affine(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not share the image NIfTI affine"):
-        preprocessing._validate_label_alignment(
+        preprocessing.validate_label_alignment(
             label_paths="label.nii.gz",
             image_shape=[4, 5, 6],
             image_affine=image_affine,
@@ -208,7 +208,7 @@ def test_label_must_match_image_shape_and_nifti_affine(monkeypatch):
             "load_medical_image",
             lambda _: _loaded(np.zeros((4, 5, 7), dtype=np.float32), image_affine),
         )
-        preprocessing._validate_label_alignment(
+        preprocessing.validate_label_alignment(
             label_paths="label.nii.gz",
             image_shape=[4, 5, 6],
             image_affine=image_affine,
@@ -226,7 +226,7 @@ def test_label_spacing_uses_its_own_axis_order(monkeypatch):
         lambda _: _loaded(label, spacing=None),
     )
 
-    preprocessing._validate_label_alignment(
+    preprocessing.validate_label_alignment(
         label_paths="label.tif",
         image_shape=[4, 2, 3],  # canonical DHW
         image_affine=None,
@@ -242,10 +242,10 @@ def test_2d_configuration_resamples_3d_volumes_slice_wise():
     label = np.zeros((3, 8, 10), dtype=np.int64)
     label[:, 2:6, 3:7] = 2
 
-    resampled_image = preprocessing._resample_channels(
+    resampled_image = preprocessing.resample_channels(
         [image], original_spacing=[4.0, 1.0, 1.0], target_spacing=[0.5, 0.5], configuration="2d"
     )[0]
-    resampled_label = preprocessing._resample_label_map(
+    resampled_label = preprocessing.resample_label_map(
         label,
         original_spacing=[4.0, 1.0, 1.0],
         target_spacing=[0.5, 0.5],

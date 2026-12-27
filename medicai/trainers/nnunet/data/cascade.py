@@ -6,7 +6,7 @@ from typing import Sequence
 import numpy as np
 
 
-def _load_previous_stage(path: Path, shape: tuple[int, ...]) -> np.ndarray:
+def load_previous_stage(path: Path, shape: tuple[int, ...]) -> np.ndarray:
     with np.load(path, allow_pickle=False) as archive:
         segmentation = archive["segmentation"]
     if segmentation.shape != shape or not np.issubdtype(segmentation.dtype, np.integer):
@@ -14,7 +14,7 @@ def _load_previous_stage(path: Path, shape: tuple[int, ...]) -> np.ndarray:
     return segmentation
 
 
-def _append_previous_stage(
+def append_previous_stage(
     image: np.ndarray, segmentation: np.ndarray, labels: Sequence[int]
 ) -> np.ndarray:
     if segmentation.shape != image.shape[:-1]:

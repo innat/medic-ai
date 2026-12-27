@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.training.provenance import _snapshot_validation_sources
+from medicai.trainers.nnunet.training.provenance import snapshot_validation_sources
 
 
 @pytest.mark.parametrize("file_format", ["npy", "tiff"])
@@ -79,7 +79,7 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     provenance = {
         "run_metadata": {"fold_train_cases": ["train"], "fold_validation_cases": ["holdout"]}
     }
-    provenance["run_metadata"]["validation_sources"] = _snapshot_validation_sources(
+    provenance["run_metadata"]["validation_sources"] = snapshot_validation_sources(
         DatasetManifest.from_json(pipeline.manifest_file),
         [pipeline.preprocessed_dir / configuration / "holdout.npz"],
         plan.preprocessed_properties_dirname,

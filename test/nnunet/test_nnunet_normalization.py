@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.inference import _prepare_volume
+from medicai.trainers.nnunet.inference import prepare_volume
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint, nnUNetPlan
 
 
@@ -78,7 +78,7 @@ def test_normalization_recipe_preserves_legacy_and_shares_training_prediction(tm
         np.testing.assert_allclose(actual, expected, atol=1e-6)
         if masked:
             np.testing.assert_array_equal(cache["normalization_mask"], mask)
-    prediction = _prepare_volume(
+    prediction = prepare_volume(
         [image_path],
         manifest=manifest,
         plan=plan,

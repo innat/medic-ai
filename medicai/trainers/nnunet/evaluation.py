@@ -6,25 +6,25 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 
-from medicai.trainers.nnunet.data.cascade import _append_previous_stage, _load_previous_stage
+from medicai.trainers.nnunet.data.cascade import append_previous_stage, load_previous_stage
 from medicai.trainers.nnunet.data.metadata.manifest import (
     CaseRecord,
     DatasetManifest,
     ManifestItem,
     TaskSpec,
 )
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
 from medicai.trainers.nnunet.inference import (
     _NIFTI_EXTENSIONS,
-    _checkpoint_mirror_axes,
-    _export_prediction,
-    _predict_volume,
-    _prediction_paths,
-    _prepare_volume,
-    _PreparedVolume,
+    PreparedVolume,
+    checkpoint_mirror_axes,
+    export_prediction,
+    predict_volume,
+    prediction_paths,
+    prepare_volume,
 )
-from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
+from medicai.trainers.nnunet.source_geometry import ArrayGeometry
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     load_medical_image,
@@ -32,7 +32,7 @@ from medicai.trainers.nnunet.utils.io import (
 )
 
 
-def _validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseRecord]:
+def validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseRecord]:
     run = provenance.get("run_metadata", {})
     train, held_out = run.get("fold_train_cases"), run.get("fold_validation_cases")
     if not isinstance(train, list) or not train or not isinstance(held_out, list) or not held_out:
@@ -49,8 +49,8 @@ def _validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseR
     return [cases[case_id] for case_id in held_out]
 
 
-def _check_validation_source(item: ManifestItem, label_path: str, expected: dict | None) -> dict:
-    record = {"reference_sha256": _hash_source_file(label_path), "source_verified": False}
+def check_validation_source(item: ManifestItem, label_path: str, expected: dict | None) -> dict:
+    record = {"reference_sha256": hash_source_file(label_path), "source_verified": False}
     if expected is None:
         return record
     if not isinstance(expected, dict):
@@ -60,13 +60,13 @@ def _check_validation_source(item: ManifestItem, label_path: str, expected: dict
             raise ValueError(f"Validation case {item.case_id!r}: source {field} changed.")
     if record["reference_sha256"] != expected.get("label_sha256"):
         raise ValueError(f"Validation case {item.case_id!r}: source label changed.")
-    images = [_hash_source_file(path) for path in item.images]
+    images = [hash_source_file(path) for path in item.images]
     if images != expected.get("image_sha256"):
         raise ValueError(f"Validation case {item.case_id!r}: source image files changed.")
     return {**record, "image_sha256": images, "source_verified": True}
 
 
-def _foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
+def foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
     return (
         task.regions
         if task.task_type == "region_based"
@@ -78,14 +78,14 @@ def _foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
     )
 
 
-def _score_volume(reference: np.ndarray, prediction: np.ndarray, task: TaskSpec) -> dict:
+def score_volume(reference: np.ndarray, prediction: np.ndarray, task: TaskSpec) -> dict:
     if reference.shape != prediction.shape:
         raise ValueError("Reference and prediction must have the same voxel shape.")
     if task.ignore_class_ids:
         valid = ~np.isin(reference, task.ignore_class_ids)
         reference, prediction = reference[valid], prediction[valid]
     scores = {}
-    for name, label_ids in _foreground_targets(task).items():
+    for name, label_ids in foreground_targets(task).items():
         truth = np.isin(reference, label_ids)
         predicted = np.isin(prediction, label_ids)
         tp = int(np.count_nonzero(truth & predicted))
@@ -105,28 +105,28 @@ def _score_volume(reference: np.ndarray, prediction: np.ndarray, task: TaskSpec)
     return scores
 
 
-def _mean_defined(values) -> float | None:
+def mean_defined(values) -> float | None:
     defined = [value for value in values if value is not None]
     return sum(defined) / len(defined) if defined else None
 
 
-def _summarize_scores(case_scores: list[dict]) -> tuple[dict, dict]:
+def summarize_scores(case_scores: list[dict]) -> tuple[dict, dict]:
     mean = {
         target: {
-            metric: _mean_defined(scores[target][metric] for scores in case_scores)
+            metric: mean_defined(scores[target][metric] for scores in case_scores)
             for metric in metrics
         }
         for target, metrics in case_scores[0].items()
     }
     foreground_mean = {
-        metric: _mean_defined(values[metric] for values in mean.values())
+        metric: mean_defined(values[metric] for values in mean.values())
         for metric in ("Dice", "IoU")
     }
     return mean, foreground_mean
 
 
-def _load_reference(
-    path: str, volume: _PreparedVolume, task: TaskSpec, *, label_layout: str | None = None
+def load_reference(
+    path: str, volume: PreparedVolume, task: TaskSpec, *, label_layout: str | None = None
 ) -> np.ndarray:
     if volume.affine is None:
         rank = len(volume.shape)
@@ -135,7 +135,7 @@ def _load_reference(
             raise ValueError(
                 f"Validation reference {path} must be an array in the source geometry."
             )
-        labels = _read_array_labels(path, rank, label_layout)
+        labels = read_array_labels(path, rank, label_layout)
         if labels.shape != volume.shape:
             raise ValueError(f"Validation reference {path} shape does not match the source image.")
         labels = labels.transpose(volume.array_order)
@@ -156,13 +156,13 @@ def _load_reference(
     return labels
 
 
-def _read_array_labels(path: str, rank: int, label_layout: str | None) -> np.ndarray:
+def read_array_labels(path: str, rank: int, label_layout: str | None) -> np.ndarray:
     labels, _, _, _ = load_medical_image(path)
     labels, _ = normalize_layout_and_spacing(labels, rank, layout=label_layout)
     return collapse_single_channel(labels, rank)
 
 
-def _evaluate_fold(
+def evaluate_fold(
     model,
     checkpoint_path,
     manifest,
@@ -176,10 +176,10 @@ def _evaluate_fold(
     mirroring,
     previous_stage=None,
 ) -> dict:
-    cases = _validation_cases(manifest, provenance)
+    cases = validation_cases(manifest, provenance)
     output = output_path if output_path is not None else checkpoint_path.parent / "validation"
     network = plan.configurations[configuration]
-    mirror_axes = _checkpoint_mirror_axes(
+    mirror_axes = checkpoint_mirror_axes(
         provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
     )
     source_paths = {
@@ -192,12 +192,12 @@ def _evaluate_fold(
     if not isinstance(expected_sources, dict):
         raise ValueError("Invalid validation source provenance in the checkpoint.")
     source_records = {
-        case.id: _check_validation_source(items[case.id], case.label, expected_sources.get(case.id))
+        case.id: check_validation_source(items[case.id], case.label, expected_sources.get(case.id))
         for case in cases
     }
     for case in cases:
         case_id = normalize_case_id(case.id)
-        paths, array_input = _prediction_paths(case.image_paths, manifest.modalities, rank)
+        paths, array_input = prediction_paths(case.image_paths, manifest.modalities, rank)
         suffix = ".npy" if array_input else ".nii.gz"
         prediction_path = output / f"{case_id}{suffix}"
         probabilities_path = output / f"{case_id}.npz" if save_probabilities else None
@@ -209,7 +209,7 @@ def _evaluate_fold(
             raise ValueError("Evaluation outputs cannot overwrite raw manifest data.")
 
         item = items[case.id]
-        volume = _prepare_volume(
+        volume = prepare_volume(
             paths,
             manifest=manifest,
             plan=plan,
@@ -219,7 +219,7 @@ def _evaluate_fold(
             spacing=case.spacing,
             input_layout=item.image_layout,
         )
-        reference = _load_reference(
+        reference = load_reference(
             case.label,
             volume,
             manifest.task,
@@ -227,9 +227,9 @@ def _evaluate_fold(
         )
         image = volume.image
         if previous_stage is not None:
-            prior = _load_previous_stage(previous_stage[case.id], image.shape[:-1])
-            image = _append_previous_stage(image, prior, network.cascade_labels)
-        prediction = _predict_volume(
+            prior = load_previous_stage(previous_stage[case.id], image.shape[:-1])
+            image = append_previous_stage(image, prior, network.cascade_labels)
+        prediction = predict_volume(
             model,
             image,
             network,
@@ -239,7 +239,7 @@ def _evaluate_fold(
             cval=0.0,
             mirror_axes=mirror_axes,
         )
-        _export_prediction(volume, prediction, manifest.task, prediction_path, probabilities_path)
+        export_prediction(volume, prediction, manifest.task, prediction_path, probabilities_path)
         hard_map = (
             np.load(prediction_path, allow_pickle=False)
             if array_input
@@ -252,7 +252,7 @@ def _evaluate_fold(
                 **source_records[case.id],
                 **(
                     {
-                        "array_geometry": _ArrayGeometry(
+                        "array_geometry": ArrayGeometry(
                             item.image_layout.replace("C", ""), volume.source_spacing
                         ).to_dict()
                     }
@@ -263,11 +263,11 @@ def _evaluate_fold(
                 "probabilities_file": (
                     str(probabilities_path) if probabilities_path is not None else None
                 ),
-                "metrics": _score_volume(reference, hard_map, manifest.task),
+                "metrics": score_volume(reference, hard_map, manifest.task),
             }
         )
 
-    mean, foreground_mean = _summarize_scores([result["metrics"] for result in results])
+    mean, foreground_mean = summarize_scores([result["metrics"] for result in results])
     report = {
         "dataset": manifest.name,
         "task": manifest.task.to_dict(),

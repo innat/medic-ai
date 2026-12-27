@@ -11,9 +11,9 @@ import numpy as np
 
 from benchmarks.nnunet_paired_brats import _find_cases, _folds, _prepare_medicai, _write_json
 from medicai.trainers.nnunet.data.augmentation.spatial import (
-    _center_window,
-    _sample_volume_window,
-    _warp_categorical_patch,
+    center_window,
+    sample_volume_window,
+    warp_categorical_patch,
 )
 
 
@@ -29,7 +29,7 @@ def _capture_patch(dataset, batch_index: int, seed: int, slot: int) -> dict:
             if normalization_mask is not None:
                 captured["normalization_mask"] = normalization_mask
         current_slot += 1
-        crop = _center_window(label.shape, patch_size)
+        crop = center_window(label.shape, patch_size)
         return image[crop], label[crop]
 
     with patch.object(dataset, "augmentor", capture):
@@ -77,21 +77,21 @@ def _center_kernels(
         raise ValueError("The center-output benchmark only covers the full 3D affine path.")
     if set(keys) - {"image", "label", "normalization_mask"}:
         raise ValueError("The center-output benchmark does not profile cascade inputs.")
-    window = _center_window(source, target)
+    window = center_window(source, target)
     spatial_keys = {"image": "image_trilinear", "label": "categorical_vote"}
     if "normalization_mask" in keys:
         spatial_keys["normalization_mask"] = "normalization_mask_nearest"
 
     def sample(value, key, matrix):
         if key in affine._categorical_ids:
-            return _warp_categorical_patch(
+            return warp_categorical_patch(
                 value[..., 0],
                 matrix[0],
                 affine._categorical_ids[key],
                 int(affine.fill_value[key]),
                 output_window=window,
             )[..., None]
-        return _sample_volume_window(
+        return sample_volume_window(
             value,
             matrix,
             window,

@@ -14,10 +14,10 @@ from medicai.transforms.random.affine import (
 from medicai.transforms.random.random_affine import _rotation_2d, _rotation_3d
 from medicai.transforms.tensor_bundle import TensorBundle
 
-from .jax_spatial import _shared_neighbor_vote
+from .jax_spatial import shared_neighbor_vote
 
 
-def _dummy_2d_axes(patch_size: Sequence[int], spacing: Sequence[float] | None) -> tuple[int, ...]:
+def dummy_2d_axes(patch_size: Sequence[int], spacing: Sequence[float] | None) -> tuple[int, ...]:
     if len(patch_size) != 3:
         return ()
     # The planner puts the coarse axis first unless a custom plan reorders it.
@@ -25,14 +25,14 @@ def _dummy_2d_axes(patch_size: Sequence[int], spacing: Sequence[float] | None) -
     return (coarse,) if max(patch_size) / patch_size[coarse] > 3.0 else ()
 
 
-def _center_window(source: Sequence[int], target: Sequence[int]) -> tuple[slice, ...]:
+def center_window(source: Sequence[int], target: Sequence[int]) -> tuple[slice, ...]:
     if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
         raise ValueError("The output patch must fit the source grid and have the same rank.")
     starts = [(size - out) // 2 for size, out in zip(source, target)]
     return tuple(slice(start, start + size) for start, size in zip(starts, target))
 
 
-def _sample_volume_window(
+def sample_volume_window(
     value: Any,
     matrix: Any,
     window: tuple[slice, ...],
@@ -53,7 +53,7 @@ def _sample_volume_window(
     )
 
 
-def _warp_categorical_patch(
+def warp_categorical_patch(
     labels: Any,
     matrix: Any,
     class_ids: tuple[int, ...],
@@ -107,7 +107,7 @@ def _warp_categorical_patch(
     return winner
 
 
-class _LabelAwareAffine(RandomAffine):
+class LabelAwareAffine(RandomAffine):
     """Use membership voting for configured categorical keys only."""
 
     def __init__(self, *, categorical_ids: Mapping[str, tuple[int, ...]], **kwargs: Any) -> None:
@@ -121,13 +121,13 @@ class _LabelAwareAffine(RandomAffine):
 
     def _apply_tensor(self, tensor: Any, key: str, matrix: Any) -> Any:
         window = (
-            _center_window(tensor.shape[:-1], self._output_size)
+            center_window(tensor.shape[:-1], self._output_size)
             if self._output_size is not None
             else None
         )
         if key not in self._categorical_ids:
             if window is not None:
-                return _sample_volume_window(
+                return sample_volume_window(
                     tensor,
                     matrix,
                     window,
@@ -138,9 +138,9 @@ class _LabelAwareAffine(RandomAffine):
             return super()._apply_tensor(tensor, key, matrix)
         # The trainer's transforms receive a single channel-last patch.
         vote = (
-            _shared_neighbor_vote
+            shared_neighbor_vote
             if self._shared_neighbor_vote and key == "label" and window is not None
-            else _warp_categorical_patch
+            else warp_categorical_patch
         )
         return vote(
             tensor[..., 0],
@@ -151,7 +151,7 @@ class _LabelAwareAffine(RandomAffine):
         )[..., None]
 
 
-class _CenterAffineChoice(RandomChoice):
+class CenterAffineChoice(RandomChoice):
     """Select one spatial affine or crop directly when it is skipped."""
 
     def __init__(self, *, output_size: tuple[int, ...], **kwargs: Any) -> None:
@@ -166,7 +166,7 @@ class _CenterAffineChoice(RandomChoice):
         return False
 
     def _crop(self, tensor: Any) -> Any:
-        return tensor[_center_window(tensor.shape[:-1], self._output_size)]
+        return tensor[center_window(tensor.shape[:-1], self._output_size)]
 
     def apply_with_params(self, bundle: TensorBundle, params: Mapping[str, Any]) -> TensorBundle:
         result = super().apply_with_params(bundle, params)
@@ -199,7 +199,7 @@ class _CenterAffineChoice(RandomChoice):
         return bundle
 
 
-class _SynchronizedScaleAffine(_LabelAwareAffine):
+class SynchronizedScaleAffine(LabelAwareAffine):
     """Sample one output-to-input scale and reuse the standard affine warp."""
 
     def __init__(

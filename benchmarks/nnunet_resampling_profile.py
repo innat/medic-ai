@@ -14,8 +14,8 @@ import psutil
 from keras import ops
 
 from benchmarks.nnunet_spline_reference import _read_volume
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _resample_channels
-from medicai.trainers.nnunet.data.preprocessing.resampling import _resize_spline_image
+from medicai.trainers.nnunet.data.preprocessing.pipeline import resample_channels
+from medicai.trainers.nnunet.data.preprocessing.resampling import resize_spline_image
 from medicai.transforms import Resize
 
 
@@ -32,7 +32,7 @@ def _profile(data, shape, recipe, device, mode, repeats):
 
         def resample():
             return np.stack(
-                _resample_channels(
+                resample_channels(
                     channels, spacing, target_spacing, configuration, image_resampling=recipe
                 ),
                 axis=-1,
@@ -51,7 +51,7 @@ def _profile(data, shape, recipe, device, mode, repeats):
                     result = (
                         resize({"image": tensor})["image"]
                         if recipe == "linear"
-                        else _resize_spline_image(
+                        else resize_spline_image(
                             tensor, shape, coarse_axis=0 if mode == "slices" else None
                         )
                     )

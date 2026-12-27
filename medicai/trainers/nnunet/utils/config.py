@@ -8,13 +8,13 @@ _LEGACY_NORMALIZATION_VERSION = 1
 _NORMALIZATION_VERSION = 2
 
 
-def _validate_image_resampling(method: str) -> str:
+def validate_image_resampling(method: str) -> str:
     if method not in ("linear", "cubic_spline"):
         raise ValueError("image_resampling must be 'linear' or 'cubic_spline'.")
     return method
 
 
-def _validate_normalization_version(version: int) -> int:
+def validate_normalization_version(version: int) -> int:
     if type(version) is not int or version not in (
         _LEGACY_NORMALIZATION_VERSION,
         _NORMALIZATION_VERSION,
@@ -283,10 +283,10 @@ class PreprocessedCaseProperties:
         self.cache_signature = cache_signature
         self.separate_coarse_axis = separate_coarse_axis
         self.label_aware_resampling = label_aware_resampling
-        self.image_resampling = _validate_image_resampling(image_resampling)
+        self.image_resampling = validate_image_resampling(image_resampling)
         self.has_normalization_mask = has_normalization_mask
-        self.normalization_version = _validate_normalization_version(normalization_version)
-        self.transpose_forward = _spatial_permutation(transpose_forward, spatial_dims)
+        self.normalization_version = validate_normalization_version(normalization_version)
+        self.transpose_forward = spatial_permutation(transpose_forward, spatial_dims)
 
     def to_dict(self):
         return vars(self)
@@ -300,7 +300,7 @@ class PreprocessedCaseProperties:
         return cls(**data)
 
 
-def _spatial_permutation(
+def spatial_permutation(
     order: list[int] | tuple[int, ...] | None, rank: int
 ) -> list[int]:
     identity = list(range(rank))
@@ -365,10 +365,10 @@ class nnUNetPlan:
         self.network_type = network_type
         self.target_spacing = target_spacing if target_spacing is not None else [1.0, 1.0, 1.0]
         rank = len(self.target_spacing)
-        self.transpose_forward = _spatial_permutation(transpose_forward, rank)
+        self.transpose_forward = spatial_permutation(transpose_forward, rank)
         self.transpose_backward = [self.transpose_forward.index(i) for i in range(rank)]
         if transpose_backward is not None and (
-            _spatial_permutation(transpose_backward, rank) != self.transpose_backward
+            spatial_permutation(transpose_backward, rank) != self.transpose_backward
         ):
             raise ValueError("transpose_backward must be the inverse of transpose_forward.")
 
@@ -392,9 +392,9 @@ class nnUNetPlan:
         self.regions_class_order = regions_class_order
         self.separate_coarse_axis = separate_coarse_axis
         self.label_aware_resampling = label_aware_resampling
-        self.image_resampling = _validate_image_resampling(image_resampling)
+        self.image_resampling = validate_image_resampling(image_resampling)
         self.planner = planner
-        self.normalization_version = _validate_normalization_version(normalization_version)
+        self.normalization_version = validate_normalization_version(normalization_version)
 
     def uses_separate_coarse_axis(self, configuration: str) -> bool:
         """Return whether this configuration selects anisotropic resampling."""

@@ -162,18 +162,18 @@ def get_spatial_shape(data, spatial_dims):
     return list(data.shape[:spatial_dims])
 
 
-def _normalize_layout_name(layout):
+def normalize_layout_name(layout):
     if layout is None:
         return None
     return "".join(ch for ch in str(layout).upper() if ch.isalpha())
 
 
-def _target_layout(spatial_dims):
+def channel_last_layout(spatial_dims):
     spatial_axes = "HW" if spatial_dims == 2 else "DHW"
     return spatial_axes + "C"
 
 
-def _transpose_to_layout(data, source_layout, target_layout):
+def transpose_to_layout(data, source_layout, target_layout):
     axis_map = {axis: idx for idx, axis in enumerate(source_layout)}
     return np.transpose(data, [axis_map[axis] for axis in target_layout])
 
@@ -183,12 +183,12 @@ def normalize_layout(data, spatial_dims, layout=None):
     Normalize arrays to channel-last format using specific layout hints.
     """
 
-    layout = _normalize_layout_name(layout)
+    layout = normalize_layout_name(layout)
     if layout is not None and len(layout) == data.ndim:
         spatial_target = "HW" if spatial_dims == 2 else "DHW"
-        target = spatial_target if data.ndim == spatial_dims else _target_layout(spatial_dims)
+        target = spatial_target if data.ndim == spatial_dims else channel_last_layout(spatial_dims)
         if layout != target:
-            return _transpose_to_layout(data, layout, target)
+            return transpose_to_layout(data, layout, target)
         return data
 
     if data.ndim == spatial_dims:
@@ -222,7 +222,7 @@ def normalize_layout_and_spacing(data, spatial_dims, spacing=None, layout=None):
     if spatial_dims not in (2, 3):
         raise ValueError(f"spatial_dims must be 2 or 3, got {spatial_dims}.")
 
-    source_layout = _normalize_layout_name(layout)
+    source_layout = normalize_layout_name(layout)
     target_spatial = "HW" if spatial_dims == 2 else "DHW"
     if len(source_layout) != data.ndim or len(set(source_layout)) != len(source_layout):
         raise ValueError(
@@ -240,7 +240,7 @@ def normalize_layout_and_spacing(data, spatial_dims, spacing=None, layout=None):
         )
 
     target_layout = target_spatial + ("C" if "C" in source_layout else "")
-    normalized = _transpose_to_layout(data, source_layout, target_layout)
+    normalized = transpose_to_layout(data, source_layout, target_layout)
     if spacing is None:
         return normalized, spacing
 

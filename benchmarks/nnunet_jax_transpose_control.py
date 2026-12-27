@@ -28,9 +28,9 @@ def _native_forward(image, weights):
 
 
 def _explicit_padding_forward(image, weights):
-    from medicai.trainers.nnunet.models.jax_upsampling import _padded_conv3d_transpose
+    from medicai.trainers.nnunet.models.jax_upsampling import padded_conv3d_transpose
 
-    return _padded_conv3d_transpose(image, *weights)
+    return padded_conv3d_transpose(image, *weights)
 
 
 def _compiled_memory(executable) -> dict | None:

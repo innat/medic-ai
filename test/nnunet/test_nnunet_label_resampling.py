@@ -14,7 +14,7 @@ from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 @pytest.mark.unit
 def test_label_resampling_respects_class_ids_and_tie_order():
     label = ops.convert_to_tensor([[0, 4], [0, 4]], dtype="int32")
-    result = resampling._resize_label_memberships(label, (2, 3), (4, 2, 0))
+    result = resampling.resize_label_memberships(label, (2, 3), (4, 2, 0))
     # Linear interpolation of IDs would invent the declared-but-absent class 2.
     np.testing.assert_array_equal(ops.convert_to_numpy(result), [[0, 4, 4], [0, 4, 4]])
     assert keras.backend.standardize_dtype(result.dtype) == "int32"
@@ -23,7 +23,7 @@ def test_label_resampling_respects_class_ids_and_tie_order():
 @pytest.mark.unit
 def test_label_resampling_keeps_exact_midpoint_after_uneven_zoom():
     label = ops.convert_to_tensor([[[0]], [[9]]], dtype="int32")
-    output = resampling._resize_label_memberships(label, (41, 1, 1), (0, 9))
+    output = resampling.resize_label_memberships(label, (41, 1, 1), (0, 9))
     expected = np.repeat([0, 9], [20, 21]).reshape(41, 1, 1)
     np.testing.assert_array_equal(ops.convert_to_numpy(output), expected)
 
@@ -32,10 +32,10 @@ def test_label_resampling_keeps_exact_midpoint_after_uneven_zoom():
 def test_label_resampling_split_integer_weights_match_single_part(monkeypatch):
     label = ops.convert_to_tensor([[[0, 1], [4, 9]], [[9, 4], [0, 1]]], dtype="int32")
     target, class_ids = (3, 3, 3), (0, 1, 4, 9)
-    expected = resampling._resize_label_memberships(label, target, class_ids)
+    expected = resampling.resize_label_memberships(label, target, class_ids)
     # Exercise carrying between the low and high parts without a huge volume.
     monkeypatch.setattr(resampling, "_INT32_MAX", 127)
-    split = resampling._resize_label_memberships(label, target, class_ids)
+    split = resampling.resize_label_memberships(label, target, class_ids)
     np.testing.assert_array_equal(ops.convert_to_numpy(split), ops.convert_to_numpy(expected))
 
 
@@ -49,7 +49,7 @@ def test_label_resampling_3d_keeps_coarse_axis_nearest(coarse_axis):
     data = np.moveaxis(label, 0, axis)
     size = [3, 3, 3]
     size[axis] = 5
-    result = resampling._resize_label_memberships(
+    result = resampling.resize_label_memberships(
         ops.convert_to_tensor(data), tuple(size), (0, 4), coarse_axis=coarse_axis
     )
     expected = np.broadcast_to(np.array([0, 0, 4, 4, 4])[:, None, None], (5, 3, 3))
@@ -73,7 +73,7 @@ def test_label_resampling_matches_scipy_class_masks(shape, target):
             prefilter=False,
         )
         expected[membership >= 0.5] = class_id
-    result = resampling._resize_label_memberships(ops.convert_to_tensor(label), target, class_ids)
+    result = resampling.resize_label_memberships(ops.convert_to_tensor(label), target, class_ids)
     np.testing.assert_array_equal(ops.convert_to_numpy(result), expected)
 
 
@@ -85,7 +85,7 @@ def test_label_resampling_compiles_on_jax():
 
     label = ops.convert_to_tensor([[1, 9], [0, 4]], dtype="int32")
     compiled = jax.jit(
-        lambda array: resampling._resize_label_memberships(array, (3, 3), (0, 1, 4, 9))
+        lambda array: resampling.resize_label_memberships(array, (3, 3), (0, 1, 4, 9))
     )
     result = compiled(label)
     np.testing.assert_array_equal(ops.convert_to_numpy(result), [[1, 9, 9], [1, 0, 9], [0, 4, 4]])
@@ -106,7 +106,7 @@ def test_label_resampling_gpu_preserves_categorical_planes(jit_compile):
     expected = np.moveaxis(expected_planes[[0, 0, 1, 1, 1]], 0, 1)
 
     def resize(label):
-        return resampling._resize_label_memberships(
+        return resampling.resize_label_memberships(
             label, (3, 5, 3), (0, 1, 2, 4, 9), coarse_axis=1
         )
 

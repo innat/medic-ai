@@ -7,22 +7,22 @@ from typing import Any
 
 import numpy as np
 
-from medicai.trainers.nnunet.data.cascade import _append_previous_stage
+from medicai.trainers.nnunet.data.cascade import append_previous_stage
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
-from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
+from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
+from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id, validate_splits
 from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
     _LEGACY_WINDOW_POLICY,
     _NNUNET_WINDOW_POLICY,
-    _checkpoint_mirror_axes,
-    _decode,
-    _ensemble_contract,
-    _predict_volume,
-    _prepare_volume,
-    _resolve_predict_folds,
-    _restore_probabilities,
+    checkpoint_mirror_axes,
+    decode,
+    ensemble_contract,
+    predict_volume,
+    prepare_volume,
+    resolve_predict_folds,
+    restore_probabilities,
 )
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
@@ -38,7 +38,7 @@ _FULLRES = "3d_fullres"
 _CASCADE = "3d_cascade_fullres"
 
 
-def _cache_pair(cache_dir, plan, case_id):
+def cache_pair(cache_dir, plan, case_id):
     properties = {}
     for configuration in (_LOWRES, _FULLRES):
         directory = cache_dir / configuration
@@ -80,7 +80,7 @@ def _cache_pair(cache_dir, plan, case_id):
     return low, full
 
 
-def _prepare_cascade(
+def prepare_cascade(
     *,
     manifest: DatasetManifest,
     fingerprint: DatasetFingerprint,
@@ -93,8 +93,8 @@ def _prepare_cascade(
 ) -> dict[str, Any]:
     """Produce one provenance-checked, next-stage segmentation per training case."""
     network = plan.configurations[_LOWRES]
-    contract = _ensemble_contract(manifest, plan, fingerprint, _LOWRES)
-    folds = _resolve_predict_folds("all", checkpoint, checkpoint_dir)
+    contract = ensemble_contract(manifest, plan, fingerprint, _LOWRES)
+    folds = resolve_predict_folds("all", checkpoint, checkpoint_dir)
     fold_info = {}
     splits = []
     for fold in folds:
@@ -115,7 +115,7 @@ def _prepare_cascade(
         raise ValueError("Cascade case IDs must be file names, not paths.")
     splits = validate_splits(splits, case_ids)
     names = {normalize_case_id(case_id): case_id for case_id in case_ids}
-    pairs = {case_id: _cache_pair(cache_dir, plan, case_id) for case_id in case_ids}
+    pairs = {case_id: cache_pair(cache_dir, plan, case_id) for case_id in case_ids}
 
     output_dir = cache_dir / _CASCADE / "previous_stage"
     index = output_dir / "manifest.json"
@@ -137,8 +137,8 @@ def _prepare_cascade(
         model, path, provenance = load_model(fold, checkpoint)
         if path.resolve() != fold_info[fold].resolve():
             raise ValueError(f"Loaded an unexpected checkpoint for low-resolution fold {fold}.")
-        axes = _checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
-        checkpoint_sha256 = _hash_source_file(path)
+        axes = checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
+        checkpoint_sha256 = hash_source_file(path)
         for held_out in split["val"]:
             case_id = names[held_out]
             low, full = pairs[case_id]
@@ -148,7 +148,7 @@ def _prepare_cascade(
                 raise ValueError(
                     f"Low-resolution image shape does not match the cache for {case_id}."
                 )
-            prediction = _predict_volume(
+            prediction = predict_volume(
                 model,
                 image,
                 network,
@@ -161,11 +161,11 @@ def _prepare_cascade(
             if report.setdefault("score_space", prediction.score_space) != prediction.score_space:
                 raise ValueError("Cascade folds must use the same inference score space.")
             axis = (
-                _coarse_axis(low.target_spacing, full.target_spacing)
+                select_coarse_axis(low.target_spacing, full.target_spacing)
                 if low.separate_coarse_axis
                 else None
             )
-            aligned = _restore_probabilities(
+            aligned = restore_probabilities(
                 prediction,
                 tuple(full.shape_after_resampling),
                 manifest.task.task_type,
@@ -173,14 +173,14 @@ def _prepare_cascade(
             )
             if not np.isfinite(aligned).all():
                 raise ValueError(f"Nonfinite low-resolution prediction for {case_id}.")
-            segmentation, _ = _decode(aligned, manifest.task)
+            segmentation, _ = decode(aligned, manifest.task)
             output = output_dir / f"{case_id}.npz"
             save_npz({"segmentation": segmentation}, output)
             report["cases"][case_id] = {
                 "fold": fold,
                 "path": str(output),
                 "checkpoint_sha256": checkpoint_sha256,
-                "prediction_sha256": _hash_source_file(output),
+                "prediction_sha256": hash_source_file(output),
                 "source_cache_signature": low.cache_signature,
                 "target_cache_signature": full.cache_signature,
             }
@@ -190,7 +190,7 @@ def _prepare_cascade(
     return report
 
 
-def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
+def cascade_inputs(cache_dir, plan, manifest, fingerprint):
     directory = cache_dir / _CASCADE / "previous_stage"
     index = directory / "manifest.json"
     if not index.is_file():
@@ -211,7 +211,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         raise ValueError(
             "The cascade must use the full-resolution preprocessing grid and modalities."
         )
-    expected = _ensemble_contract(manifest, plan, fingerprint, _LOWRES)
+    expected = ensemble_contract(manifest, plan, fingerprint, _LOWRES)
     if (
         report.get("dataset") != manifest.name
         or report.get("contract") != expected
@@ -235,7 +235,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
         path = directory / f"{case_id}.npz"
         target = cache_dir / _FULLRES / plan.preprocessed_properties_dirname / f"{case_id}.json"
         props = PreprocessedCaseProperties.from_json(target)
-        digest = _hash_source_file(path)
+        digest = hash_source_file(path)
         if (
             not props.cache_signature
             or props.cache_signature != record.get("target_cache_signature")
@@ -261,7 +261,7 @@ def _cascade_inputs(cache_dir, plan, manifest, fingerprint):
     }
 
 
-def _predict_cascade_input(
+def predict_cascade_input(
     pipeline,
     volume,
     paths,
@@ -276,7 +276,7 @@ def _predict_cascade_input(
 ):
     """Build the previous-stage channels for a case not in the training cache."""
     lowres = plan.get_configuration(_LOWRES)
-    prepared = _prepare_volume(
+    prepared = prepare_volume(
         paths,
         manifest=manifest,
         plan=plan,
@@ -293,18 +293,18 @@ def _predict_cascade_input(
     prediction = None
     folds = dependency["folds"]
     checkpoint = dependency["checkpoint"]
-    contract = _ensemble_contract(manifest, plan, fingerprint, _LOWRES)
+    contract = ensemble_contract(manifest, plan, fingerprint, _LOWRES)
     for fold in sorted(folds, key=int):
         model, path, provenance = pipeline._load_fold_model(int(fold), checkpoint)
         if (
-            _hash_source_file(path) != folds[fold]
+            hash_source_file(path) != folds[fold]
             or provenance.get("run_metadata", {}).get("ensemble_contract") != contract
         ):
             raise ValueError(
                 f"Low-resolution checkpoint for fold {fold} differs from cascade training."
             )
-        axes = _checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
-        scores = _predict_volume(
+        axes = checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
+        scores = predict_volume(
             model,
             prepared.image,
             lowres,
@@ -322,16 +322,16 @@ def _predict_cascade_input(
             prediction.add(scores)
         del model, scores
     axis = (
-        _coarse_axis(prepared.planned_spacing, volume.planned_spacing)
+        select_coarse_axis(prepared.planned_spacing, volume.planned_spacing)
         if prepared.planned_spacing is not None and volume.planned_spacing is not None
         else None
     )
     prediction.values[...] /= len(folds)
-    aligned = _restore_probabilities(
+    aligned = restore_probabilities(
         prediction, volume.image.shape[:-1], manifest.task.task_type, coarse_axis=axis
     )
     if not np.isfinite(aligned).all():
         raise ValueError("Low-resolution cascade prediction contains nonfinite probabilities.")
-    segmentation, _ = _decode(aligned, manifest.task)
+    segmentation, _ = decode(aligned, manifest.task)
     labels = plan.get_configuration(_CASCADE).cascade_labels
-    return replace(volume, image=_append_previous_stage(volume.image, segmentation, labels))
+    return replace(volume, image=append_previous_stage(volume.image, segmentation, labels))

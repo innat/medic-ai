@@ -27,9 +27,9 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
-from medicai.trainers.nnunet.planning.planners import _patch_topology
-from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
+from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
+from medicai.trainers.nnunet.planning.planners import patch_topology
+from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
 
 _EPOCHS = 2
 _UPDATES_PER_EPOCH = 2
@@ -136,14 +136,14 @@ def _start(dataset_root: Path, work_dir: Path, dataset: str) -> dict:
     reader_spacing = source_spacing[::-1]
     planned_source_spacing = [reader_spacing[axis] for axis in plan.transpose_forward]
     coarse_axis = (
-        _coarse_axis(planned_source_spacing, cfg.target_spacing)
+        select_coarse_axis(planned_source_spacing, cfg.target_spacing)
         if plan.uses_separate_coarse_axis(_CONFIGURATION)
         else None
     )
     assert (coarse_axis is not None) == (dataset == "prostate")
     # Keep the real target spacing and axis order; only bound the training geometry.
     cfg.patch_size = [16 if axis == coarse_axis else 64 for axis in range(3)]
-    cfg.pool_op_kernel_sizes, cfg.conv_kernel_sizes = _patch_topology(
+    cfg.pool_op_kernel_sizes, cfg.conv_kernel_sizes = patch_topology(
         cfg.patch_size, cfg.target_spacing
     )
     cfg.n_pooling = len(cfg.pool_op_kernel_sizes)
@@ -162,7 +162,7 @@ def _start(dataset_root: Path, work_dir: Path, dataset: str) -> dict:
         raise RuntimeError("The smoke run did not interrupt at the epoch boundary.")
 
     (backup,) = pipeline.output_path.rglob("training_backup")
-    assert _read_backup_epoch(backup, _EPOCHS) == 1
+    assert read_backup_epoch(backup, _EPOCHS) == 1
     assert audit.epochs == [0] and audit.final_state["updates"] == _UPDATES_PER_EPOCH
     return {
         "pid": os.getpid(),
@@ -186,7 +186,7 @@ def _resume(work_dir: Path) -> dict:
     interrupted = _read_json(work_dir / "start.json")
     pipeline = nnUNetPipeline(work_dir)
     backups = list(pipeline.output_path.rglob("training_backup"))
-    if len(backups) != 1 or _read_backup_epoch(backups[0], _EPOCHS) != 1:
+    if len(backups) != 1 or read_backup_epoch(backups[0], _EPOCHS) != 1:
         raise ValueError("Resume requires the epoch-1 backup from the start phase.")
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
     cache = pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)["configurations"][

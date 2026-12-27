@@ -12,12 +12,12 @@ import numpy as np
 from keras import ops
 
 from benchmarks.nnunet_cascade import _CASE_IDS, _MODALITIES, _case_root, _volume
-from medicai.trainers.nnunet.data.augmentation.intensity import _image_transforms
+from medicai.trainers.nnunet.data.augmentation.intensity import image_transforms
 from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationConfig
 from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    _load_image_channels,
-    _normalize_and_resample_images,
     crop_to_nonzero,
+    load_image_channels,
+    normalize_and_resample_images,
 )
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.transforms import Compose
@@ -27,11 +27,11 @@ _SEED = 12345
 
 def _read_patch(root: Path, patch_size: tuple[int, ...]) -> np.ndarray:
     case_root = _case_root(root)
-    images, spacing, _, _, _ = _load_image_channels(
+    images, spacing, _, _, _ = load_image_channels(
         [_volume(case_root, _CASE_IDS[0], modality) for modality in _MODALITIES]
     )
     cropped, _, _ = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=3)
-    normalized = _normalize_and_resample_images(
+    normalized = normalize_and_resample_images(
         cropped,
         spacing,
         spacing,
@@ -76,8 +76,8 @@ def _measure(pipeline: Compose, image: np.ndarray, iterations: int) -> dict:
 def _profile(image: np.ndarray, iterations: int, forced_iterations: int) -> dict:
     config = AugmentationConfig(intensity_augmentation=True)
     with keras.device("cpu"):
-        stages, metadata = _image_transforms(config, "DHWC", (), _SEED)
-        forced_stages, _ = _image_transforms(config, "DHWC", (), _SEED)
+        stages, metadata = image_transforms(config, "DHWC", (), _SEED)
+        forced_stages, _ = image_transforms(config, "DHWC", (), _SEED)
         results = {}
         for stage, forced, info in zip(stages, forced_stages, metadata, strict=True):
             name = info["transform"]
@@ -92,7 +92,7 @@ def _profile(image: np.ndarray, iterations: int, forced_iterations: int) -> dict
                 ),
             }
         # Use fresh seeds for the composed run rather than continuing from an isolated stage.
-        chain, _ = _image_transforms(config, "DHWC", (), _SEED)
+        chain, _ = image_transforms(config, "DHWC", (), _SEED)
         composed = _measure(Compose(chain, jit_compile=True), image, iterations)
     return {
         "backend": keras.config.backend(),

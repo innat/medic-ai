@@ -7,11 +7,11 @@ import pytest
 from benchmarks.nnunet_spatial_warp import (
     _capture_patch,
     _center_kernels,
-    _center_window,
     _kernels,
     _profile,
     _verify,
     _verify_center,
+    center_window,
 )
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -93,7 +93,7 @@ def test_center_output_preserves_full_grid_votes_and_image_coordinates(matrix_ty
     import jax
 
     source, target = (9, 10, 11), (6, 7, 8)
-    window = _center_window(source, target)
+    window = center_window(source, target)
     assert [(axis.start, axis.stop) for axis in window] == [(1, 7), (1, 8), (1, 9)]
     with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
         augmentor = AugmentationPipeline(

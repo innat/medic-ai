@@ -9,8 +9,8 @@ from medicai.trainers.nnunet.data.augmentation.cascade import (
     _DILATE,
     _ERODE,
     _OPEN,
-    _ball_morphology,
-    _RandomCascadeMorphology,
+    RandomCascadeMorphology,
+    ball_morphology,
 )
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -46,7 +46,7 @@ def test_ball_morphology_matches_noninteger_reference_footprint(radius, operatio
         return ~dilate(~value)
 
     reference = (dilate, erode, lambda x: dilate(erode(x)), lambda x: erode(dilate(x)))[operation]
-    actual = _ball_morphology(
+    actual = ball_morphology(
         ops.convert_to_tensor(mask), radius, 8, ops.convert_to_tensor(operation)
     )
     np.testing.assert_array_equal(ops.convert_to_numpy(actual), reference(mask))
@@ -56,7 +56,7 @@ def test_cascade_morphology_reassigns_gained_voxels_and_touches_only_prior(monke
     prior = np.zeros((5, 5, 5, 1), dtype=np.int32)
     prior[2, 2, 2, 0] = 4
     prior[2, 2, 3, 0] = 1
-    transform = _RandomCascadeMorphology((4, 1), prob=1, radius_range=(1, 1), seed=2)
+    transform = RandomCascadeMorphology((4, 1), prob=1, radius_range=(1, 1), seed=2)
     monkeypatch.setattr(keras.random, "shuffle", lambda x, **_: x)
     monkeypatch.setattr(
         transform, "random_integers", lambda **_: ops.convert_to_tensor([_DILATE, _ERODE])
@@ -134,7 +134,7 @@ def test_train_size_morphology_runs_on_gpu(monkeypatch):
     prior = np.zeros((128, 128, 128, 1), dtype=np.float32)
     prior[32:96, 32:96, 32:96, 0] = 1
     with keras.device("gpu:0"):
-        transform = _RandomCascadeMorphology(
+        transform = RandomCascadeMorphology(
             (1,), prob=1, channel_prob=1, radius_range=(8, 8), seed=2
         )
         monkeypatch.setattr(

@@ -19,7 +19,7 @@ _LAYOUT_KEYS = {"image", "label"}
 _ARRAY_SUFFIXES = (".npy", ".tif", ".tiff")
 
 
-def _canonical_task_type(value: str) -> str:
+def canonical_task_type(value: str) -> str:
     try:
         return _TASK_ALIASES[value]
     except (KeyError, TypeError) as exc:
@@ -29,7 +29,7 @@ def _canonical_task_type(value: str) -> str:
         ) from exc
 
 
-def _layout_spatial_dims(layout: str | None, *, field_name: str) -> int | None:
+def layout_spatial_dims(layout: str | None, *, field_name: str) -> int | None:
     if layout is None:
         return None
     normalized = "".join(ch for ch in str(layout).upper() if ch.isalpha())
@@ -48,7 +48,7 @@ def _layout_spatial_dims(layout: str | None, *, field_name: str) -> int | None:
     return len(axes)
 
 
-def _resolve_layout_pair(
+def resolve_layout_pair(
     input_layout: str | dict[str, str] | None,
     *,
     fallback_label_layout: str | None = None,
@@ -80,12 +80,12 @@ def _resolve_layout_pair(
     return image_layout, label_layout
 
 
-def _resolve_case_layouts(
+def resolve_case_layouts(
     case_layout: str | dict[str, str] | None,
     default_layout: str | dict[str, str] | None,
 ) -> tuple[str | None, str | None]:
-    default_image, default_label = _resolve_layout_pair(default_layout)
-    case_image, case_label = _resolve_layout_pair(
+    default_image, default_label = resolve_layout_pair(default_layout)
+    case_image, case_label = resolve_layout_pair(
         case_layout,
         fallback_label_layout=default_label,
     )
@@ -96,7 +96,7 @@ def _resolve_case_layouts(
     return image_layout, label_layout
 
 
-def _as_label_mapping(labels: dict[str, Any] | list[str] | tuple[str, ...]) -> dict[str, int]:
+def as_label_mapping(labels: dict[str, Any] | list[str] | tuple[str, ...]) -> dict[str, int]:
     if isinstance(labels, dict):
         try:
             return {str(name): int(value) for name, value in labels.items()}
@@ -133,9 +133,9 @@ class TaskSpec:
     target_class_ids: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.task_type = _canonical_task_type(self.task_type)
+        self.task_type = canonical_task_type(self.task_type)
         self.modalities = [str(value) for value in self.modalities]
-        self.labels = _as_label_mapping(self.labels)
+        self.labels = as_label_mapping(self.labels)
         self.regions = {
             str(name): [int(label_id) for label_id in label_ids]
             for name, label_ids in self.regions.items()
@@ -319,18 +319,18 @@ class ManifestItem:
     label_names: list[str] | None = None
 
 
-def _tiff_sidecar(image_path: str) -> Path:
+def tiff_sidecar(image_path: str) -> Path:
     path = Path(image_path)
     case_stem = path.stem
     case_stem = re.sub(r"_\d{4}$", "", case_stem)
     return path.with_name(f"{case_stem}.json")
 
 
-def _load_sidecar_spacing(image_paths: list[str | Path]) -> tuple[float, ...] | None:
+def load_sidecar_spacing(image_paths: list[str | Path]) -> tuple[float, ...] | None:
     for path in image_paths:
         if Path(path).suffix.lower() not in {".tif", ".tiff"}:
             continue
-        sidecar = _tiff_sidecar(path)
+        sidecar = tiff_sidecar(path)
         if sidecar.is_file():
             with sidecar.open("r", encoding="utf-8") as stream:
                 data = json.load(stream)
@@ -399,7 +399,7 @@ class DatasetManifest:
     @property
     def image_layout(self) -> str | None:
         """Resolved source-axis layout for image arrays."""
-        return _resolve_case_layouts(
+        return resolve_case_layouts(
             None,
             self.input_layout,
         )[0]
@@ -407,7 +407,7 @@ class DatasetManifest:
     @property
     def label_layout(self) -> str | None:
         """Resolved source-axis layout for labels using the manifest default."""
-        return _resolve_case_layouts(None, self.input_layout)[1]
+        return resolve_case_layouts(None, self.input_layout)[1]
 
     @property
     def spatial_dims(self) -> int:
@@ -418,7 +418,7 @@ class DatasetManifest:
                 raise ValueError("manifest spatial_dims must be 2 or 3.")
             return configured
         layouts = [
-            _resolve_case_layouts(
+            resolve_case_layouts(
                 case.input_layout,
                 self.input_layout,
             )[0]
@@ -450,7 +450,7 @@ class DatasetManifest:
             raise ValueError("Case IDs must be non-empty and unique.")
 
         for case in self.cases:
-            image_layout, label_layout = _resolve_case_layouts(
+            image_layout, label_layout = resolve_case_layouts(
                 case.input_layout,
                 self.input_layout,
             )
@@ -471,7 +471,7 @@ class DatasetManifest:
                 raise ValueError(f"Case {case.id!r} contains an empty image path.")
             if not case.label:
                 raise ValueError(f"Case {case.id!r} must provide a non-empty label path.")
-            image_dims = _layout_spatial_dims(
+            image_dims = layout_spatial_dims(
                 image_layout, field_name=f"case {case.id} input_layout"
             )
             if image_dims is not None and image_dims != dataset_spatial_dims:
@@ -479,7 +479,7 @@ class DatasetManifest:
                     f"Case {case.id!r} declares {image_dims}D input_layout, but this dataset "
                     f"uses {dataset_spatial_dims}D spatial data."
                 )
-            label_dims = _layout_spatial_dims(
+            label_dims = layout_spatial_dims(
                 label_layout, field_name=f"case {case.id} input_layout['label']"
             )
             expected_dims = image_dims or dataset_spatial_dims
@@ -511,7 +511,7 @@ class DatasetManifest:
                 )
 
             spacing = (
-                case.spacing if case.spacing is not None else _load_sidecar_spacing(ordered_paths)
+                case.spacing if case.spacing is not None else load_sidecar_spacing(ordered_paths)
             )
             has_tiff = any(suffix in {".tif", ".tiff"} for suffix in suffixes)
             if has_tiff and spacing is None:

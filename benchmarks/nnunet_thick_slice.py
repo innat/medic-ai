@@ -18,7 +18,7 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.planning.planners import _patch_topology
+from medicai.trainers.nnunet.planning.planners import patch_topology
 
 _CONFIGURATION = "3d_fullres"
 
@@ -120,7 +120,7 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
             if axis != coarse_axis:
                 network.target_spacing[axis] *= 1.25
     network.patch_size = [16 if axis == coarse_axis else 64 for axis in range(3)]
-    strides, kernels = _patch_topology(network.patch_size, network.target_spacing)
+    strides, kernels = patch_topology(network.patch_size, network.target_spacing)
     network.pool_op_kernel_sizes = strides
     network.conv_kernel_sizes = kernels
     network.kernel_size = kernels[0]

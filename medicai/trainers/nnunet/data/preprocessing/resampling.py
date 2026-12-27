@@ -19,7 +19,7 @@ def compute_zoom_factors(
     return tuple(float(o) / float(t) for o, t in zip(original_spacing, target_spacing, strict=True))
 
 
-def _coarse_axis(current_spacing: Sequence[float], target_spacing: Sequence[float]) -> int | None:
+def select_coarse_axis(current_spacing: Sequence[float], target_spacing: Sequence[float]) -> int | None:
     """Select a unique coarse axis, preferring anisotropy in the current grid."""
     for spacing in (current_spacing, target_spacing):
         if len(spacing) == 3 and max(spacing) > 3 * min(spacing):
@@ -28,7 +28,7 @@ def _coarse_axis(current_spacing: Sequence[float], target_spacing: Sequence[floa
     return None
 
 
-def _resize_label_memberships(
+def resize_label_memberships(
     label: Any,
     shape: tuple[int, ...],
     class_ids: Sequence[int],
@@ -45,18 +45,18 @@ def _resize_label_memberships(
     if tuple(label.shape) == shape:
         return label
     if coarse_axis is None:
-        return _resize_memberships_linear(label, shape, class_ids)
+        return resize_memberships_linear(label, shape, class_ids)
 
     order = (coarse_axis, *(axis for axis in range(3) if axis != coarse_axis))
     planes = ops.transpose(label, order)
     plane_shape = (shape[order[1]], shape[order[2]])
     if tuple(planes.shape[1:]) != plane_shape:
-        planes = _resize_memberships_linear(planes, plane_shape, class_ids, batched=True)
-    planes = _take_nearest_planes(planes, shape[coarse_axis])
+        planes = resize_memberships_linear(planes, plane_shape, class_ids, batched=True)
+    planes = take_nearest_planes(planes, shape[coarse_axis])
     return ops.transpose(planes, tuple(order.index(axis) for axis in range(3)))
 
 
-def _resize_memberships_linear(
+def resize_memberships_linear(
     label: Any, shape: tuple[int, ...], class_ids: Sequence[int], *, batched: bool = False
 ) -> Any:
     axes = []
@@ -99,51 +99,51 @@ def _resize_memberships_linear(
         if base:
             high = ops.zeros_like(numerator)
             for weights in axes:
-                numerator = _blend_membership_axis(numerator, *weights)
-                high = _blend_membership_axis(high, *weights) + numerator // base
+                numerator = blend_membership_axis(numerator, *weights)
+                high = blend_membership_axis(high, *weights) + numerator // base
                 numerator = numerator % base
             target_high, target_low = divmod(threshold, base)
             qualifies = (high > target_high) | ((high == target_high) & (numerator >= target_low))
         else:
             for weights in axes:
-                numerator = _blend_membership_axis(numerator, *weights)
+                numerator = blend_membership_axis(numerator, *weights)
             qualifies = numerator >= threshold
         resized = ops.where(qualifies, ops.cast(class_id, label.dtype), resized)
     return resized
 
 
-def _blend_membership_axis(
+def blend_membership_axis(
     values: Any, axis: int, lower: Any, upper: Any, left: Any, right: Any
 ) -> Any:
     return ops.take(values, lower, axis=axis) * left + ops.take(values, upper, axis=axis) * right
 
 
-def _take_nearest_planes(planes: Any, count: int) -> Any:
+def take_nearest_planes(planes: Any, count: int) -> Any:
     if planes.shape[0] == count:
         return planes
     indices = (2 * ops.arange(count, dtype="int32") + 1) * planes.shape[0] // (2 * count)
     return ops.take(planes, indices, axis=0)
 
 
-def _resize_spline_image(
+def resize_spline_image(
     image: Any, shape: tuple[int, ...], *, coarse_axis: int | None = None
 ) -> Any:
     """Resize an HWC or DHWC image on the caller's device, clipping per modality."""
     if tuple(image.shape[:-1]) == shape:
         return image
     if coarse_axis is None:
-        return _resize_clipped_spline_batch(image[None, ...], shape)[0]
+        return resize_clipped_spline_batch(image[None, ...], shape)[0]
 
     order = (coarse_axis, *(axis for axis in range(3) if axis != coarse_axis), 3)
     planes = ops.transpose(image, order)
     plane_shape = (shape[order[1]], shape[order[2]])
     if tuple(planes.shape[1:3]) != plane_shape:
-        planes = _resize_clipped_spline_batch(planes, plane_shape)
-    planes = _take_nearest_planes(planes, shape[coarse_axis])
+        planes = resize_clipped_spline_batch(planes, plane_shape)
+    planes = take_nearest_planes(planes, shape[coarse_axis])
     return ops.transpose(planes, tuple(order.index(axis) for axis in range(4)))
 
 
-def _resize_clipped_spline_batch(images: Any, shape: tuple[int, ...]) -> Any:
+def resize_clipped_spline_batch(images: Any, shape: tuple[int, ...]) -> Any:
     # In the separate-axis case each plane is a batch item and clips independently.
     spatial_axes = tuple(range(1, len(shape) + 1))
     low = ops.min(images, axis=spatial_axes, keepdims=True)
@@ -151,7 +151,7 @@ def _resize_clipped_spline_batch(images: Any, shape: tuple[int, ...]) -> Any:
     return ops.clip(_resize_cubic_spline(images, shape), low, high)
 
 
-def _resize_spatial(
+def resize_spatial(
     data: np.ndarray,
     shape: tuple[int, ...],
     *,
@@ -163,12 +163,12 @@ def _resize_spatial(
         return data
 
     if coarse_axis is None:
-        return _resize(data, shape, "HWC" if len(shape) == 2 else "DHWC", nearest)
+        return resize_array(data, shape, "HWC" if len(shape) == 2 else "DHWC", nearest)
 
     planes = np.moveaxis(data, coarse_axis, 0)
     plane_shape = tuple(size for axis, size in enumerate(shape) if axis != coarse_axis)
     if planes.shape[1:-1] != plane_shape:
-        planes = _resize(planes, plane_shape, "BHWC", nearest)
+        planes = resize_array(planes, plane_shape, "BHWC", nearest)
     if planes.shape[0] != shape[coarse_axis]:
         # Nearest sampling at voxel centers, rather than endpoint alignment.
         count = shape[coarse_axis]
@@ -177,7 +177,7 @@ def _resize_spatial(
     return np.moveaxis(planes, 0, coarse_axis)
 
 
-def _resize(data: np.ndarray, shape: tuple[int, ...], layout: str, nearest: bool) -> np.ndarray:
+def resize_array(data: np.ndarray, shape: tuple[int, ...], layout: str, nearest: bool) -> np.ndarray:
     interpolation = "nearest" if nearest else "bilinear" if len(shape) == 2 else "trilinear"
     with keras.device("cpu"):
         resize = Resize(

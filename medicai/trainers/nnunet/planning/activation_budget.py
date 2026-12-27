@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from math import prod
 
 
-def _count_conv_activations(
+def count_conv_activations(
     patch_size: Sequence[int],
     strides: Sequence[Sequence[int]],
     *,
@@ -52,7 +52,7 @@ def _count_conv_activations(
     return encoder + decoder
 
 
-def _conv_activation_budget(spatial_dims: int, gpu_gb: float, mixed_precision: bool) -> float:
+def conv_activation_budget(spatial_dims: int, gpu_gb: float, mixed_precision: bool) -> float:
     """Scale the upstream rank-specific reference to one batch at the target budget."""
     # Reference feature-map counts at 8 GiB, multiplied by their reference batch sizes.
     reference = {2: 85_000_000 * 12, 3: 560_000_000 * 2}[spatial_dims]

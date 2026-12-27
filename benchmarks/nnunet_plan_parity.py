@@ -262,7 +262,7 @@ def _medicai(
         AugmentationPipeline,
     )
     from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_dataset
-    from medicai.trainers.nnunet.data.preprocessing.resampling import _coarse_axis
+    from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
 
     def augment(patch: list[int], spacing: list[float], mask_channels: tuple[int, ...]) -> dict:
         config = AugmentationConfig(intensity_augmentation=True)
@@ -348,7 +348,7 @@ def _medicai(
                 target = props["target_spacing"]
                 coarse_axis = None
                 if plan.uses_separate_coarse_axis(name):
-                    coarse_axis = _coarse_axis(original, target)
+                    coarse_axis = select_coarse_axis(original, target)
                 elif (
                     name == "2d" and len(original) == 3 and plan.image_resampling == "cubic_spline"
                 ):

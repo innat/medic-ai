@@ -10,7 +10,7 @@ from medicai.transforms import RandomTransform, TensorBundle
 _DILATE, _ERODE, _OPEN, _CLOSE = range(4)
 
 
-def _ball_dilate(mask: Any, diameter: Any, max_radius: int) -> Any:
+def ball_dilate(mask: Any, diameter: Any, max_radius: int) -> Any:
     """Dilate by reducing squared distance along each axis of a discrete ball."""
     width = diameter - 1
     limit = ops.cast(width * width, "int32")
@@ -32,7 +32,7 @@ def _ball_dilate(mask: Any, diameter: Any, max_radius: int) -> Any:
     return distance <= limit
 
 
-def _ball_morphology(mask: Any, radius: Any, max_radius: int, operation: Any) -> Any:
+def ball_morphology(mask: Any, radius: Any, max_radius: int, operation: Any) -> Any:
     """Apply a ball operation with neutral outside-patch values for each step."""
     # Upstream samples a float radius and places floor(2r + 1) points across each axis.
     diameter = ops.cast(2 * radius + 1, "int32")
@@ -40,14 +40,14 @@ def _ball_morphology(mask: Any, radius: Any, max_radius: int, operation: Any) ->
 
     def step(value: Any, erode: Any) -> Any:
         return ops.logical_xor(
-            _ball_dilate(ops.logical_xor(value, erode), diameter, max_radius), erode
+            ball_dilate(ops.logical_xor(value, erode), diameter, max_radius), erode
         )
 
     first = step(mask, erode_first)
     return ops.cond(operation >= _OPEN, lambda: step(first, ~erode_first), lambda: first)
 
 
-class _RandomCascadeMorphology(RandomTransform):
+class RandomCascadeMorphology(RandomTransform):
     """Perturb each selected foreground mask in shuffled order on a 3D prior."""
 
     def __init__(
@@ -84,7 +84,7 @@ class _RandomCascadeMorphology(RandomTransform):
             mask = labels == label_id
 
             def apply_operation() -> Any:
-                changed = _ball_morphology(mask, radii[index], self.max_radius, operations[index])
+                changed = ball_morphology(mask, radii[index], self.max_radius, operations[index])
                 # Newly acquired voxels belong only to this class; removals become background.
                 return ops.where(changed, label_id, ops.where(mask, 0, labels))
 

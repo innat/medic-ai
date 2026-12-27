@@ -6,8 +6,8 @@ import keras
 from keras import ops
 
 
-@keras.saving.register_keras_serializable(package="medicai_nnunet")
-class _NNUNetSGD(keras.optimizers.SGD):
+@keras.saving.register_keras_serializable(package="medicai_nnunet", name="_NNUNetSGD")
+class NNUNetSGD(keras.optimizers.SGD):
     """Use coupled weight decay and a momentum buffer independent of the rate.
 
     Keras handles gradient clipping before calling ``update_step``. Decay is

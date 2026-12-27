@@ -8,7 +8,7 @@ from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.trainers.nnunet.inference import _FinalOutputPredictor
+from medicai.trainers.nnunet.inference import FinalOutputPredictor
 
 
 def _asymmetric_prediction(x):
@@ -37,7 +37,7 @@ class _TrackingModel:
 def test_predictor_unflips_and_averages_every_spatial_variant(shape, mirror_axes):
     image = np.linspace(0.05, 0.45, np.prod(shape), dtype=np.float32).reshape(shape)
     model = _TrackingModel()
-    actual = _FinalOutputPredictor(model, mirror_axes=mirror_axes).predict(image)
+    actual = FinalOutputPredictor(model, mirror_axes=mirror_axes).predict(image)
 
     # Only patch spatial axes can move; neither the batch nor channels are mirrored.
     tensor_axes = tuple(axis + 1 for axis in mirror_axes)
@@ -57,21 +57,21 @@ def test_predictor_unflips_and_averages_every_spatial_variant(shape, mirror_axes
 
 @pytest.mark.parametrize("axes", [(-1,), (2,), (0, 0), (True,)])
 def test_mirroring_rejects_axes_outside_the_patch_contract(axes):
-    from medicai.trainers.nnunet.inference import _checkpoint_mirror_axes
+    from medicai.trainers.nnunet.inference import checkpoint_mirror_axes
 
     provenance = {"run_metadata": {"inference_mirror_axes": list(axes)}}
     with pytest.raises(ValueError, match="mirror axes"):
-        _checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True)
+        checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True)
 
 
 def test_mirroring_is_opt_in_and_requires_recorded_training_axes():
-    from medicai.trainers.nnunet.inference import _checkpoint_mirror_axes
+    from medicai.trainers.nnunet.inference import checkpoint_mirror_axes
 
-    assert _checkpoint_mirror_axes({}, spatial_rank=2, mirroring=False) == ()
+    assert checkpoint_mirror_axes({}, spatial_rank=2, mirroring=False) == ()
     with pytest.raises(ValueError, match="recorded training mirror axes"):
-        _checkpoint_mirror_axes({}, spatial_rank=2, mirroring=True)
+        checkpoint_mirror_axes({}, spatial_rank=2, mirroring=True)
     provenance = {"run_metadata": {"inference_mirror_axes": []}}
-    assert _checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True) == ()
+    assert checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True) == ()
 
 
 def test_augmentation_uses_its_declared_mirror_axes():

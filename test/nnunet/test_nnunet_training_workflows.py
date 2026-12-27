@@ -19,7 +19,7 @@ from medicai.trainers.nnunet import (
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
-from medicai.trainers.nnunet.training.checkpoints import _read_backup_epoch
+from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
 
 
 class _InterruptedTraining(RuntimeError):
@@ -507,10 +507,10 @@ def test_resume_rejects_changed_cached_data_and_manifest(tmp_path, monkeypatch):
 
 
 def test_resume_requires_recorded_training_data():
-    from medicai.trainers.nnunet.training.provenance import _require_same_training_inputs
+    from medicai.trainers.nnunet.training.provenance import require_same_training_inputs
 
     with pytest.raises(ValueError, match="saved run does not identify its preprocessed data"):
-        _require_same_training_inputs(None, {"manifest_sha256": "fixture", "cases": {}})
+        require_same_training_inputs(None, {"manifest_sha256": "fixture", "cases": {}})
 
 
 @pytest.mark.parametrize("state", [{}, {"epoch": 3, "batch": 0}, {"epoch": 1, "batch": 2}])
@@ -518,4 +518,4 @@ def test_resume_rejects_invalid_backup_epoch(tmp_path, state):
     (tmp_path / "latest.weights.h5").touch()
     (tmp_path / "training_metadata.json").write_text(json.dumps(state), encoding="utf-8")
     with pytest.raises(ValueError, match="Cannot recover the saved training epoch"):
-        _read_backup_epoch(tmp_path, n_epochs=2)
+        read_backup_epoch(tmp_path, n_epochs=2)

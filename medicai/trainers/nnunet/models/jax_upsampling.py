@@ -3,7 +3,7 @@
 from typing import Any
 
 
-def _padded_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
+def padded_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     """Upsample an NDHWC tensor with a 2x2x2 kernel and stride, using SAME padding."""
     from jax import lax
     from jax import numpy as jnp
@@ -23,7 +23,7 @@ def _padded_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     return result + bias.reshape((1, 1, 1, 1, -1))
 
 
-def _shuffle_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
+def shuffle_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     """Project eight disjoint output voxels per input voxel, then interleave them."""
     from jax import numpy as jnp
 

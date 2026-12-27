@@ -7,8 +7,8 @@ import keras
 from keras import ops
 
 
-@keras.saving.register_keras_serializable(package="medicai_nnunet")
-class _NNUNetDiceCELoss(keras.losses.Loss):
+@keras.saving.register_keras_serializable(package="medicai_nnunet", name="_NNUNetDiceCELoss")
+class NNUNetDiceCELoss(keras.losses.Loss):
     """Soft Dice and cross-entropy with nnU-Net's configuration reductions.
 
     Predictions are channel-last 2D or 3D probabilities. Binary and multiclass

@@ -9,7 +9,7 @@ from .blocks import (
     SegmentationHead,
     UpBlock,
 )
-from .residual_blocks import _ResidualStage
+from .residual_blocks import ResidualStage
 
 
 @keras.saving.register_keras_serializable(package="medicai_nnunet")
@@ -89,7 +89,7 @@ class UNet(keras.Model):
         self.conv_kernel_sizes = conv_kernel_sizes
 
         # Build encoder feature map schedule
-        filter_schedule = _make_filter_schedule(base_filters, max_filters, n_pooling)
+        filter_schedule = make_filter_schedule(base_filters, max_filters, n_pooling)
         self._filter_schedule = filter_schedule  # [f0, f1, …, f_n_pooling]
 
         self.encoder_blocks = []
@@ -127,7 +127,7 @@ class UNet(keras.Model):
                         affine_norm=True,
                         use_bias=True,
                     ),
-                    _ResidualStage(
+                    ResidualStage(
                         filter_schedule[0],
                         filter_schedule[0],
                         conv_kernel_sizes[0],
@@ -142,7 +142,7 @@ class UNet(keras.Model):
             )
             for stage in range(n_pooling):
                 self.encoder_blocks.append(
-                    _ResidualStage(
+                    ResidualStage(
                         filter_schedule[stage],
                         filter_schedule[stage + 1],
                         conv_kernel_sizes[stage + 1],
@@ -269,7 +269,7 @@ class UNet(keras.Model):
         return config
 
 
-def _make_filter_schedule(
+def make_filter_schedule(
     base_filters,
     max_filters,
     n_pooling,

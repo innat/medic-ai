@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks.nnunet_spatial_warp import _profile
-from medicai.trainers.nnunet.data.augmentation.jax_spatial import _shared_neighbor_vote
+from medicai.trainers.nnunet.data.augmentation.jax_spatial import shared_neighbor_vote
 
 
 @contextmanager
@@ -15,11 +15,11 @@ def live_shared_neighbor_vote():
     """Enable the benchmark candidate only for JAX center-output 3D labels."""
     import keras
 
-    from medicai.trainers.nnunet.data.augmentation.spatial import _center_window, _LabelAwareAffine
+    from medicai.trainers.nnunet.data.augmentation.spatial import LabelAwareAffine, center_window
 
     if keras.config.backend() != "jax":
         raise ValueError("The shared-neighbor benchmark path requires JAX.")
-    original = _LabelAwareAffine._apply_tensor
+    original = LabelAwareAffine._apply_tensor
     proof = {"shared_vote_traced": False}
 
     @wraps(original)
@@ -32,15 +32,15 @@ def live_shared_neighbor_vote():
         ):
             return original(affine, tensor, key, matrix)
         proof["shared_vote_traced"] = True
-        return _shared_neighbor_vote(
+        return shared_neighbor_vote(
             tensor[..., 0],
             matrix[0],
             affine._categorical_ids[key],
             int(affine.fill_value[key]),
-            output_window=_center_window(tensor.shape[:-1], affine._output_size),
+            output_window=center_window(tensor.shape[:-1], affine._output_size),
         )[..., None]
 
-    with patch.object(_LabelAwareAffine, "_apply_tensor", apply):
+    with patch.object(LabelAwareAffine, "_apply_tensor", apply):
         yield proof
 
 
@@ -56,7 +56,7 @@ def vote_kernels(affine, output_window: tuple[slice, ...]) -> dict:
         return affine._apply_tensor(inputs["label"], "label", matrix)
 
     def candidate_vote(inputs, matrix):
-        return _shared_neighbor_vote(
+        return shared_neighbor_vote(
             inputs["label"][..., 0], matrix[0], class_ids, fill_id, output_window=output_window
         )[..., None]
 

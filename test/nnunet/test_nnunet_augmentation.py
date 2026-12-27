@@ -4,8 +4,8 @@ import pytest
 from keras import ops
 
 from medicai.trainers.nnunet.data.augmentation.intensity import (
-    _image_transforms,
-    _RandomPatchGaussianNoise,
+    RandomPatchGaussianNoise,
+    image_transforms,
 )
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -354,7 +354,7 @@ def test_patch_noise_draws_only_when_active_without_changing_seeded_output(
     if is_jax:
         import jax
 
-    class UnconditionalNoise(_RandomPatchGaussianNoise):
+    class UnconditionalNoise(RandomPatchGaussianNoise):
         def apply(self, bundle):
             image = bundle["image"]
             active = self.sample_should_apply()
@@ -366,7 +366,7 @@ def test_patch_noise_draws_only_when_active_without_changing_seeded_output(
 
     reference_stage = UnconditionalNoise(noise_range, prob=0.4, seed=5)
     reference = Compose([reference_stage], jit_compile=jit)
-    stage = _RandomPatchGaussianNoise(noise_range, prob=0.4, seed=5)
+    stage = RandomPatchGaussianNoise(noise_range, prob=0.4, seed=5)
     result = Compose([stage], jit_compile=jit)
     image = np.linspace(-2, 2, 4 * 8 * 10 * 3, dtype=np.float32).reshape(4, 8, 10, 3)
     draws = []
@@ -419,7 +419,7 @@ def test_patch_intensity_only_corrects_active_patches(
         import jax
 
     config = AugmentationConfig(intensity_augmentation=True, **{f"p_{name}": 0.4})
-    stages, metadata = _image_transforms(config, layout, (), seed=5)
+    stages, metadata = image_transforms(config, layout, (), seed=5)
     stage, options = next(
         (stage, info)
         for stage, info in zip(stages, metadata, strict=True)

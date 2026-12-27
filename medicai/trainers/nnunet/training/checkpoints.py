@@ -8,7 +8,7 @@ from typing import Any
 import keras
 
 
-def _read_backup_epoch(directory: Path, n_epochs: int) -> int:
+def read_backup_epoch(directory: Path, n_epochs: int) -> int:
     """Read the Keras epoch checkpoint before constructing the Grain iterator."""
     # BackupAndRestore owns these files and restores the weights inside fit().
     # The data adapter is already constructed by then and would start at epoch zero.
@@ -24,7 +24,7 @@ def _read_backup_epoch(directory: Path, n_epochs: int) -> int:
     return epoch
 
 
-class _BestCheckpoint(keras.callbacks.Callback):
+class BestCheckpoint(keras.callbacks.Callback):
     """Track smoothed patch Dice, or a user's validation monitor."""
 
     def __init__(self, directory: Path, *, monitor: str, smooth: bool, restore: bool) -> None:

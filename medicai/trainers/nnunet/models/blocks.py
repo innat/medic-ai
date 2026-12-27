@@ -3,7 +3,7 @@ from keras import layers
 
 from medicai.utils.model_utils import get_conv_layer, get_norm_layer
 
-from .jax_upsampling import _padded_conv3d_transpose, _shuffle_conv3d_transpose
+from .jax_upsampling import padded_conv3d_transpose, shuffle_conv3d_transpose
 
 
 class ConvNormAct(keras.Layer):
@@ -249,9 +249,9 @@ class UpBlock(keras.Layer):
             if not self.up_conv.built:
                 self.up_conv.build(x.shape)
             upsample = (
-                _shuffle_conv3d_transpose
+                shuffle_conv3d_transpose
                 if self.jax_shuffle_upsampling
-                else _padded_conv3d_transpose
+                else padded_conv3d_transpose
             )
             x = upsample(x, self.up_conv.kernel.value, self.up_conv.bias.value)
         else:

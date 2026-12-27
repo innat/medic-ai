@@ -5,8 +5,8 @@ import pytest
 from scipy.ndimage import zoom
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _resample_channels
-from medicai.trainers.nnunet.inference import _prepare_volume
+from medicai.trainers.nnunet.data.preprocessing.pipeline import resample_channels
+from medicai.trainers.nnunet.inference import prepare_volume
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,
@@ -35,7 +35,7 @@ def test_spline_image_resampling_matches_reference(
     configuration, spacing, target_spacing, shape, output_shape, coarse_axis
 ):
     data = np.random.default_rng(13).normal(size=shape).astype(np.float32)
-    (actual,) = _resample_channels(
+    (actual,) = resample_channels(
         [data],
         spacing,
         target_spacing,
@@ -104,7 +104,7 @@ def test_default_spline_updates_cache_and_prediction_input(tmp_path):
         assert not np.allclose(cached_image, linear_image)
         np.testing.assert_array_equal(new["label"], linear_label)
 
-    volume = _prepare_volume(
+    volume = prepare_volume(
         [image_path],
         manifest=manifest,
         plan=saved_plan,

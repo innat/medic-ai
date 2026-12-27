@@ -7,8 +7,8 @@ from itertools import combinations
 from pathlib import Path
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.ensembling import _score_configuration_ensemble
-from medicai.trainers.nnunet.evaluation import _foreground_targets, _summarize_scores
+from medicai.trainers.nnunet.ensembling import score_configuration_ensemble
+from medicai.trainers.nnunet.evaluation import foreground_targets, summarize_scores
 from medicai.trainers.nnunet.inference import _LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY
 
 _POLICY_MISMATCH = (
@@ -17,7 +17,7 @@ _POLICY_MISMATCH = (
 )
 
 
-def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -> dict:
+def read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -> dict:
     metrics = record.get("metrics")
     if not isinstance(metrics, dict) or metrics.keys() != targets.keys():
         raise ValueError(f"Foreground targets in {path} do not match the manifest task.")
@@ -35,13 +35,13 @@ def _read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) -
     return scores
 
 
-def _pool_fold_reports(
+def pool_fold_reports(
     configuration: str, paths: Sequence[Path], manifest: DatasetManifest
 ) -> tuple[dict, dict, dict, tuple[str, bool, str, str], dict]:
     if not paths:
         raise FileNotFoundError(f"No saved validation reports found for {configuration!r}.")
     task = manifest.task.to_dict()
-    targets = _foreground_targets(manifest.task)
+    targets = foreground_targets(manifest.task)
     case_ids = {case.id for case in manifest.cases}
     scores, assignments, references, fold_reports = {}, {}, {}, {}
     records = {}
@@ -87,7 +87,7 @@ def _pool_fold_reports(
                 raise ValueError(
                     f"Report {path} lacks a valid reference checksum; rerun evaluate()."
                 )
-            scores[case_id] = _read_case_scores(case, targets, path)
+            scores[case_id] = read_case_scores(case, targets, path)
             assignments[case_id] = fold
             references[case_id] = (digest, case.get("array_geometry"))
             records[case_id] = case
@@ -96,7 +96,7 @@ def _pool_fold_reports(
         raise ValueError(coverage_error + " At least two non-empty folds are required.")
     if len(policies) != 1:
         raise ValueError(_POLICY_MISMATCH)
-    mean, foreground_mean = _summarize_scores([scores[case_id] for case_id in sorted(case_ids)])
+    mean, foreground_mean = summarize_scores([scores[case_id] for case_id in sorted(case_ids)])
     if foreground_mean["Dice"] is None:
         raise ValueError(f"Configuration {configuration!r} has no defined foreground Dice.")
     ordered_folds = sorted(fold_reports)
@@ -109,7 +109,7 @@ def _pool_fold_reports(
     return result, assignments, references, policies.pop(), records
 
 
-def _select_configuration(
+def select_configuration(
     manifest: DatasetManifest,
     reports: Mapping[str, Sequence[Path]],
     output_path: Path,
@@ -122,7 +122,7 @@ def _select_configuration(
     assignments = references = policy = None
     for configuration, paths in reports.items():
         result, candidate_assignments, candidate_references, candidate_policy, records = (
-            _pool_fold_reports(configuration, paths, manifest)
+            pool_fold_reports(configuration, paths, manifest)
         )
         if assignments is None:
             assignments, references, policy = (
@@ -166,7 +166,7 @@ def _select_configuration(
         for first, second in combinations(results, 2):
             name = f"{first}+{second}"
             folder = output_path.parent / f"{output_path.stem}_ensembles" / name
-            result = _score_configuration_ensemble(
+            result = score_configuration_ensemble(
                 manifest, [records_by_config[first], records_by_config[second]], folder
             )
             result["configurations"] = [first, second]

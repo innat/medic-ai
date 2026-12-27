@@ -10,50 +10,35 @@ from typing import Any, Literal
 import keras
 import numpy as np
 
+from medicai.trainers.nnunet.analysis import AnalysisReport
 from medicai.trainers.nnunet.cascade import (
     _CASCADE,
     _FULLRES,
     _LOWRES,
-    _cascade_inputs,
-    _predict_cascade_input,
-    _prepare_cascade,
+    cascade_inputs,
+    predict_cascade_input,
+    prepare_cascade,
 )
-from medicai.trainers.nnunet.data.augmentation.spatial import _dummy_2d_axes
+from medicai.trainers.nnunet.data.augmentation.spatial import dummy_2d_axes
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
+)
+from medicai.trainers.nnunet.data.metadata.fingerprint import (
+    fingerprint_dataset,
+    fingerprint_source_signature,
+)
+from medicai.trainers.nnunet.data.metadata.labels import padding_label_id
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.data.preprocessing.pipeline import (
+    load_image_channels,
+    preprocess_dataset,
+    validate_label_alignment,
 )
 from medicai.trainers.nnunet.data.sampling.dataset import (
     build_pygrain_dataset,
     nnUNetDataset,
 )
-from medicai.trainers.nnunet.data.metadata.fingerprint import (
-    _fingerprint_source_signature,
-    fingerprint_dataset,
-)
-from medicai.trainers.nnunet.data.metadata.labels import _padding_label_id
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    _load_image_channels,
-    _validate_label_alignment,
-    preprocess_dataset,
-)
-from medicai.trainers.nnunet.evaluation import _evaluate_fold
-from medicai.trainers.nnunet.ensembling import _average_archives, _write_source_segmentation
-from medicai.trainers.nnunet.inference import (
-    _CHECKPOINT_FILES,
-    _NIFTI_EXTENSIONS,
-    _checkpoint_mirror_axes,
-    _decode,
-    _ensemble_contract,
-    _export_prediction,
-    _prediction_paths,
-    _predict_volume,
-    _prepare_volume,
-    _resolve_predict_folds,
-)
-from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
-from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.data.splits.cross_validation import (
     CrossValidationConfig,
     generate_custom_splits,
@@ -63,22 +48,37 @@ from medicai.trainers.nnunet.data.splits.cross_validation import (
     save_splits,
     validate_splits,
 )
+from medicai.trainers.nnunet.ensembling import average_archives, write_source_segmentation
+from medicai.trainers.nnunet.evaluation import evaluate_fold
+from medicai.trainers.nnunet.inference import (
+    _CHECKPOINT_FILES,
+    _NIFTI_EXTENSIONS,
+    checkpoint_mirror_axes,
+    decode,
+    ensemble_contract,
+    export_prediction,
+    predict_volume,
+    prediction_paths,
+    prepare_volume,
+    resolve_predict_folds,
+)
+from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlanner,
     nnUNetPlannerResEncL,
     nnUNetPlannerResEncM,
     nnUNetPlannerResEncXL,
 )
-from medicai.trainers.nnunet.analysis import AnalysisReport
-from medicai.trainers.nnunet.postprocessing import _fit_component_rules, _replay_recipe
-from medicai.trainers.nnunet.selection import _select_configuration
-from medicai.trainers.nnunet.source_geometry import _ArrayGeometry
+from medicai.trainers.nnunet.postprocessing import fit_component_rules, replay_recipe
+from medicai.trainers.nnunet.selection import select_configuration
+from medicai.trainers.nnunet.source_geometry import ArrayGeometry
 from medicai.trainers.nnunet.training.provenance import (
-    _snapshot_training_inputs,
-    _snapshot_validation_sources,
+    snapshot_training_inputs,
+    snapshot_validation_sources,
 )
-from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
+from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _LEGACY_NORMALIZATION_VERSION,
@@ -232,7 +232,7 @@ class nnUNetPipeline:
             and keras.config.backend() == "jax"
             and cfg.spatial_dims == 3
             and cfg.n_pooling > 0
-            and not _dummy_2d_axes(cfg.patch_size, cfg.target_spacing)
+            and not dummy_2d_axes(cfg.patch_size, cfg.target_spacing)
             and all(tuple(strides) == (2, 2, 2) for strides in cfg.pool_op_kernel_sizes)
         )
 
@@ -293,7 +293,7 @@ class nnUNetPipeline:
         ``plan()`` call can reuse the result if the sources have not changed.
         """
         manifest = self._read_manifest_for_analysis()
-        return self._analyze_manifest(manifest, _fingerprint_source_signature(manifest))
+        return self._analyze_manifest(manifest, fingerprint_source_signature(manifest))
 
     def _read_manifest_for_analysis(self) -> DatasetManifest:
         if not self.manifest_file.is_file():
@@ -326,7 +326,7 @@ class nnUNetPipeline:
                 continue
 
             try:
-                images, spacing, shape, spatial_dims, affine = _load_image_channels(
+                images, spacing, shape, spatial_dims, affine = load_image_channels(
                     item.images,
                     original_spacing_override=item.spacing,
                     image_layout=item.image_layout or manifest.image_layout,
@@ -335,7 +335,7 @@ class nnUNetPipeline:
                     spatial_dims != 2 or len(images) != len(manifest.modalities)
                 ):
                     raise ValueError("Native 2D image channels must match TaskSpec.modalities.")
-                _validate_label_alignment(
+                validate_label_alignment(
                     label_paths=item.labels,
                     image_shape=shape,
                     image_affine=affine,
@@ -472,7 +472,7 @@ class nnUNetPipeline:
         return fingerprint
 
     def _fingerprint_for_plan(self, manifest: DatasetManifest) -> DatasetFingerprint:
-        source_signature = _fingerprint_source_signature(manifest)
+        source_signature = fingerprint_source_signature(manifest)
         if source_signature is not None and self.fingerprint_path.is_file():
             saved = DatasetFingerprint.from_json(self.fingerprint_path)
             if saved.source_signature == source_signature:
@@ -665,7 +665,7 @@ class nnUNetPipeline:
         if not {_LOWRES, _FULLRES} <= plan.configurations.keys():
             raise ValueError("Cascade preparation requires 3d_lowres and 3d_fullres plans.")
         source = self._lowres_pipeline()
-        return _prepare_cascade(
+        return prepare_cascade(
             manifest=DatasetManifest.from_json(self.manifest_file),
             fingerprint=DatasetFingerprint.from_json(self.fingerprint_path),
             plan=plan,
@@ -687,7 +687,7 @@ class nnUNetPipeline:
         return source
 
     def _read_cascade_inputs(self, plan):
-        return _cascade_inputs(
+        return cascade_inputs(
             self.preprocessed_dir,
             plan,
             DatasetManifest.from_json(self.manifest_file),
@@ -841,7 +841,7 @@ class nnUNetPipeline:
         augmentor = AugmentationPipeline(
             AugmentationConfig(
                 intensity_augmentation=self._intensity_augmentation,
-                label_fill_value=_padding_label_id(plan.ignore_class_ids),
+                label_fill_value=padding_label_id(plan.ignore_class_ids),
             ),
             patch_size=patch_size,
             spacing=net_cfg.target_spacing,
@@ -857,7 +857,7 @@ class nnUNetPipeline:
         validation_cfg = copy(train_cfg)
         validation_cfg.iters_per_epoch = validation_batches
 
-        def _create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):
+        def create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):
             if augment and mask_channels:
                 missing_masks = [path.stem for path in file_list if path not in cases_with_masks]
                 if missing_masks:
@@ -889,7 +889,7 @@ class nnUNetPipeline:
                 start_epoch=start_epoch,
             )
 
-        return case_files, splits, _create_dataset, augmentor
+        return case_files, splits, create_dataset, augmentor
 
     def compile(self, **kwargs: Any) -> None:
         """Build and compile the planned segmentation model.
@@ -1136,7 +1136,7 @@ class nnUNetPipeline:
                 val_files = [f for f in case_files if normalize_case_id(f.stem) in val_ids]
                 validation_data = create_dataset(val_files, augment=False)
             if resume:
-                trainer.run_metadata["training_data"] = _snapshot_training_inputs(
+                trainer.run_metadata["training_data"] = snapshot_training_inputs(
                     self.manifest_file,
                     [*train_files, *val_files],
                     plan.preprocessed_properties_dirname,
@@ -1204,11 +1204,11 @@ class nnUNetPipeline:
                 trainer.run_metadata["intensity_augmentation"] = augmentor.intensity_recipe
             manifest = DatasetManifest.from_json(self.manifest_file)
             if val_files:
-                trainer.run_metadata["validation_sources"] = _snapshot_validation_sources(
+                trainer.run_metadata["validation_sources"] = snapshot_validation_sources(
                     manifest, val_files, plan.preprocessed_properties_dirname
                 )
             if self.fingerprint_path.is_file():
-                trainer.run_metadata["ensemble_contract"] = _ensemble_contract(
+                trainer.run_metadata["ensemble_contract"] = ensemble_contract(
                     manifest,
                     plan,
                     DatasetFingerprint.from_json(self.fingerprint_path),
@@ -1431,7 +1431,7 @@ class nnUNetPipeline:
                 raise ValueError(
                     "The cascade inputs differ from those used to train this checkpoint."
                 )
-        return _evaluate_fold(
+        return evaluate_fold(
             model=model,
             checkpoint_path=checkpoint_path,
             manifest=manifest,
@@ -1517,7 +1517,7 @@ class nnUNetPipeline:
         )
         if destination.suffix.lower() != ".json":
             raise ValueError("Configuration selection output_path must end in .json.")
-        return _select_configuration(
+        return select_configuration(
             DatasetManifest.from_json(self.manifest_file), paths_by_configuration, destination,
             ensembles=ensembles,
         )
@@ -1547,8 +1547,8 @@ class nnUNetPipeline:
                 raise ValueError("probabilities_path must end in .npz.")
             if probabilities_path.resolve() in {path.resolve() for path in paths}:
                 raise ValueError("The merged probability output cannot overwrite an input archive.")
-        probabilities, geometry = _average_archives(paths, manifest.task)
-        labels, names = _decode(probabilities, manifest.task)
+        probabilities, geometry = average_archives(paths, manifest.task)
+        labels, names = decode(probabilities, manifest.task)
         output = Path(output_path)
         if output.resolve() in {
             Path(path).resolve()
@@ -1556,10 +1556,10 @@ class nnUNetPipeline:
             for path in (*case.image_paths, case.label)
         }:
             raise ValueError("The ensemble output cannot overwrite raw manifest data.")
-        _write_source_segmentation(labels, geometry, output)
+        write_source_segmentation(labels, geometry, output)
         if probabilities_path is not None:
             metadata = (
-                geometry.to_dict() if isinstance(geometry, _ArrayGeometry) else {"affine": geometry}
+                geometry.to_dict() if isinstance(geometry, ArrayGeometry) else {"affine": geometry}
             )
             save_npz(
                 {"probabilities": probabilities, "channel_names": names, **metadata}, probabilities_path
@@ -1601,7 +1601,7 @@ class nnUNetPipeline:
             with Path(summary).open(encoding="utf-8") as stream:
                 records.extend(json.load(stream)["metric_per_case"])
         output = Path(output_path) if output_path is not None else root / "postprocessing"
-        return _fit_component_rules(manifest, records, output, winner)
+        return fit_component_rules(manifest, records, output, winner)
 
     def apply_postprocessing(
         self, input_path: str | Path, output_path: str | Path, *, recipe_path: str | Path | None = None
@@ -1625,7 +1625,7 @@ class nnUNetPipeline:
         manifest = DatasetManifest.from_json(self.manifest_file)
         with Path(recipe_path).open(encoding="utf-8") as stream:
             recipe = json.load(stream)
-        return _replay_recipe(Path(input_path), Path(output_path), manifest, recipe)
+        return replay_recipe(Path(input_path), Path(output_path), manifest, recipe)
 
     def predict(
         self,
@@ -1698,7 +1698,7 @@ class nnUNetPipeline:
         plan = nnUNetPlan.from_json(self.plan_path)
         self._sync_configuration(plan)
         manifest = DatasetManifest.from_json(self.manifest_file)
-        paths, array_input = _prediction_paths(
+        paths, array_input = prediction_paths(
             input_path, manifest.modalities, len(plan.transpose_forward)
         )
         if array_input:
@@ -1712,12 +1712,12 @@ class nnUNetPipeline:
             probabilities_path = Path(probabilities_path)
             if probabilities_path.suffix != ".npz":
                 raise ValueError("probabilities_path must end in .npz.")
-        fold_ids = _resolve_predict_folds(folds, checkpoint, self._configuration_directory(plan))
+        fold_ids = resolve_predict_folds(folds, checkpoint, self._configuration_directory(plan))
         fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
         network = plan.configurations[self.configuration]
         if output_path.resolve() in {path.resolve() for path in paths}:
             raise ValueError("output_path cannot overwrite an input modality.")
-        volume = _prepare_volume(
+        volume = prepare_volume(
             paths,
             manifest=manifest,
             plan=plan,
@@ -1728,7 +1728,7 @@ class nnUNetPipeline:
             input_layout=input_layout,
         )
         contract = (
-            _ensemble_contract(manifest, plan, fingerprint, self.configuration)
+            ensemble_contract(manifest, plan, fingerprint, self.configuration)
             if len(fold_ids) > 1
             else None
         )
@@ -1746,7 +1746,7 @@ class nnUNetPipeline:
             if self.configuration == _CASCADE:
                 dependency = metadata.get("cascade")
                 if cascade_dependency is None:
-                    volume = _predict_cascade_input(
+                    volume = predict_cascade_input(
                         self._lowres_pipeline(),
                         volume,
                         paths,
@@ -1763,10 +1763,10 @@ class nnUNetPipeline:
                     raise ValueError(
                         "Cascade checkpoints must share the same low-resolution dependencies."
                     )
-            mirror_axes = _checkpoint_mirror_axes(
+            mirror_axes = checkpoint_mirror_axes(
                 provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
             )
-            fold_prediction = _predict_volume(
+            fold_prediction = predict_volume(
                 model,
                 volume.image,
                 network,
@@ -1784,7 +1784,7 @@ class nnUNetPipeline:
 
         if len(fold_ids) > 1:
             prediction.values[...] /= len(fold_ids)
-        _export_prediction(
+        export_prediction(
             volume, prediction, manifest.task, output_path, probabilities_path, folds=fold_ids
         )
         return output_path

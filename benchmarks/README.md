@@ -2429,7 +2429,7 @@ synchronized per-window kernel profiles.
 [Kaggle v104](https://www.kaggle.com/code/ipythonx/medicai-nnunet-brats-three-case-smoke/versions/104)
 ran `2dc6fef` on a T4. All 31 protocol tests passed, but the notebook ended
 in error because MedicAI Torch hit a CPU/CUDA tensor mismatch in
-`_ForegroundDice.update_state` on its first training batch. There is no
+`ForegroundDice.update_state` on its first training batch. There is no
 Torch timing. Both upstream fits and all four JAX fits completed, and both
 cross-fold cache hits were verified. Upstream applied 192 updates on the
 target fold; each reused-cache JAX fit applied 191.

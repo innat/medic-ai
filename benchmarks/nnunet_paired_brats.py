@@ -922,18 +922,18 @@ def _run_medicai(
         ),
         patch.object(
             evaluation,
-            "_prepare_volume",
-            prediction_times.wrap("input_preparation", evaluation._prepare_volume),
+            "prepare_volume",
+            prediction_times.wrap("input_preparation", evaluation.prepare_volume),
         ),
         patch.object(
             evaluation,
-            "_predict_volume",
-            prediction_times.wrap("sliding_window", evaluation._predict_volume),
+            "predict_volume",
+            prediction_times.wrap("sliding_window", evaluation.predict_volume),
         ),
         patch.object(
             evaluation,
-            "_export_prediction",
-            prediction_times.wrap("restore_and_export", evaluation._export_prediction),
+            "export_prediction",
+            prediction_times.wrap("restore_and_export", evaluation.export_prediction),
         ),
     ):
         start = perf_counter()

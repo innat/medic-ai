@@ -16,7 +16,7 @@ from benchmarks.nnunet_vote_live import (
     _run_fit_study,
     _summarize_fit_matrix,
 )
-from medicai.trainers.nnunet.data.augmentation.spatial import _LabelAwareAffine
+from medicai.trainers.nnunet.data.augmentation.spatial import LabelAwareAffine
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -39,7 +39,7 @@ def test_live_vote_scope_matches_seeded_augmentation_and_restores_reference():
             center_output=True,
         )
 
-    original = _LabelAwareAffine._apply_tensor
+    original = LabelAwareAffine._apply_tensor
     with jax.default_device(jax.devices("cpu")[0]):
         baseline = build()
         shape = baseline.initial_patch_size
@@ -54,7 +54,7 @@ def test_live_vote_scope_matches_seeded_augmentation_and_restores_reference():
             assert proof["shared_vote_traced"]
         for value, reference in zip(actual, expected, strict=True):
             np.testing.assert_array_equal(value, reference)
-    assert _LabelAwareAffine._apply_tensor is original
+    assert LabelAwareAffine._apply_tensor is original
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,7 @@ def test_live_vote_leaves_noneligible_warps_on_the_reference_path(
     def unexpected_vote(*args, **kwargs):
         pytest.fail("The shared vote should only run on 3D center-output labels.")
 
-    monkeypatch.setattr(categorical_vote, "_shared_neighbor_vote", unexpected_vote)
+    monkeypatch.setattr(categorical_vote, "shared_neighbor_vote", unexpected_vote)
     with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
         augmentor = AugmentationPipeline(
             AugmentationConfig(intensity_augmentation=True, label_fill_value=-1),

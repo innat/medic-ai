@@ -43,7 +43,7 @@ def build_unet_from_config(
         jax_shuffle_upsampling: Opt into projection and shuffle for supported
             stride-two 3D decoder stages during JAX training only.
     """
-    conv_kernel_sizes = cfg.conv_kernel_sizes or _derive_conv_kernels(
+    conv_kernel_sizes = cfg.conv_kernel_sizes or derive_conv_kernels(
         cfg.pool_op_kernel_sizes,
         cfg.spatial_dims,
         cfg.n_pooling,
@@ -66,7 +66,7 @@ def build_unet_from_config(
     )
 
 
-def _derive_conv_kernels(
+def derive_conv_kernels(
     pool_op_kernel_sizes,
     spatial_dims,
     n_pooling,

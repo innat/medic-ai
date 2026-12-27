@@ -26,9 +26,9 @@ def _decoder_implementation(name: str):
     from medicai.trainers.nnunet.models import blocks
 
     if name in ("shuffle", "shuffle_all"):
-        from medicai.trainers.nnunet.models.jax_upsampling import _shuffle_conv3d_transpose
+        from medicai.trainers.nnunet.models.jax_upsampling import shuffle_conv3d_transpose
 
-        return patch.object(blocks, "_padded_conv3d_transpose", _shuffle_conv3d_transpose)
+        return patch.object(blocks, "padded_conv3d_transpose", shuffle_conv3d_transpose)
     return nullcontext()
 
 

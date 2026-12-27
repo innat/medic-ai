@@ -6,8 +6,11 @@ import keras
 import pytest
 
 from medicai.trainers.nnunet import OutputSpec, PerFoldFactory, nnUNetPipeline
+from medicai.trainers.nnunet.training.objectives import NNUNetDiceCELoss
+from medicai.trainers.nnunet.training.optimizer import NNUNetSGD
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
+from medicai.trainers.nnunet.training.validation import ForegroundDice
 from medicai.trainers.nnunet.utils.config import nnUNetPlan
 
 
@@ -18,6 +21,23 @@ def test_registered_optimizer_is_cloned_for_a_new_fold():
 
     assert cloned is not optimizer
     assert cloned.get_config() == optimizer.get_config()
+
+
+@pytest.mark.parametrize(
+    ("factory", "saved_name"),
+    [
+        (NNUNetSGD, "_NNUNetSGD"),
+        (lambda: NNUNetDiceCELoss("binary", 1, False), "_NNUNetDiceCELoss"),
+        (lambda: ForegroundDice("binary", 1), "_ForegroundDice"),
+    ],
+)
+def test_builtin_compile_objects_keep_saved_identifiers(factory, saved_name):
+    obj = factory()
+    cls = type(obj)
+    assert cls.__name__ == saved_name.removeprefix("_")
+    assert keras.saving.get_registered_object(f"medicai_nnunet>{saved_name}") is cls
+    assert type(clone_compile_value(obj)) is cls
+    assert nnUNetTrainer._json_safe(obj)["class"] == f"{cls.__module__}.{saved_name}"
 
 
 def test_per_fold_factory_creates_independent_custom_objects():

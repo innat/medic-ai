@@ -9,7 +9,7 @@ from keras import ops, random
 from medicai.transforms import RandomTransform, TensorBundle
 
 
-def _component_roots(mask: Any) -> Any:
+def component_roots(mask: Any) -> Any:
     """Label 26-connected components by their lowest flat index; background is size."""
     shape = tuple(int(dim) for dim in mask.shape)
     size = math.prod(shape)
@@ -58,11 +58,11 @@ def _component_roots(mask: Any) -> Any:
     return ops.reshape(roots, shape)
 
 
-def _sample_small_component(mask: Any, draw: Any) -> Any:
+def sample_small_component(mask: Any, draw: Any) -> Any:
     """Select at most one component strictly below 15% of the patch volume."""
     shape = tuple(int(dim) for dim in mask.shape)
     size = math.prod(shape)
-    roots = ops.reshape(_component_roots(mask), (-1,))
+    roots = ops.reshape(component_roots(mask), (-1,))
     foreground = ops.reshape(mask, (-1,))
     groups = ops.where(foreground, roots, ops.arange(size, dtype="int32"))
     counts = ops.segment_sum(ops.cast(foreground, "int32"), groups, size + 1)
@@ -74,7 +74,7 @@ def _sample_small_component(mask: Any, draw: Any) -> Any:
     return ops.reshape(ops.take(selected, roots), shape)
 
 
-class _RandomCascadeComponentRemoval(RandomTransform):
+class RandomCascadeComponentRemoval(RandomTransform):
     """Clear one eligible component per selected prior class, without relabeling."""
 
     def __init__(
@@ -101,7 +101,7 @@ class _RandomCascadeComponentRemoval(RandomTransform):
             mask = labels == order[index]
 
             def clear() -> Any:
-                return ops.where(_sample_small_component(mask, draws[index]), 0, labels)
+                return ops.where(sample_small_component(mask, draws[index]), 0, labels)
 
             return ops.cond(active[index] & ops.any(mask), clear, lambda: labels)
 

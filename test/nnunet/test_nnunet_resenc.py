@@ -16,7 +16,7 @@ from medicai.trainers.nnunet import (
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.planning import planners
-from medicai.trainers.nnunet.planning.activation_budget import _count_conv_activations
+from medicai.trainers.nnunet.planning.activation_budget import count_conv_activations
 from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlanner,
     nnUNetPlannerResEncL,
@@ -115,7 +115,7 @@ def test_residual_activation_proxy_counts_blocks_shortcuts_stem_and_decoder():
     # Stem, residual convolutions, both shortcuts, decoder and three-channel heads.
     expected = 512 + (1024 + 1536 + 1024) + (256 + 128) + (1024 + 512) + 480
     assert (
-        _count_conv_activations(
+        count_conv_activations(
             (8, 16),
             [(2, 2), (1, 2)],
             base_filters=4,

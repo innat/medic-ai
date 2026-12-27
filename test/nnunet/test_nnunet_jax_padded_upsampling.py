@@ -40,7 +40,7 @@ def test_workaround_uses_same_weights_and_preserves_inference():
     reference(image, training=False)
     candidate = _network(True)
     with patch.object(
-        blocks, "_padded_conv3d_transpose", wraps=blocks._padded_conv3d_transpose
+        blocks, "padded_conv3d_transpose", wraps=blocks.padded_conv3d_transpose
     ) as spy:
         # Build directly in training mode, as the pipeline's symbolic probe does.
         candidate(keras.Input(shape=image.shape[1:]), training=True)
@@ -71,7 +71,7 @@ def test_projection_shuffle_matches_native_values_and_pullback():
     import jax
     import jax.numpy as jnp
 
-    from medicai.trainers.nnunet.models.jax_upsampling import _shuffle_conv3d_transpose
+    from medicai.trainers.nnunet.models.jax_upsampling import shuffle_conv3d_transpose
 
     rng = np.random.default_rng(27)
     args = tuple(
@@ -98,7 +98,7 @@ def test_projection_shuffle_matches_native_values_and_pullback():
         )
 
     expected, expected_pullback = jax.vjp(jax.jit(native), *args)
-    actual, pullback = jax.vjp(jax.jit(_shuffle_conv3d_transpose), *args)
+    actual, pullback = jax.vjp(jax.jit(shuffle_conv3d_transpose), *args)
     np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
     for gradient, reference in zip(pullback(cotangent), expected_pullback(cotangent), strict=True):
         np.testing.assert_allclose(gradient, reference, atol=2e-5, rtol=2e-5)

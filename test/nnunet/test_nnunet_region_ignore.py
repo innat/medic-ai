@@ -140,7 +140,7 @@ def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, monkeyp
     regions = ((1, 4), (4,))
     # Keep the full source patch so the expected affine sample coordinates stay fixed.
     monkeypatch.setattr(
-        preprocess_module, "_collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
+        preprocess_module, "collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
     )
     preprocess_case(
         image_paths=[image_path],

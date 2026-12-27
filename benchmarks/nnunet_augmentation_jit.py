@@ -11,7 +11,7 @@ import jax
 import keras
 import numpy as np
 
-from medicai.trainers.nnunet.data.augmentation.intensity import _image_transforms
+from medicai.trainers.nnunet.data.augmentation.intensity import image_transforms
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
     AugmentationPipeline,
@@ -154,7 +154,7 @@ def _intensity_report(
     config = AugmentationConfig(intensity_augmentation=True)
 
     def recipe() -> tuple[list, list[dict]]:
-        stages, settings = _image_transforms(config, layout, (), args.seed)
+        stages, settings = image_transforms(config, layout, (), args.seed)
         if args.force_active:
             for stage, options in zip(stages, settings, strict=True):
                 stage.prob = options["prob"] = 1.0

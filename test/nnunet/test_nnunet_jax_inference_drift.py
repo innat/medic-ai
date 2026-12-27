@@ -99,7 +99,7 @@ def test_inference_only_loads_frozen_weights_without_a_trainer(tmp_path, monkeyp
 
     _freeze(tmp_path, build_model=source_model, weights_path=tmp_path / "inference.weights.h5")
     monkeypatch.setattr(nnUNetTrainer, "derive_output_spec", reject_training)
-    monkeypatch.setattr(blocks, "_padded_conv3d_transpose", reject_training)
+    monkeypatch.setattr(blocks, "padded_conv3d_transpose", reject_training)
     with keras.device("cpu"):
         native, native_digests = _inference_only_model(tmp_path, enabled=False)
         padded, padded_digests = _inference_only_model(tmp_path, enabled=True)

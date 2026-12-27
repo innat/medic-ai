@@ -6,19 +6,19 @@ from pathlib import Path
 
 import numpy as np
 
-from medicai.trainers.nnunet.data.preprocessing.normalization import _is_ct_modality
+from medicai.trainers.nnunet.data.preprocessing.normalization import is_ct_modality
 from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
 from medicai.trainers.nnunet.planning.activation_budget import (
-    _conv_activation_budget,
-    _count_conv_activations,
+    conv_activation_budget,
+    count_conv_activations,
 )
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _NORMALIZATION_VERSION,
     DatasetFingerprint,
     NetworkConfig,
-    _validate_image_resampling,
     nnUNetPlan,
+    validate_image_resampling,
 )
 
 # nnU-Net heuristic constants
@@ -40,7 +40,7 @@ DEFAULT_GPU_GB = 8.0
 
 
 @dataclass(frozen=True)
-class _PlanningPreset:
+class PlanningPreset:
     name: str | None = None
     reference_gib: float = DEFAULT_GPU_GB
     residual_reference: tuple[int, int] | None = None  # 2D, then 3D per-patch activations.
@@ -56,19 +56,19 @@ class _PlanningPreset:
         return 512 if rank == 2 else DEFAULT_MAX_FILTERS
 
 
-_PLAIN = _PlanningPreset()
-_RESENC_M = _PlanningPreset(
+_PLAIN = PlanningPreset()
+_RESENC_M = PlanningPreset(
     "nnUNetPlannerResEncM", 8.0, (135_000_000, 680_000_000), dataset_coverage=1.0
 )
-_RESENC_L = _PlanningPreset(
+_RESENC_L = PlanningPreset(
     "nnUNetPlannerResEncL", 24.0, (380_000_000, 2_100_000_000), (768**2, 192**3), 1.0
 )
-_RESENC_XL = _PlanningPreset(
+_RESENC_XL = PlanningPreset(
     "nnUNetPlannerResEncXL", 40.0, (560_000_000, 3_600_000_000), (1024**2, 256**3), 1.0
 )
 
 
-def _patch_topology(
+def patch_topology(
     shape: Sequence[int], spacing: Sequence[float]
 ) -> tuple[list[list[int]], list[list[int]]]:
     rank = len(shape)
@@ -97,14 +97,14 @@ def _patch_topology(
     return strides, [*kernels, [3] * rank]
 
 
-def _plan_patch_topology(
+def plan_patch_topology(
     median_shape: Sequence[int],
     spacing: Sequence[float],
     max_voxels: int,
     *,
     activation_limit: float = math.inf,
     output_channels: int = 1,
-    preset: _PlanningPreset = _PLAIN,
+    preset: PlanningPreset = _PLAIN,
 ) -> tuple[list[int], list[list[int]], list[list[int]]]:
     """Fit a physical patch, then shrink it until two patches fit the budget."""
     # Start with a patch that spans equal physical distances until clipped by the data.
@@ -130,12 +130,12 @@ def _plan_patch_topology(
                 high = extent
     minimum = [min(size, MIN_FEATURE_MAP_SIZE) for size in patch]
     while True:
-        strides, kernels = _patch_topology(patch, spacing)
+        strides, kernels = patch_topology(patch, spacing)
         factors = [math.prod(axis) for axis in zip(*strides, strict=True)]
         aligned = [size + (-size % factor) for size, factor in zip(patch, factors, strict=True)]
         if (
             math.prod(aligned) <= max_voxels
-            and _patch_activation_count(aligned, strides, output_channels, preset)
+            and patch_activation_count(aligned, strides, output_channels, preset)
             <= activation_limit
         ):
             return aligned, strides, kernels
@@ -148,18 +148,18 @@ def _plan_patch_topology(
         # Probe below the pooling boundary so a smaller stride product can permit an intermediate size.
         probe = patch.copy()
         probe[axis] = max(minimum[axis], patch[axis] - factors[axis])
-        probe_strides, _ = _patch_topology(probe, spacing)
+        probe_strides, _ = patch_topology(probe, spacing)
         step = math.prod(stage[axis] for stage in probe_strides)
         patch[axis] = max(minimum[axis], patch[axis] - step)
 
 
-def _patch_activation_count(
+def patch_activation_count(
     patch: Sequence[int],
     strides: Sequence[Sequence[int]],
     output_channels: int,
-    preset: _PlanningPreset = _PLAIN,
+    preset: PlanningPreset = _PLAIN,
 ) -> int:
-    return _count_conv_activations(
+    return count_conv_activations(
         patch,
         strides,
         base_filters=DEFAULT_BASE_FILTERS,
@@ -169,7 +169,7 @@ def _patch_activation_count(
     )
 
 
-def _resolve_output_activation(task_type: str) -> str:
+def resolve_output_activation(task_type: str) -> str:
     if task_type in {"binary", "multi-label", "region_based"}:
         return "sigmoid"
     return "softmax"
@@ -178,7 +178,7 @@ def _resolve_output_activation(task_type: str) -> str:
 # Target spacing heuristics
 
 
-def _compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
+def compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
     """Use median spacing, refining a coarse axis only if it has few voxels."""
     spacings = np.asarray(fingerprint.spacings, dtype=float)
     target = np.median(spacings, axis=0)
@@ -194,7 +194,7 @@ def _compute_target_spacing(fingerprint: DatasetFingerprint) -> list[float]:
     return target.tolist()
 
 
-def _plan_unet(
+def plan_unet(
     fingerprint: DatasetFingerprint,
     median_shape: Sequence[int],
     target_spacing: list[float],
@@ -203,14 +203,14 @@ def _plan_unet(
     max_voxels: int,
     gpu_gb: float,
     mixed_precision: bool,
-    preset: _PlanningPreset = _PLAIN,
+    preset: PlanningPreset = _PLAIN,
 ) -> NetworkConfig:
     """Choose the patch, topology and batch from a common activation estimate."""
 
     median_shape = median_shape[-spatial_dims:]
     patch_spacing = target_spacing[-spatial_dims:]
     if preset.residual_reference is None:
-        batch_budget = _conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
+        batch_budget = conv_activation_budget(spatial_dims, gpu_gb, mixed_precision)
         patch_limit = batch_budget / 2
     else:
         patch_limit = preset.residual_reference[spatial_dims - 2] * (gpu_gb / preset.reference_gib)
@@ -221,7 +221,7 @@ def _plan_unet(
     reference_channels = fingerprint.output_channels + int(
         fingerprint.task_type in {"binary", "region_based"}
     )
-    patch_size, pool_kernels, conv_kernels = _plan_patch_topology(
+    patch_size, pool_kernels, conv_kernels = plan_patch_topology(
         median_shape,
         patch_spacing,
         max_voxels,
@@ -229,7 +229,7 @@ def _plan_unet(
         output_channels=reference_channels,
         preset=preset,
     )
-    patch_activations = _patch_activation_count(
+    patch_activations = patch_activation_count(
         patch_size, pool_kernels, reference_channels, preset
     )
     batch_size = max(
@@ -251,19 +251,19 @@ def _plan_unet(
         deep_supervision=True,
         n_classes=fingerprint.output_channels,
         n_modalities=len(fingerprint.modalities),
-        output_activation=_resolve_output_activation(fingerprint.task_type),
+        output_activation=resolve_output_activation(fingerprint.task_type),
         target_spacing=patch_spacing,
     )
 
 
-def _plan_lowres(
+def plan_lowres(
     fingerprint: DatasetFingerprint,
     fullres: NetworkConfig,
     fullres_shape: Sequence[int],
     *,
     gpu_gb: float,
     mixed_precision: bool,
-    preset: _PlanningPreset = _PLAIN,
+    preset: PlanningPreset = _PLAIN,
 ) -> NetworkConfig | None:
     """Coarsen spacing until a patch covers enough of the resampled volume."""
     fullres_voxels = math.prod(fullres_shape)
@@ -285,7 +285,7 @@ def _plan_lowres(
             )
         ]
         lowres_voxels = math.prod(estimated_shape)
-        candidate = _plan_unet(
+        candidate = plan_unet(
             fingerprint,
             [round(size) for size in estimated_shape],
             spacing,
@@ -302,7 +302,7 @@ def _plan_lowres(
 # Normalization scheme selection
 
 
-def _select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
+def select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
     """
     Choose the normalization scheme per modality.
       - CT modalities → 'ct' (global clip + z-score)
@@ -310,7 +310,7 @@ def _select_normalization_schemes(fingerprint: DatasetFingerprint) -> list[str]:
     """
     schemes = []
     for mod in fingerprint.modalities:
-        if _is_ct_modality(mod):
+        if is_ct_modality(mod):
             schemes.append("ct")
         else:
             schemes.append("z_score")
@@ -377,7 +377,7 @@ class nnUNetPlanner:
         self.fp = fingerprint
         self.gpu_gb = gpu_memory_gb
         self.mixed_precision = mixed_precision
-        self.image_resampling = _validate_image_resampling(image_resampling)
+        self.image_resampling = validate_image_resampling(image_resampling)
 
     def plan(self, output_path: str | Path | None = None) -> nnUNetPlan:
         """Return the planned configurations and optionally save them as JSON.
@@ -385,7 +385,7 @@ class nnUNetPlanner:
         Args:
             output_path: Optional destination for the plan JSON.
         """
-        target_spacing = _compute_target_spacing(self.fp)
+        target_spacing = compute_target_spacing(self.fp)
         order = list(range(self.fp.spatial_dims))
         if self.fp.spatial_dims == 3:
             thick_axis = max(order, key=target_spacing.__getitem__)
@@ -401,7 +401,7 @@ class nnUNetPlanner:
         fp.median_size = reorder(fp.median_size)
         fp.median_spacing = reorder(fp.median_spacing)
         target_spacing = reorder(target_spacing)
-        median_shape = _resampled_median_shape(fp, target_spacing)
+        median_shape = resampled_median_shape(fp, target_spacing)
         cap_2d, cap_3d = self._preset.max_voxels or (MAX_VOXELS_2D, MAX_VOXELS_3D)
 
         plan_3d_fullres = None
@@ -409,7 +409,7 @@ class nnUNetPlanner:
 
         # Keep the 3D source geometry even if only slice-wise training is useful.
         if fp.spatial_dims == 3 and median_shape[0] > 1:
-            plan_3d_fullres = _plan_unet(
+            plan_3d_fullres = plan_unet(
                 fp,
                 median_shape,
                 target_spacing,
@@ -419,7 +419,7 @@ class nnUNetPlanner:
                 mixed_precision=self.mixed_precision,
                 preset=self._preset,
             )
-            plan_3d_lowres = _plan_lowres(
+            plan_3d_lowres = plan_lowres(
                 fp,
                 plan_3d_fullres,
                 median_shape,
@@ -428,7 +428,7 @@ class nnUNetPlanner:
                 preset=self._preset,
             )
 
-        plan_2d = _plan_unet(
+        plan_2d = plan_unet(
             fp,
             median_shape,
             target_spacing,
@@ -446,10 +446,10 @@ class nnUNetPlanner:
             (plan_3d_lowres, plan_3d_lowres.target_spacing if plan_3d_lowres else target_spacing),
         ):
             if config is not None:
-                _cap_batch_coverage(config, fp, spacing, fraction=self._preset.dataset_coverage)
+                cap_batch_coverage(config, fp, spacing, fraction=self._preset.dataset_coverage)
 
         # Normalization schemes
-        norm_schemes = _select_normalization_schemes(fp)
+        norm_schemes = select_normalization_schemes(fp)
 
         # Determine default network type
         use_cascade = plan_3d_lowres is not None
@@ -508,7 +508,7 @@ class nnUNetPlannerResEncXL(nnUNetPlanner):
 # Internal utility
 
 
-def _resampled_median_shape(
+def resampled_median_shape(
     fingerprint: DatasetFingerprint,
     target_spacing: list[float],
 ) -> list[int]:
@@ -524,7 +524,7 @@ def _resampled_median_shape(
     )
 
 
-def _cap_batch_coverage(
+def cap_batch_coverage(
     config: NetworkConfig,
     fingerprint: DatasetFingerprint,
     target_spacing: list[float],
@@ -534,7 +534,7 @@ def _cap_batch_coverage(
     """Cap how much of the resampled dataset a batch can cover."""
     if fingerprint.n_cases < 1:
         return
-    median_shape = _resampled_median_shape(fingerprint, target_spacing)
+    median_shape = resampled_median_shape(fingerprint, target_spacing)
     dataset_voxels = fingerprint.n_cases * math.prod(median_shape)
     coverage_limit = round(fraction * dataset_voxels / math.prod(config.patch_size))
     config.batch_size = max(2, min(config.batch_size, coverage_limit))

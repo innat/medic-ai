@@ -10,7 +10,7 @@ from medicai.utils.model_utils import get_pooling_layer
 from .blocks import ConvNormAct
 
 
-class _ResidualBlock(layers.Layer):
+class ResidualBlock(layers.Layer):
     """ResNet-D block with pooled shortcuts and optional channel projection."""
 
     def __init__(
@@ -50,7 +50,7 @@ class _ResidualBlock(layers.Layer):
         return self.activation(self.conv2(x, training=training) + shortcut)
 
 
-class _ResidualStage(layers.Layer):
+class ResidualStage(layers.Layer):
     """Apply a planned number of residual blocks with stride on the first."""
 
     def __init__(
@@ -67,7 +67,7 @@ class _ResidualStage(layers.Layer):
     ) -> None:
         super().__init__(name=name)
         self.blocks = [
-            _ResidualBlock(
+            ResidualBlock(
                 in_filters if index == 0 else filters,
                 filters,
                 kernel,

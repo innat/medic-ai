@@ -4,7 +4,7 @@ from random import Random
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.metadata.labels import _collect_annotated_locations
+from medicai.trainers.nnunet.data.metadata.labels import collect_annotated_locations
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
@@ -87,8 +87,8 @@ def test_no_annotations_falls_back_to_the_same_random_crop_sequence(tmp_path):
 def test_annotation_index_retains_one_percent_of_large_label_maps():
     labels = np.zeros((1_100_001,), dtype=np.int16)
     labels[:2] = (9, -1)
-    locations = _collect_annotated_locations(labels, (9, -1))
+    locations = collect_annotated_locations(labels, (9, -1))
     assert locations.dtype == np.int32
     assert locations.size == np.unique(locations).size == 11_000
     assert (labels[locations] == 0).all()
-    np.testing.assert_array_equal(locations, _collect_annotated_locations(labels, (9, -1)))
+    np.testing.assert_array_equal(locations, collect_annotated_locations(labels, (9, -1)))

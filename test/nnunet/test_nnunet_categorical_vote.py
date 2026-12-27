@@ -6,10 +6,10 @@ from benchmarks.nnunet_categorical_vote import (
     profile_vote_kernels,
     vote_kernels,
 )
-from medicai.trainers.nnunet.data.augmentation.jax_spatial import _shared_neighbor_vote
+from medicai.trainers.nnunet.data.augmentation.jax_spatial import shared_neighbor_vote
 from medicai.trainers.nnunet.data.augmentation.spatial import (
-    _center_window,
-    _warp_categorical_patch,
+    center_window,
+    warp_categorical_patch,
 )
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -40,15 +40,15 @@ def test_shared_neighbors_preserve_reference_labels(jax_cpu, shape, ids, fill_id
     rank = len(shape)
     rng = np.random.default_rng(19)
     labels = jax.device_put(rng.choice(ids, size=shape).astype(np.float32))
-    windows = (None, _center_window(shape, tuple(size - 3 for size in shape)))
+    windows = (None, center_window(shape, tuple(size - 3 for size in shape)))
     for window in windows:
         old = jax.jit(
-            lambda values, matrix: _warp_categorical_patch(
+            lambda values, matrix: warp_categorical_patch(
                 values, matrix, ids, fill_id, output_window=window
             )
         )
         new = jax.jit(
-            lambda values, matrix: _shared_neighbor_vote(
+            lambda values, matrix: shared_neighbor_vote(
                 values, matrix, ids, fill_id, output_window=window
             )
         )
@@ -68,7 +68,7 @@ def test_shared_neighbors_preserve_reference_labels(jax_cpu, shape, ids, fill_id
 def test_binary_vote_keeps_round_to_even_and_padding_ties(jax_cpu):
     jax = jax_cpu
     labels = jax.device_put(np.array([[1, 4], [1, 4]], dtype=np.float32))
-    vote = jax.jit(lambda x, m: _shared_neighbor_vote(x, m, (1, 4), 4, output_window=None))
+    vote = jax.jit(lambda x, m: shared_neighbor_vote(x, m, (1, 4), 4, output_window=None))
     for coordinate, expected in ((0.5, 1), (0.5001, 4), (-0.5, 1), (-0.5001, 4)):
         matrix = np.eye(3, dtype=np.float32)
         matrix[1, 2] = coordinate
@@ -81,7 +81,7 @@ def test_multiclass_vote_breaks_equal_non_nearest_votes_by_lowest_id(jax_cpu):
     matrix = np.eye(4, dtype=np.float32)
     matrix[:3, 3] = 0.5
     layers = jax.jit(
-        lambda x: _shared_neighbor_vote(x, matrix, (9, 4, 2, 1), 9, output_window=None)
+        lambda x: shared_neighbor_vote(x, matrix, (9, 4, 2, 1), 9, output_window=None)
     )
     assert np.asarray(layers(labels))[0, 0, 0] == 1
 
@@ -105,7 +105,7 @@ def test_vote_profile_checks_joint_and_isolated_outputs(jax_cpu):
     }
     with augmentor._patch_random_state((19, 6, 1)):
         _, matrix, _ = affine._matrices(shape, 1)
-    kernels = vote_kernels(affine, _center_window(shape, augmentor.patch_size))
+    kernels = vote_kernels(affine, center_window(shape, augmentor.patch_size))
     result = profile_vote_kernels(kernels, inputs, matrix, [1, 2], 1, reverse=True)
     assert result["labels_match_exactly"]
     assert result["timings"].keys() == kernels.keys()

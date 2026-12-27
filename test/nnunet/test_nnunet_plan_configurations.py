@@ -5,8 +5,8 @@ import pytest
 from medicai.trainers.nnunet import nnUNetPipeline
 from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.planning.activation_budget import (
-    _conv_activation_budget,
-    _count_conv_activations,
+    conv_activation_budget,
+    count_conv_activations,
 )
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
 
@@ -122,7 +122,7 @@ def test_variable_spacing_ct_plans_same_cascade_as_upstream():
 
 @pytest.mark.parametrize("n_cases", [1, 3, 50])
 def test_planner_caps_batch_coverage_by_volume_in_both_configurations(monkeypatch, n_cases):
-    monkeypatch.setattr(planners, "_conv_activation_budget", lambda *_: 1e15)
+    monkeypatch.setattr(planners, "conv_activation_budget", lambda *_: 1e15)
     shape = [65, 128, 128]
     spacing = [1.0, 1.0, 1.0]
     fingerprint = DatasetFingerprint(
@@ -197,7 +197,7 @@ def test_target_spacing_refinement_requires_spacing_and_shape_anisotropy(thick_a
         median_spacing=[1.0, 1.0, 6.0],
         is_anisotropic=True,
     )
-    assert planners._compute_target_spacing(fingerprint) == [1.0, 1.0, expected]
+    assert planners.compute_target_spacing(fingerprint) == [1.0, 1.0, expected]
 
 
 @pytest.mark.parametrize(
@@ -225,21 +225,21 @@ def test_lower_planning_budget_reduces_patch_size(shape, spacing, configuration)
     assert compact.batch_size == 2
     for size, strides in zip(compact.patch_size, zip(*compact.pool_op_kernel_sizes)):
         assert size % math.prod(strides) == 0
-    cost = _count_conv_activations(
+    cost = count_conv_activations(
         compact.patch_size,
         compact.pool_op_kernel_sizes,
         base_filters=compact.base_filters,
         max_filters=compact.max_filters,
         output_channels=compact.n_classes,
     )
-    assert 2 * cost <= _conv_activation_budget(len(shape), 0.5, True)
+    assert 2 * cost <= conv_activation_budget(len(shape), 0.5, True)
 
 
 def test_activation_proxy_counts_encoder_decoder_and_supervision_heads():
     # The spatial grids contain 128, 32 and 16 cells and use 4, 8 and 8 channels.
     # The encoder contributes 1,792 elements; both decoder stages contribute 2,784.
     assert (
-        _count_conv_activations(
+        count_conv_activations(
             (8, 16), [(2, 2), (1, 2)], base_filters=4, max_filters=8, output_channels=3
         )
         == 4576

@@ -5,7 +5,7 @@ from math import prod
 from typing import Any
 
 
-def _shared_neighbor_vote(
+def shared_neighbor_vote(
     labels: Any,
     matrix: Any,
     class_ids: tuple[int, ...],

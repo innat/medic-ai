@@ -1196,6 +1196,8 @@ are a workload-specific baseline, not a speed guarantee for other datasets.
 - The cascade supports held-out training inputs and NIfTI prediction. Exact
   upstream augmentation RNG replay and bit-for-bit footprint rounding
   remain incomplete.
+- ResEnc checkpoints saved before the residual-layer class rename require the
+  revision that created them. Keras uses layer class names as weight-file keys.
 
 ## Next Steps
 

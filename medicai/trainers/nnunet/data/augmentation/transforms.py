@@ -11,18 +11,18 @@ from medicai.transforms import Compose, RandomChoice, RandomFlip
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
-from .cascade import _RandomCascadeMorphology
-from .cascade_components import _RandomCascadeComponentRemoval
-from .intensity import _image_transforms
+from .cascade import RandomCascadeMorphology
+from .cascade_components import RandomCascadeComponentRemoval
+from .intensity import image_transforms
 from .spatial import (
-    _CenterAffineChoice,
-    _dummy_2d_axes,
-    _LabelAwareAffine,
-    _SynchronizedScaleAffine,
+    CenterAffineChoice,
+    LabelAwareAffine,
+    SynchronizedScaleAffine,
+    dummy_2d_axes,
 )
 
 
-def _validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
+def validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
     if (
         not isinstance(axes, (tuple, list))
         or any(
@@ -140,7 +140,7 @@ class AugmentationPipeline:
             raise ValueError("spacing must have one value per spatial patch axis.")
         self.input_layout = "HWC" if spatial_rank == 2 else "DHWC"
         axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
-        self.mirror_axes = _validate_mirror_axes(axes, spatial_rank) if c.p_mirror > 0 else ()
+        self.mirror_axes = validate_mirror_axes(axes, spatial_rank) if c.p_mirror > 0 else ()
 
         self.scale_range = _validate_nonnegative_range(c.scale_range, "scale_range", positive=True)
         axis_names = ("y", "x") if spatial_rank == 2 else ("z", "y", "x")
@@ -189,11 +189,11 @@ class AugmentationPipeline:
                     seed=seed + spatial_rank + 2 + index,
                 )
                 affine = (
-                    _SynchronizedScaleAffine(
+                    SynchronizedScaleAffine(
                         scale_range=self.scale_range, scale_axes=scale_axes, **affine_kwargs
                     )
                     if scaling
-                    else _LabelAwareAffine(prob=1.0, **affine_kwargs)
+                    else LabelAwareAffine(prob=1.0, **affine_kwargs)
                 )
                 affines.append(affine)
                 weights.append(weight)
@@ -220,7 +220,7 @@ class AugmentationPipeline:
                     for affine in affines:
                         affine._output_size = self.patch_size
                         affine._shared_neighbor_vote = shared_neighbor_vote
-                    spatial = [_CenterAffineChoice(output_size=self.patch_size, **choice_kwargs)]
+                    spatial = [CenterAffineChoice(output_size=self.patch_size, **choice_kwargs)]
                 else:
                     spatial = [RandomChoice(**choice_kwargs)]
             flips = [
@@ -235,7 +235,7 @@ class AugmentationPipeline:
             ]
             intensity = []
             if c.intensity_augmentation:
-                intensity, stages = _image_transforms(
+                intensity, stages = image_transforms(
                     c,
                     self.input_layout,
                     self._low_resolution_ignored_axes(),
@@ -244,7 +244,7 @@ class AugmentationPipeline:
             cascade_ops = []
             if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_morphology:
                 cascade_ops.append(
-                    _RandomCascadeMorphology(
+                    RandomCascadeMorphology(
                         foreground_ids,
                         prob=c.p_cascade_morphology,
                         seed=seed + 3 * spatial_rank + 16,
@@ -252,7 +252,7 @@ class AugmentationPipeline:
                 )
             if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_component_removal:
                 cascade_ops.append(
-                    _RandomCascadeComponentRemoval(
+                    RandomCascadeComponentRemoval(
                         foreground_ids,
                         prob=c.p_cascade_component_removal,
                         seed=seed + 3 * spatial_rank + 17,
@@ -297,7 +297,7 @@ class AugmentationPipeline:
         )
 
     def _low_resolution_ignored_axes(self) -> tuple[int, ...]:
-        return _dummy_2d_axes(self.patch_size, self.spacing)
+        return dummy_2d_axes(self.patch_size, self.spacing)
 
     def _rotation_ranges(self, config):
         """Select nnU-Net-style rotation axes from rank and target spacing."""

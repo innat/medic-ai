@@ -7,7 +7,7 @@ import numpy as np
 
 
 @dataclass(frozen=True)
-class _ArrayGeometry:
+class ArrayGeometry:
     spatial_layout: str
     spacing: tuple[float, ...]
 
@@ -18,7 +18,7 @@ class _ArrayGeometry:
         return tuple(axes.index(axis) for axis in self.spatial_layout)
 
     @classmethod
-    def from_metadata(cls, layout: Any, spacing: Any) -> "_ArrayGeometry":
+    def from_metadata(cls, layout: Any, spacing: Any) -> "ArrayGeometry":
         """Validate a declared 2D or 3D layout and its source-ordered spacing."""
         layout_value = np.asarray(layout)
         values = np.asarray(spacing)
@@ -40,13 +40,13 @@ class _ArrayGeometry:
         return {"spatial_layout": self.spatial_layout, "spacing": list(self.spacing)}
 
 
-_Geometry = np.ndarray | _ArrayGeometry
+_Geometry = np.ndarray | ArrayGeometry
 
 
-def _same_geometry(shape, geometry: _Geometry, expected_shape, expected: _Geometry) -> bool:
+def same_geometry(shape, geometry: _Geometry, expected_shape, expected: _Geometry) -> bool:
     if shape != expected_shape:
         return False
-    if isinstance(geometry, _ArrayGeometry) and isinstance(expected, _ArrayGeometry):
+    if isinstance(geometry, ArrayGeometry) and isinstance(expected, ArrayGeometry):
         return geometry.spatial_layout == expected.spatial_layout and bool(
             np.allclose(geometry.spacing, expected.spacing, rtol=1e-5, atol=1e-5)
         )

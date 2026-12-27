@@ -12,26 +12,26 @@ from keras import ops
 from tqdm import tqdm
 
 from medicai.trainers.nnunet.data.metadata.labels import (
-    _collect_annotated_locations,
-    _sample_voxel_locations,
+    collect_annotated_locations,
+    sample_voxel_locations,
 )
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, _layout_spatial_dims
+from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, layout_spatial_dims
 from medicai.trainers.nnunet.data.preprocessing.normalization import (
-    _normalization_mask,
+    compute_normalization_mask,
     get_normalizer,
 )
 from medicai.trainers.nnunet.data.preprocessing.resampling import (
-    _coarse_axis,
-    _resize_label_memberships,
-    _resize_spatial,
-    _resize_spline_image,
     compute_zoom_factors,
+    resize_label_memberships,
+    resize_spatial,
+    resize_spline_image,
+    select_coarse_axis,
 )
 from medicai.trainers.nnunet.utils.config import (
     _LEGACY_NORMALIZATION_VERSION,
     PreprocessedCaseProperties,
-    _spatial_permutation,
-    _validate_image_resampling,
+    spatial_permutation,
+    validate_image_resampling,
 )
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
@@ -69,11 +69,11 @@ def compute_nonzero_bbox(
     )
 
 
-def _bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
+def bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
     return [[int(s.start), int(s.stop)] for s in bbox]
 
 
-def _collect_class_locations(
+def collect_class_locations(
     label: np.ndarray | None,
     task_type: str = "multi-class",
     target_class_ids: Sequence[int] | None = None,
@@ -90,7 +90,7 @@ def _collect_class_locations(
     rng = np.random.default_rng(1234)
 
     def collect(class_id: int, foreground: np.ndarray) -> None:
-        sampled = _sample_voxel_locations(foreground, rng)
+        sampled = sample_voxel_locations(foreground, rng)
         if sampled.size:
             coords = np.unravel_index(sampled, foreground.shape)
             class_locations[str(class_id)] = np.stack(coords, axis=-1).tolist()
@@ -150,7 +150,7 @@ def crop_to_nonzero(
     return cropped_image, cropped_label, padded_bbox
 
 
-def _resampled_shape(spatial_shape, original_spacing, target_spacing, configuration):
+def resampled_shape(spatial_shape, original_spacing, target_spacing, configuration):
     rank = len(spatial_shape)
     sliced_volume = configuration == "2d" and rank == 3
     target_ranks = (2, 3) if sliced_volume else (rank,)
@@ -170,7 +170,7 @@ def _resampled_shape(spatial_shape, original_spacing, target_spacing, configurat
     )
 
 
-def _resample_channels(
+def resample_channels(
     images,
     original_spacing,
     target_spacing,
@@ -179,30 +179,30 @@ def _resample_channels(
     separate_coarse_axis=False,
     image_resampling: str = "linear",
 ):
-    _validate_image_resampling(image_resampling)
-    target_shape = _resampled_shape(
+    validate_image_resampling(image_resampling)
+    target_shape = resampled_shape(
         images[0].shape, original_spacing, target_spacing, configuration
     )
-    axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
     if image_resampling == "cubic_spline":
         if configuration == "2d" and len(target_shape) == 3:
             axis = 0
         with keras.device("cpu"):
             return [
                 ops.convert_to_numpy(
-                    _resize_spline_image(
+                    resize_spline_image(
                         ops.convert_to_tensor(image[..., None]), target_shape, coarse_axis=axis
                     )
                 )[..., 0]
                 for image in images
             ]
     return [
-        _resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
+        resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
         for image in images
     ]
 
 
-def _normalize_and_resample_images(
+def normalize_and_resample_images(
     image_stack,
     original_spacing,
     target_spacing,
@@ -220,7 +220,7 @@ def _normalize_and_resample_images(
     """Apply the same modality normalization and spacing in training and inference."""
     use_mask_for_norm = use_mask_for_norm or {}
     if normalization_mask is None and any(use_mask_for_norm.values()):
-        normalization_mask = _normalization_mask(image_stack, normalization_version)
+        normalization_mask = compute_normalization_mask(image_stack, normalization_version)
     normalized_channels = []
     for index, modality in enumerate(modalities):
         scheme = normalization_schemes[index] if index < len(normalization_schemes) else "z_score"
@@ -233,7 +233,7 @@ def _normalize_and_resample_images(
         )
         kwargs = {"mask": normalization_mask} if use_mask else {}
         normalized_channels.append(normalizer(image_stack[..., index], **kwargs))
-    resampled = _resample_channels(
+    resampled = resample_channels(
         normalized_channels,
         original_spacing,
         target_spacing,
@@ -244,7 +244,7 @@ def _normalize_and_resample_images(
     return np.stack(resampled, axis=-1).astype(np.float32)
 
 
-def _resample_label_map(
+def resample_label_map(
     label,
     original_spacing,
     target_spacing,
@@ -253,23 +253,23 @@ def _resample_label_map(
     separate_coarse_axis=False,
     class_ids: tuple[int, ...] | None = None,
 ):
-    target_shape = _resampled_shape(label.shape, original_spacing, target_spacing, configuration)
+    target_shape = resampled_shape(label.shape, original_spacing, target_spacing, configuration)
 
-    axis = _coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
     if class_ids is not None:
         if configuration == "2d" and label.ndim == 3:
             axis = 0  # Resize within each slice, not between slices.
         # Cache preparation runs on CPU; the tensor resampler does not select a device.
         with keras.device("cpu"):
-            result = _resize_label_memberships(
+            result = resize_label_memberships(
                 ops.convert_to_tensor(label, dtype="int32"), target_shape, class_ids, coarse_axis=axis
             )
             return ops.convert_to_numpy(result).astype(np.int64)
-    result = _resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)
+    result = resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)
     return result[..., 0].astype(np.int64)
 
 
-def _load_image_channels(
+def load_image_channels(
     image_paths,
     expected_spatial_dims=None,
     original_spacing_override=None,
@@ -295,7 +295,7 @@ def _load_image_channels(
         candidate_spacing = (
             original_spacing_override if original_spacing_override is not None else loaded_spacing
         )
-        image_dims = _layout_spatial_dims(image_layout, field_name="Image layout")
+        image_dims = layout_spatial_dims(image_layout, field_name="Image layout")
         if image_dims is None:
             image_dims = infer_spatial_dims(img, spacing=candidate_spacing)
         if spatial_dims is None:
@@ -353,7 +353,7 @@ def _load_image_channels(
     return images, original_spacing, original_shape, spatial_dims, source_affine
 
 
-def _validate_label_alignment(
+def validate_label_alignment(
     label_paths,
     image_shape,
     image_affine,
@@ -420,7 +420,7 @@ def _validate_label_alignment(
         )
 
 
-def _load_labels(
+def load_labels(
     label_paths,
     spatial_dims,
     task_type,
@@ -515,10 +515,10 @@ def _load_labels(
     label_data = label_data.astype(np.int64)
     if not encode_targets:
         return label_data
-    return _encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids)
+    return encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids)
 
 
-def _encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids):
+def encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids):
     if task_type == "binary":
         positive_ids = target_class_ids if target_class_ids else [1]
         binary_mask = np.zeros_like(label_data, dtype=np.int64)
@@ -566,16 +566,16 @@ def preprocess_case(
         else output_path.with_suffix(".json")
     )
 
-    images, original_spacing, original_shape, spatial_dims, source_affine = _load_image_channels(
+    images, original_spacing, original_shape, spatial_dims, source_affine = load_image_channels(
         image_paths=image_paths,
         original_spacing_override=original_spacing_override,
         image_layout=image_layout,
     )
     if not images:
         raise ValueError("No image channels found for case preprocessing.")
-    order = _spatial_permutation(transpose_forward, spatial_dims)
+    order = spatial_permutation(transpose_forward, spatial_dims)
 
-    _validate_label_alignment(
+    validate_label_alignment(
         label_paths=label_paths,
         image_shape=original_shape,
         image_affine=source_affine,
@@ -587,7 +587,7 @@ def preprocess_case(
 
     target_spacing = ensure_spacing(target_spacing, spatial_dims)
     region_based = item_type == "region_based" or label_output == "regions"
-    label = _load_labels(
+    label = load_labels(
         label_paths=label_paths,
         spatial_dims=spatial_dims,
         task_type=item_type,
@@ -613,7 +613,7 @@ def preprocess_case(
             label,
             spatial_dims=spatial_dims,
         )
-        bbox_list = _bbox_to_list(bbox)
+        bbox_list = bbox_to_list(bbox)
     else:
         bbox_list = [[0, int(s)] for s in shape_before_cropping]
 
@@ -625,11 +625,11 @@ def preprocess_case(
     shape_after_cropping = get_spatial_shape(image_stack, spatial_dims)
 
     normalization_mask = (
-        _normalization_mask(image_stack, normalization_version)
+        compute_normalization_mask(image_stack, normalization_version)
         if any((use_mask_for_norm or {}).values())
         else None
     )
-    image_stack = _normalize_and_resample_images(
+    image_stack = normalize_and_resample_images(
         image_stack=image_stack,
         original_spacing=planned_source_spacing,
         target_spacing=target_spacing,
@@ -646,7 +646,7 @@ def preprocess_case(
 
     if label is not None:
         if label_class_ids is not None:
-            label = _resample_label_map(
+            label = resample_label_map(
                 label,
                 planned_source_spacing,
                 target_spacing,
@@ -655,7 +655,7 @@ def preprocess_case(
                 class_ids=label_class_ids,
             )
             if not region_based:
-                label = _encode_label_targets(
+                label = encode_label_targets(
                     label, item_type, ignore_class_ids or [], target_class_ids
                 )
         elif item_type in {"multi-label", "region_based"} and label.ndim > spatial_dims:
@@ -663,7 +663,7 @@ def preprocess_case(
             label_channels = []
             for chan_idx in range(n_channels):
                 label_channels.append(
-                    _resample_label_map(
+                    resample_label_map(
                         label[..., chan_idx],
                         planned_source_spacing,
                         target_spacing,
@@ -673,7 +673,7 @@ def preprocess_case(
                 )
             label = np.stack(label_channels, axis=-1)
         else:
-            label = _resample_label_map(
+            label = resample_label_map(
                 label,
                 planned_source_spacing,
                 target_spacing,
@@ -681,7 +681,7 @@ def preprocess_case(
                 separate_coarse_axis=separate_coarse_axis,
             )
 
-    class_locations = _collect_class_locations(
+    class_locations = collect_class_locations(
         label,
         task_type="region_based" if region_based else item_type,
         target_class_ids=target_class_ids,
@@ -701,15 +701,15 @@ def preprocess_case(
     if label is not None:
         save_dict["label"] = label.astype(np.int64)
         if ignore_class_ids and label.ndim == spatial_dims:
-            save_dict["annotated_locations"] = _collect_annotated_locations(label, ignore_class_ids)
+            save_dict["annotated_locations"] = collect_annotated_locations(label, ignore_class_ids)
     if normalization_mask is not None:
         if configuration == "2d" and spatial_dims == 3:
             coarse_axis = 0
         else:
             coarse_axis = (
-                _coarse_axis(planned_source_spacing, target_spacing) if separate_coarse_axis else None
+                select_coarse_axis(planned_source_spacing, target_spacing) if separate_coarse_axis else None
             )
-        save_dict["normalization_mask"] = _resize_spatial(
+        save_dict["normalization_mask"] = resize_spatial(
             normalization_mask[..., None].astype(np.float32),
             tuple(shape_after_resampling),
             nearest=True,
@@ -767,7 +767,7 @@ def preprocess_case(
     }
 
 
-def _hash_source_file(path: str | Path) -> str:
+def hash_source_file(path: str | Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -775,7 +775,7 @@ def _hash_source_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def _process_item_helper(
+def process_item_helper(
     item,
     output_dir,
     properties_dir,
@@ -795,7 +795,7 @@ def _process_item_helper(
     regions = item.regions or manifest.regions
     label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
     source_paths = [*item.images, *(path for path in label_paths if path is not None)]
-    source_hashes = {str(path): _hash_source_file(path) for path in source_paths}
+    source_hashes = {str(path): hash_source_file(path) for path in source_paths}
     signature_data = {
         "cache_version": 3 if label_output == "regions" else 1,
         "source_hashes": source_hashes,
@@ -855,7 +855,7 @@ def _process_item_helper(
                 ):
                     refresh = cached.foreground_sampling_version < _FOREGROUND_SAMPLING_VERSION
                     if refresh:
-                        cached.class_locations = _collect_class_locations(
+                        cached.class_locations = collect_class_locations(
                             cache["label"] if "label" in cache else None,
                             task_type="region_based" if label_output == "regions" else item_type,
                             target_class_ids=manifest.target_class_ids,
@@ -946,7 +946,7 @@ def preprocess_dataset(
     items = manifest.items if max_cases is None else manifest.items[:max_cases]
 
     worker_fn = partial(
-        _process_item_helper,
+        process_item_helper,
         output_dir=output_dir,
         properties_dir=properties_dir,
         manifest=manifest,

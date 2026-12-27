@@ -17,8 +17,8 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
-from medicai.trainers.nnunet.planning.planners import _patch_topology
+from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
+from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,
@@ -85,7 +85,7 @@ def _configure_plan(plan: nnUNetPlan, *, native_patch: bool, planned: bool) -> d
         native_patches[configuration] = list(network.patch_size)
         if not native_patch:
             network.patch_size = list(_SMOKE_PATCH)
-            network.pool_op_kernel_sizes, network.conv_kernel_sizes = _patch_topology(
+            network.pool_op_kernel_sizes, network.conv_kernel_sizes = patch_topology(
                 network.patch_size, network.target_spacing
             )
             network.n_pooling = len(network.pool_op_kernel_sizes)
@@ -268,7 +268,7 @@ def _fit_cascade(work_dir: Path, handoff: dict) -> dict:
     assert dependency["splits"] == handoff["splits"]
     for fold in range(2):
         weights = output / _LOWRES / f"fold_{fold}/final_model.weights.h5"
-        assert dependency["folds"][str(fold)] == _hash_source_file(weights)
+        assert dependency["folds"][str(fold)] == hash_source_file(weights)
 
     return {
         **setup,

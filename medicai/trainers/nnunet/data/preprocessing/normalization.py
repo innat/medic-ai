@@ -7,16 +7,16 @@ from scipy.ndimage import binary_fill_holes
 
 from medicai.trainers.nnunet.utils.config import (
     _LEGACY_NORMALIZATION_VERSION,
-    _validate_normalization_version,
+    validate_normalization_version,
 )
 
 
-def _is_ct_modality(name: str) -> bool:
+def is_ct_modality(name: str) -> bool:
     """Match the upstream CT channel name without classifying OCT as CT."""
     return name.casefold() == "ct"
 
 
-def _normalization_mask(image: np.ndarray, version: int) -> np.ndarray:
+def compute_normalization_mask(image: np.ndarray, version: int) -> np.ndarray:
     """Build the shared spatial mask from a cropped HWC or DHWC image."""
     mask = np.any(image != 0, axis=-1)
     return mask if version == _LEGACY_NORMALIZATION_VERSION else binary_fill_holes(mask)
@@ -82,7 +82,7 @@ class MRINormalizer(BaseNormalizer):
     ) -> None:
         self.nonzero_only = nonzero_only
         self.use_mask_for_norm = use_mask_for_norm
-        self.normalization_version = _validate_normalization_version(normalization_version)
+        self.normalization_version = validate_normalization_version(normalization_version)
 
     @property
     def name(self) -> str:

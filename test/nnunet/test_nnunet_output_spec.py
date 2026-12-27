@@ -6,7 +6,7 @@ from medicai.trainers.nnunet import NetworkContext, OutputSpec
 from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
-from medicai.trainers.nnunet.planning.planners import _plan_patch_topology
+from medicai.trainers.nnunet.planning.planners import plan_patch_topology
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 
@@ -160,7 +160,7 @@ def test_custom_network_hook_can_replace_the_default_network(tmp_path):
 
 
 def test_anisotropic_deep_supervision_matches_sampled_targets(tmp_path):
-    patch, strides, kernels = _plan_patch_topology([12, 24, 24], [4.0, 1.0, 1.0], 12 * 24**2)
+    patch, strides, kernels = plan_patch_topology([12, 24, 24], [4.0, 1.0, 1.0], 12 * 24**2)
     config = NetworkConfig(
         patch_size=patch,
         n_pooling=len(strides),

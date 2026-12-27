@@ -5,12 +5,12 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
 
 
 @pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based"])
 def test_full_volume_metrics_mask_ignore_and_keep_false_positives(task_type):
-    from medicai.trainers.nnunet.evaluation import _score_volume, _summarize_scores
+    from medicai.trainers.nnunet.evaluation import score_volume, summarize_scores
 
     labels = {"background": 0, "target": 1}
     if task_type != "binary":
@@ -26,7 +26,7 @@ def test_full_volume_metrics_mask_ignore_and_keep_false_positives(task_type):
     task = TaskSpec(task_type, ["T1"], labels, ignore_class_ids=[9], **region_args)
     ref = np.array([1, 1, 0, 9, 0]).reshape(1, 1, -1)
     pred = np.array([1, 0, 1, 1, 2 if task_type != "binary" else 0]).reshape(1, 1, -1)
-    scores = _score_volume(ref, pred, task)
+    scores = score_volume(ref, pred, task)
     expected_fp = 2 if task_type == "region_based" else 1
     target = scores["target"]
     assert (target["TP"], target["FP"], target["FN"]) == (1, expected_fp, 1)
@@ -36,8 +36,8 @@ def test_full_volume_metrics_mask_ignore_and_keep_false_positives(task_type):
         assert scores["other"]["Dice"] == 0
         assert scores["absent"]["Dice"] is None
 
-    empty = _score_volume(np.zeros_like(ref), np.zeros_like(pred), task)
-    mean, foreground_mean = _summarize_scores([scores, empty])
+    empty = score_volume(np.zeros_like(ref), np.zeros_like(pred), task)
+    mean, foreground_mean = summarize_scores([scores, empty])
     assert mean["target"]["Dice"] == target["Dice"]
     assert foreground_mean["Dice"] == target["Dice"] / (1 if task_type == "binary" else 2)
     json.dumps({"mean": mean, "foreground_mean": foreground_mean}, allow_nan=False)
@@ -145,8 +145,8 @@ def test_evaluate_rejects_changed_heldout_sources(evaluation_pipeline, changed):
     (image_path,) = held_out.image_paths
     provenance["run_metadata"]["validation_sources"] = {
         held_out.id: {
-            "image_sha256": [_hash_source_file(image_path)],
-            "label_sha256": _hash_source_file(held_out.label),
+            "image_sha256": [hash_source_file(image_path)],
+            "label_sha256": hash_source_file(held_out.label),
             "image_layout": None,
             "label_layout": None,
             "spacing": None,

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks.nnunet_paired_brats import _find_cases, _folds, _prepare_medicai, _write_json
-from benchmarks.nnunet_spatial_warp import _capture_patch, _center_window, _kernels, _profile
+from benchmarks.nnunet_spatial_warp import _capture_patch, _kernels, _profile, center_window
 
 # Span the v118 asynchronous slow fetches rather than choosing a convenient image.
 _SLOW_INDICES = (36, 50, 64, 70, 81, 89, 104, 127)
@@ -110,7 +110,7 @@ def _profile_patch(augmentor, probes: tuple, captured: dict, key: tuple, workers
     patch_chain = _keyed(augmentor, augmentor.patch_transform)
     spatial_times = measure({"spatial_chain": spatial}, inputs, key)
     spatial_output = jax.block_until_ready(spatial(inputs, key))
-    window = _center_window(captured["label"].shape, augmentor.patch_size)
+    window = center_window(captured["label"].shape, augmentor.patch_size)
     spatial_changed = not _same_values(
         {name: value[window] for name, value in inputs.items()}, spatial_output
     )
@@ -195,7 +195,7 @@ def main() -> None:
         from benchmarks.nnunet_categorical_vote import profile_vote_kernels, vote_kernels
 
         affine = _combined_affine(augmentor)
-        window = _center_window(augmentor.initial_patch_size, augmentor.patch_size)
+        window = center_window(augmentor.initial_patch_size, augmentor.patch_size)
         votes = vote_kernels(affine, window)
         report["comparison"] = "shared_neighbor_vote"
         report["class_ids"] = affine._categorical_ids["label"]

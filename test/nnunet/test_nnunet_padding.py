@@ -63,7 +63,7 @@ def test_padding_becomes_background_without_removing_annotated_ignore_ids(
     plan.to_json(pipeline.plan_path)
     # Anchor the crop at its lower bound so this fixture isolates padding semantics.
     monkeypatch.setattr(
-        preprocess_module, "_collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
+        preprocess_module, "collect_annotated_locations", lambda *_: np.array([0], dtype=np.int32)
     )
     pipeline.preprocess(configurations=configuration, num_workers=1)
 

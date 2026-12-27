@@ -7,8 +7,8 @@ import keras
 from keras import ops
 
 
-@keras.saving.register_keras_serializable(package="medicai_nnunet")
-class _ForegroundDice(keras.metrics.Metric):
+@keras.saving.register_keras_serializable(package="medicai_nnunet", name="_ForegroundDice")
+class ForegroundDice(keras.metrics.Metric):
     """Pool hard counts across channel-last 2D or 3D batches before scoring.
 
     Binary and multiclass labels contain sparse IDs. Region targets contain

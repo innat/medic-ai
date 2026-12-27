@@ -294,8 +294,8 @@ class LoaderStageProbe:
             hooks.enter_context(
                 patch.object(
                     sampling,
-                    "_encode_regions",
-                    self._producer_stage("region_encoding_seconds", sampling._encode_regions),
+                    "encode_regions",
+                    self._producer_stage("region_encoding_seconds", sampling.encode_regions),
                 )
             )
             hooks.enter_context(

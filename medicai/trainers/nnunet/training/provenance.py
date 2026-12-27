@@ -4,24 +4,24 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _hash_source_file
+from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 
-def _snapshot_training_inputs(
+def snapshot_training_inputs(
     manifest_file: Path, case_files: Sequence[Path], properties_dirname: str
 ) -> dict:
     cases = {}
     for path in case_files:
         properties = path.parent / properties_dirname / f"{path.stem}.json"
         cases[path.stem] = {
-            "cache_sha256": _hash_source_file(path),
-            "properties_sha256": _hash_source_file(properties) if properties.is_file() else None,
+            "cache_sha256": hash_source_file(path),
+            "properties_sha256": hash_source_file(properties) if properties.is_file() else None,
         }
-    return {"manifest_sha256": _hash_source_file(manifest_file), "cases": cases}
+    return {"manifest_sha256": hash_source_file(manifest_file), "cases": cases}
 
 
-def _require_same_training_inputs(previous: dict | None, current: dict) -> None:
+def require_same_training_inputs(previous: dict | None, current: dict) -> None:
     if not isinstance(previous, dict) or not isinstance(previous.get("cases"), dict):
         raise ValueError(
             "Cannot resume because the saved run does not identify its preprocessed data. "
@@ -46,7 +46,7 @@ def _require_same_training_inputs(previous: dict | None, current: dict) -> None:
         )
 
 
-def _snapshot_validation_sources(
+def snapshot_validation_sources(
     manifest: DatasetManifest, case_files: Sequence[Path], properties_dirname: str
 ) -> dict:
     """Freeze held-out raw identities from preprocessing without reopening raw files."""

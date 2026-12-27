@@ -7,9 +7,9 @@ from keras import ops
 from scipy.ndimage import label as scipy_label
 
 from medicai.trainers.nnunet.data.augmentation.cascade_components import (
-    _component_roots,
-    _RandomCascadeComponentRemoval,
-    _sample_small_component,
+    RandomCascadeComponentRemoval,
+    component_roots,
+    sample_small_component,
 )
 from medicai.trainers.nnunet.data.augmentation.transforms import (
     AugmentationConfig,
@@ -34,7 +34,7 @@ def test_component_roots_agree_with_26_connected_reference(kind):
     elif kind in ("sparse", "dense"):
         mask = np.random.default_rng(7).random(mask.shape) < (0.04 if kind == "sparse" else 0.25)
     reference, count = scipy_label(mask, structure=np.ones((3, 3, 3)))
-    roots = ops.convert_to_numpy(_component_roots(ops.convert_to_tensor(mask)))
+    roots = ops.convert_to_numpy(component_roots(ops.convert_to_tensor(mask)))
     expected = np.full(mask.size, mask.size, dtype=np.int32)
     for component in range(1, count + 1):
         locations = np.flatnonzero(reference.ravel() == component)
@@ -48,18 +48,18 @@ def test_component_sampling_is_uniform_by_component_and_strict_at_limit():
     mask[2, 0, 0] = True
     mask[4, 2:4, 2:5] = True
     for draw, expected in ((0.49, 1), (0.5, 6)):
-        selected = ops.convert_to_numpy(_sample_small_component(ops.convert_to_tensor(mask), draw))
+        selected = ops.convert_to_numpy(sample_small_component(ops.convert_to_tensor(mask), draw))
         assert selected.sum() == expected
         assert not selected[0].any()
     mask[2:] = False
-    assert not ops.convert_to_numpy(_sample_small_component(ops.convert_to_tensor(mask), 0.5)).any()
+    assert not ops.convert_to_numpy(sample_small_component(ops.convert_to_tensor(mask), 0.5)).any()
 
 
 def test_component_removal_changes_only_one_component_per_selected_prior_channel():
     prior = np.zeros((8, 8, 8, 1), dtype=np.float32)
     prior[1, 1, 1, 0] = prior[5, 5, 5, 0] = 1
     prior[1, 1, 6, 0] = prior[5, 5, 1, 0] = 4
-    transform = _RandomCascadeComponentRemoval((1, 4), prob=1, channel_prob=1, seed=5)
+    transform = RandomCascadeComponentRemoval((1, 4), prob=1, channel_prob=1, seed=5)
     data = {"image": np.ones_like(prior), "label": prior, "previous_stage": prior}
     out = transform(data)
     result = ops.convert_to_numpy(out["previous_stage"])
@@ -82,8 +82,8 @@ def test_component_removal_runs_after_morphology_and_replays_by_patch_key():
         previous_stage_ids=(0, 1),
     )
     assert [type(transform).__name__ for transform in augmentor.patch_transform.transforms] == [
-        "_RandomCascadeMorphology",
-        "_RandomCascadeComponentRemoval",
+        "RandomCascadeMorphology",
+        "RandomCascadeComponentRemoval",
     ]
 
     def read(key):
@@ -110,7 +110,7 @@ def test_train_size_component_removal_runs_on_gpu():
     prior[8:88, 8:88, 8:88, 0] = 1  # More than 15% of the patch.
     prior[100:102, 100:102, 100:102, 0] = 1
     with keras.device("gpu:0"):
-        transform = _RandomCascadeComponentRemoval((1,), prob=1, channel_prob=1, seed=5)
+        transform = RandomCascadeComponentRemoval((1,), prob=1, channel_prob=1, seed=5)
         augmentor = Compose([transform], jit_compile=keras.config.backend() == "jax")
         result = augmentor({"previous_stage": ops.convert_to_tensor(prior)})["previous_stage"]
     assert any(key in str(result.device).lower() for key in ("gpu", "cuda"))

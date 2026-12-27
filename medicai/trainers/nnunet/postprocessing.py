@@ -10,15 +10,15 @@ from scipy import ndimage
 from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, TaskSpec
 from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id
 from medicai.trainers.nnunet.ensembling import (
-    _read_reference,
-    _write_source_segmentation,
+    read_reference,
+    write_source_segmentation,
 )
-from medicai.trainers.nnunet.evaluation import _foreground_targets, _score_volume, _summarize_scores
+from medicai.trainers.nnunet.evaluation import foreground_targets, score_volume, summarize_scores
 from medicai.trainers.nnunet.inference import _NIFTI_EXTENSIONS
-from medicai.trainers.nnunet.source_geometry import _ArrayGeometry, _same_geometry
+from medicai.trainers.nnunet.source_geometry import ArrayGeometry, same_geometry
 
 
-def _keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
+def keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
     mask = np.isin(segmentation, labels)
     components, count = ndimage.label(mask, ndimage.generate_binary_structure(mask.ndim, mask.ndim))
     if count < 2:
@@ -30,13 +30,13 @@ def _keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
     return output
 
 
-def _apply_rules(segmentation: np.ndarray, rules: list[dict]) -> np.ndarray:
+def apply_rules(segmentation: np.ndarray, rules: list[dict]) -> np.ndarray:
     for rule in rules:
-        segmentation = _keep_largest(segmentation, rule["labels"])
+        segmentation = keep_largest(segmentation, rule["labels"])
     return segmentation
 
 
-def _read_segmentation(path: Path, task: TaskSpec):
+def read_segmentation(path: Path, task: TaskSpec):
     if path.suffix.lower() == ".npy":
         source = None
         labels = np.load(path, allow_pickle=False)
@@ -52,11 +52,11 @@ def _read_segmentation(path: Path, task: TaskSpec):
     return source, labels
 
 
-def _improves(previous: float | None, updated: float | None) -> bool:
+def improves(previous: float | None, updated: float | None) -> bool:
     return updated is not None and (previous is None or updated > previous + 1e-12)
 
 
-def _fit_component_rules(
+def fit_component_rules(
     manifest: DatasetManifest, records: list[dict], output: Path, candidate: str
 ) -> dict:
     cases = {case.id: case for case in manifest.cases}
@@ -79,21 +79,21 @@ def _fit_component_rules(
         scores = []
         for case_id, case in sorted(cases.items()):
             record = records_by_id[case_id]
-            labels, reference_geometry, _ = _read_reference(case, record, label_layouts[case_id])
-            source, segmentation = _read_segmentation(
+            labels, reference_geometry, _ = read_reference(case, record, label_layouts[case_id])
+            source, segmentation = read_segmentation(
                 Path(record["prediction_file"]), manifest.task
             )
-            array_input = isinstance(reference_geometry, _ArrayGeometry)
+            array_input = isinstance(reference_geometry, ArrayGeometry)
             if source is None:
                 matches = array_input and segmentation.shape == labels.shape
             else:
-                matches = _same_geometry(
+                matches = same_geometry(
                     segmentation.shape, source.affine, labels.shape, reference_geometry
                 )
             if not matches:
                 raise ValueError(f"Postprocessing prediction geometry differs for {case_id!r}.")
-            predicted = _apply_rules(segmentation, rules)
-            scores.append(_score_volume(labels, predicted, manifest.task))
+            predicted = apply_rules(segmentation, rules)
+            scores.append(score_volume(labels, predicted, manifest.task))
             if export:
                 suffix = ".npy" if array_input else ".nii.gz"
                 path = output / "predictions" / f"{normalize_case_id(case_id)}{suffix}"
@@ -101,16 +101,16 @@ def _fit_component_rules(
                     raise ValueError(
                         "Postprocessing cannot overwrite raw data or original predictions."
                     )
-                _write_source_segmentation(
+                write_source_segmentation(
                     predicted,
                     reference_geometry,
                     path,
                     source.header if source is not None else None,
                 )
-        mean, foreground = _summarize_scores(scores)
+        mean, foreground = summarize_scores(scores)
         return {"mean": mean, "foreground_mean": foreground}
 
-    targets = _foreground_targets(manifest.task)
+    targets = foreground_targets(manifest.task)
     union = sorted({value for ids in targets.values() for value in ids})
     attempts = [(None, union)]
     if len(targets) > 1:
@@ -121,13 +121,13 @@ def _fit_component_rules(
         trial_rules = [*rules, {"target": target, "labels": labels}]
         trial = evaluate(trial_rules)
         if target is None:
-            accept = _improves(best["foreground_mean"]["Dice"], trial["foreground_mean"]["Dice"])
+            accept = improves(best["foreground_mean"]["Dice"], trial["foreground_mean"]["Dice"])
             for name, metrics in best["mean"].items():
                 old, new = metrics["Dice"], trial["mean"][name]["Dice"]
                 if old is not None and (new is None or new < old - 1e-12):
                     accept = False
         else:
-            accept = _improves(best["mean"][target]["Dice"], trial["mean"][target]["Dice"])
+            accept = improves(best["mean"][target]["Dice"], trial["mean"][target]["Dice"])
         if accept:
             rules, best = trial_rules, trial
 
@@ -145,7 +145,7 @@ def _fit_component_rules(
     return recipe
 
 
-def _replay_recipe(
+def replay_recipe(
     input_path: Path, output_path: Path, manifest: DatasetManifest, recipe: dict
 ) -> Path:
     forbidden = {
@@ -157,7 +157,7 @@ def _replay_recipe(
         )
     if recipe.get("dataset") != manifest.name or recipe.get("task") != manifest.task.to_dict():
         raise ValueError("Postprocessing recipe does not match the manifest task and dataset.")
-    targets = _foreground_targets(manifest.task)
+    targets = foreground_targets(manifest.task)
     allowed = {None: sorted({value for ids in targets.values() for value in ids}), **targets}
     rules = recipe.get("rules")
 
@@ -173,9 +173,9 @@ def _replay_recipe(
 
     if not isinstance(rules, list) or not all(valid_rule(rule) for rule in rules):
         raise ValueError("Invalid largest-component rules in the postprocessing recipe.")
-    source, segmentation = _read_segmentation(input_path, manifest.task)
-    _write_source_segmentation(
-        _apply_rules(segmentation, rules),
+    source, segmentation = read_segmentation(input_path, manifest.task)
+    write_source_segmentation(
+        apply_rules(segmentation, rules),
         source.affine if source is not None else None,
         output_path,
         source.header if source is not None else None,

@@ -4,26 +4,26 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing.pipeline import _collect_class_locations
+from medicai.trainers.nnunet.data.preprocessing.pipeline import collect_class_locations
 
 
 def test_foreground_location_pool_is_uniform_reproducible_and_keeps_one_percent():
     label = np.ones((1100, 1000), dtype=np.int16)
     label[0, 0] = 9
     label[0, 1] = 0
-    locations = _collect_class_locations(label, ignore_class_ids=[9])
+    locations = collect_class_locations(label, ignore_class_ids=[9])
     assert set(locations) == {"1"}
     coordinates = np.asarray(locations["1"])
     flat = np.ravel_multi_index(tuple(coordinates.T), label.shape)
     assert flat.size == np.unique(flat).size == 11_000
     assert (flat >= 2).all()
     assert (np.diff(flat) < 0).any()  # The sample is not a strided raster walk.
-    assert _collect_class_locations(label, ignore_class_ids=[9]) == locations
+    assert collect_class_locations(label, ignore_class_ids=[9]) == locations
 
 
 def test_small_overlapping_regions_keep_all_valid_locations_in_order():
     labels = np.array([[0, 1, 4, 9], [4, 9, 1, 0]], dtype=np.int32)
-    result = _collect_class_locations(
+    result = collect_class_locations(
         labels, task_type="region_based", regions=((1, 4, 9), (4,)), ignore_class_ids=[9]
     )
     assert result == {
