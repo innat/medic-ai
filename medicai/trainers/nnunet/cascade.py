@@ -12,6 +12,7 @@ from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
     _LEGACY_WINDOW_POLICY,
     _NNUNET_WINDOW_POLICY,
+    FinalOutputPredictor,
     checkpoint_mirror_axes,
     decode,
     ensemble_contract,
@@ -138,6 +139,7 @@ def prepare_cascade(
         if path.resolve() != fold_info[fold].resolve():
             raise ValueError(f"Loaded an unexpected checkpoint for low-resolution fold {fold}.")
         axes = checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
+        predictor = FinalOutputPredictor(model, mirror_axes=axes)
         checkpoint_sha256 = hash_source_file(path)
         for held_out in split["val"]:
             case_id = names[held_out]
@@ -149,14 +151,13 @@ def prepare_cascade(
                     f"Low-resolution image shape does not match the cache for {case_id}."
                 )
             prediction = predict_volume(
-                model,
+                predictor,
                 image,
                 network,
                 overlap=0.5,
                 mode="gaussian",
                 padding_mode="constant",
                 cval=0.0,
-                mirror_axes=axes,
             )
             if report.setdefault("score_space", prediction.score_space) != prediction.score_space:
                 raise ValueError("Cascade folds must use the same inference score space.")
@@ -185,7 +186,7 @@ def prepare_cascade(
                 "target_cache_signature": full.cache_signature,
             }
             del image, prediction, aligned, segmentation
-        del model
+        del predictor, model
     save_json(report, index)
     return report
 

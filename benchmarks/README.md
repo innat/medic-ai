@@ -241,9 +241,20 @@ logit comparison. The upstream timing is a reference, not a quality comparison.
 Use a fresh process per arm. `upstream` prepares the shared tensor and times
 native inference; `seed` saves the MedicAI weights; `baseline` writes reference
 logits; `batch_1`, `batch_2`, and `batch_4` compare against them. Timed passes
-report the first volume, warm repeats, and sampled GPU/host memory. A separate
-diagnostic pass checks the JAX logit device and times forward/input staging,
-transfer, and dedicated blending. The default inference path is unchanged.
+report cold and warm times, sampled GPU/host memory, and available allocator
+counters. `batch_1` also replays the baseline's recorded tile logits through
+the dedicated stitcher, then compares live tile outputs in the same process.
+Both runs check that the input tiles and order match. Replay parity isolates
+blending from GPU execution, without requiring two processes to produce
+bit-identical logits.
+
+Run `baseline` again with `--jit-compile` to measure the compiled Keras tile
+adapter against the eager logits. To distinguish memory retained by the JAX
+pool from memory needed for execution, repeat that arm in a fresh process with
+`XLA_PYTHON_CLIENT_ALLOCATOR=platform`. The platform allocator is a diagnostic,
+not a throughput recommendation. MedicAI still uses one window position per
+call and FP32 host blending; native upstream normally stages tiles through a
+prefetch queue and blends in FP16 on the GPU, with CPU stitching as a fallback.
 
 ## How to run
 

@@ -9,6 +9,7 @@ import numpy as np
 from medicai.trainers.nnunet.cascade_priors import append_previous_stage, load_previous_stage
 from medicai.trainers.nnunet.inference import (
     _NIFTI_EXTENSIONS,
+    FinalOutputPredictor,
     PreparedVolume,
     checkpoint_mirror_axes,
     export_prediction,
@@ -184,6 +185,7 @@ def evaluate_fold(
     mirror_axes = checkpoint_mirror_axes(
         provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
     )
+    predictor = FinalOutputPredictor(model, mirror_axes=mirror_axes)
     source_paths = {
         Path(path).resolve() for case in manifest.cases for path in [*case.image_paths, case.label]
     }
@@ -232,14 +234,13 @@ def evaluate_fold(
             prior = load_previous_stage(previous_stage[case.id], image.shape[:-1])
             image = append_previous_stage(image, prior, network.cascade_labels)
         prediction = predict_volume(
-            model,
+            predictor,
             image,
             network,
             overlap=0.5,
             mode="gaussian",
             padding_mode="constant",
             cval=0.0,
-            mirror_axes=mirror_axes,
         )
         export_prediction(volume, prediction, manifest.task, prediction_path, probabilities_path)
         hard_map = (

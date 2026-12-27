@@ -1031,6 +1031,10 @@ With deep supervision enabled, the model returns `final` and `aux_*` outputs
 during both training and evaluation. For registered 3D NIfTI inputs,
 `predict()` preprocesses the volume, uses the full-resolution head for
 sliding-window inference, and restores the source shape and affine.
+On JAX and TensorFlow, inference JIT-compiles the tile predictor around a
+JIT-compatible Keras model on the first batch; subsequent batches of the same
+shape reuse the compiled function. Torch uses eager prediction. This does not
+compile the model returned by `load_model()` or change its training settings.
 
 Built-in models merge raw logits across requested mirrors, overlapping windows,
 and folds of the same configuration. The pipeline resamples the merged logits

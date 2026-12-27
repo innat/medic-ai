@@ -7,6 +7,7 @@ from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal
 
+import keras
 import nibabel as nib
 import numpy as np
 from keras import ops
@@ -266,12 +267,18 @@ class VolumePrediction:
         self.values[...] += other.values
 
 
-class FinalOutputPredictor:
+class FinalOutputPredictor(keras.Model):
     """Expose only the full-resolution head to the sliding-window helper."""
 
     def __init__(
-        self, model: Any, mirror_axes: tuple[int, ...] = (), *, score_space: str = "auto"
+        self,
+        model: Any,
+        mirror_axes: tuple[int, ...] = (),
+        *,
+        score_space: str = "auto",
+        jit_compile: bool | None = None,
     ) -> None:
+        super().__init__(autocast=False)
         self.model = model
         logit_head = getattr(model, "predict_logits", None)
         if (
@@ -294,6 +301,13 @@ class FinalOutputPredictor:
             for size in range(1, len(tensor_axes) + 1)
             for axes in combinations(tensor_axes, size)
         )
+        if jit_compile is None:
+            # Torch uses a separate compiler; keep its eager execution path unchanged.
+            jit_compile = keras.config.backend() in {"jax", "tensorflow"}
+        if jit_compile and isinstance(model, keras.Model) and model.supports_jit:
+            # Compile the adapter, not the training model: its call returns only
+            # final scores (and averages mirrored logits before the host transfer).
+            self.compile(optimizer=None, jit_compile=True)
 
     def _predict_head(self, x: Any) -> Any:
         if self._logit_head is not None:
@@ -318,8 +332,15 @@ class FinalOutputPredictor:
             prediction = prediction + ops.flip(mirrored, axis=axes)
         return prediction / (len(self._flip_groups) + 1)
 
+    def call(self, inputs: Any) -> Any:
+        """Run the tile head as a Keras prediction step."""
+        return self.predict_tensor(inputs)
+
     def predict(self, x: np.ndarray, verbose: int = 0) -> np.ndarray:
         """Return tile scores on the host for CPU blending."""
+        if self.compiled:
+            # The window iterator already produces a batch; avoid a second data adapter.
+            return self.predict_on_batch(x)
         return ops.convert_to_numpy(self.predict_tensor(x))
 
 
@@ -336,7 +357,11 @@ def predict_volume(
     score_space="auto",
     window_policy=_NNUNET_WINDOW_POLICY,
 ) -> VolumePrediction:
-    predictor = FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
+    predictor = (
+        model
+        if isinstance(model, FinalOutputPredictor)
+        else FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
+    )
     if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
         raise ValueError(f"Unknown sliding-window policy: {window_policy!r}.")
     if not 0 <= overlap < 1:

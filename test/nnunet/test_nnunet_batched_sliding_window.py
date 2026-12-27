@@ -10,6 +10,24 @@ from medicai.trainers.nnunet.inference import FinalOutputPredictor, predict_volu
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Checks the JAX predict function.")
+def test_inference_compiles_the_final_tile_head_once():
+    inputs = keras.Input((4, 4, 1))
+    final = keras.layers.Conv2D(2, 1, kernel_initializer="ones")(inputs)
+    model = keras.Model(inputs, {"final": final, "aux_0": inputs})
+    predictor = FinalOutputPredictor(model, mirror_axes=(1,))
+    image = np.arange(16, dtype=np.float32).reshape(1, 4, 4, 1)
+
+    actual = predictor.predict(image)
+    predict_function = predictor.predict_function
+    np.testing.assert_allclose(actual, predictor.predict_tensor(image))
+    np.testing.assert_allclose(predictor.predict(image + 1), actual + 1)
+    assert predictor.jit_compile is True
+    assert predict_function is not None and predictor.predict_function is predict_function
+    assert not model.compiled
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("shape", "patch"), [((5, 14), (8, 8)), ((5, 9, 14), (8, 8, 8))], ids=["2d", "3d"]
 )
@@ -80,11 +98,24 @@ def test_benchmark_reloads_one_checkpoint_and_audits_tail(tmp_path, monkeypatch)
         if jax.default_backend() != "cpu":
             pytest.skip("The timing smoke test requires the CPU backend.")
         reports = {
-            arm: run_medicai(SimpleNamespace(arm=arm, work=tmp_path, repeats=1, device="cpu"))
+            arm: run_medicai(
+                SimpleNamespace(arm=arm, work=tmp_path, repeats=1, device="cpu", jit_compile=False)
+            )
             for arm in ("seed", "baseline", "batch_1", "batch_4")
         }
+        compiled = run_medicai(
+            SimpleNamespace(
+                arm="baseline", work=tmp_path, repeats=1, device="cpu", jit_compile=True
+            )
+        )
     assert len({report["checkpoint_sha256"] for report in reports.values()}) == 1
     assert reports["batch_4"]["diagnostic"]["logit_devices"] == ["cpu"]
     assert reports["batch_4"]["diagnostic"]["tile_batches"] == [4, 2]
     assert reports["batch_1"]["parity"]["different_mask_voxels"] == 0
+    audit = reports["batch_1"]["stitching_audit"]
+    assert audit["same_input_tiles"] and audit["tiles"] == 6
+    assert audit["replayed_logits"]["scores_outside_tolerance"] == 0
+    assert audit["same_process_max_tile_difference"] == 0
     assert reports["batch_4"]["parity"]["scores_outside_tolerance"] == 0
+    assert compiled["jit_compile"] and compiled["diagnostic"]["parameter_devices"] == ["cpu"]
+    assert compiled["parity"]["max_absolute_error"] < 1e-4
