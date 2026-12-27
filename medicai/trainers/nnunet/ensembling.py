@@ -38,9 +38,7 @@ def average_archives(paths: Sequence[Path], task: TaskSpec) -> tuple[np.ndarray,
                     raise ValueError(f"Invalid source geometry in {path}.")
                 rank = 3
             elif "affine" not in archive and {"spatial_layout", "spacing"} <= set(archive.files):
-                current = ArrayGeometry.from_metadata(
-                    archive["spatial_layout"], archive["spacing"]
-                )
+                current = ArrayGeometry.from_metadata(archive["spatial_layout"], archive["spacing"])
                 rank = len(current.spacing)
             else:
                 raise ValueError(f"Missing or ambiguous source geometry in {path}.")

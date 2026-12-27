@@ -22,7 +22,9 @@ def compute_zoom_factors(
     return tuple(float(o) / float(t) for o, t in zip(original_spacing, target_spacing, strict=True))
 
 
-def select_coarse_axis(current_spacing: Sequence[float], target_spacing: Sequence[float]) -> int | None:
+def select_coarse_axis(
+    current_spacing: Sequence[float], target_spacing: Sequence[float]
+) -> int | None:
     """Select a unique coarse axis, preferring anisotropy in the current grid."""
     for spacing in (current_spacing, target_spacing):
         if len(spacing) == 3 and max(spacing) > 3 * min(spacing):
@@ -180,7 +182,9 @@ def resize_spatial(
     return np.moveaxis(planes, 0, coarse_axis)
 
 
-def resize_array(data: np.ndarray, shape: tuple[int, ...], layout: str, nearest: bool) -> np.ndarray:
+def resize_array(
+    data: np.ndarray, shape: tuple[int, ...], layout: str, nearest: bool
+) -> np.ndarray:
     interpolation = "nearest" if nearest else "bilinear" if len(shape) == 2 else "trilinear"
     with keras.device("cpu"):
         resize = Resize(
@@ -220,9 +224,7 @@ def resample_channels(
     image_resampling: str = "linear",
 ):
     validate_image_resampling(image_resampling)
-    target_shape = resampled_shape(
-        images[0].shape, original_spacing, target_spacing, configuration
-    )
+    target_shape = resampled_shape(images[0].shape, original_spacing, target_spacing, configuration)
     axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
     if image_resampling == "cubic_spline":
         if configuration == "2d" and len(target_shape) == 3:
@@ -237,8 +239,7 @@ def resample_channels(
                 for image in images
             ]
     return [
-        resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
-        for image in images
+        resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0] for image in images
     ]
 
 
@@ -260,7 +261,10 @@ def resample_label_map(
         # Cache preparation runs on CPU; the tensor resampler does not select a device.
         with keras.device("cpu"):
             result = resize_label_memberships(
-                ops.convert_to_tensor(label, dtype="int32"), target_shape, class_ids, coarse_axis=axis
+                ops.convert_to_tensor(label, dtype="int32"),
+                target_shape,
+                class_ids,
+                coarse_axis=axis,
             )
             return ops.convert_to_numpy(result).astype(np.int64)
     result = resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)

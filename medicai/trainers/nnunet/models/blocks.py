@@ -252,9 +252,7 @@ class UpBlock(keras.Layer):
             if not self.up_conv.built:
                 self.up_conv.build(x.shape)
             upsample = (
-                shuffle_conv3d_transpose
-                if self.jax_shuffle_upsampling
-                else padded_conv3d_transpose
+                shuffle_conv3d_transpose if self.jax_shuffle_upsampling else padded_conv3d_transpose
             )
             x = upsample(x, self.up_conv.kernel.value, self.up_conv.bias.value)
         else:

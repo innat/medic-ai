@@ -300,9 +300,7 @@ class PreprocessedCaseProperties:
         return cls(**data)
 
 
-def spatial_permutation(
-    order: list[int] | tuple[int, ...] | None, rank: int
-) -> list[int]:
+def spatial_permutation(order: list[int] | tuple[int, ...] | None, rank: int) -> list[int]:
     identity = list(range(rank))
     if order is None:
         return identity

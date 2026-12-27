@@ -86,7 +86,9 @@ class nnUNetDataset:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
         self.patch_size = tuple(int(size) for size in patch_size)
-        selected_final_patch_size = self.patch_size if final_patch_size is None else final_patch_size
+        selected_final_patch_size = (
+            self.patch_size if final_patch_size is None else final_patch_size
+        )
         self.final_patch_size = tuple(int(size) for size in selected_final_patch_size)
         self.augmentor = augmentor
         self.train_cfg = train_cfg
@@ -192,8 +194,10 @@ class nnUNetDataset:
                 while len(self._case_cache) > self.case_cache_size or (
                     len(self._case_cache) > 1
                     and sum(
-                        array.nbytes for case in self._case_cache.values()
-                        for array in case if array is not None
+                        array.nbytes
+                        for case in self._case_cache.values()
+                        for array in case
+                        if array is not None
                     )
                     > _CASE_CACHE_MAX_BYTES
                 ):
@@ -244,9 +248,7 @@ class nnUNetDataset:
         is_2d_from_3d = spatial_rank == 2 and source_rank == 3
         requested_patch_size = self.patch_size if self.augment else self.final_patch_size
         patch_size = (1, *requested_patch_size) if is_2d_from_3d else requested_patch_size
-        final_patch_size = (
-            (1, *self.final_patch_size) if is_2d_from_3d else self.final_patch_size
-        )
+        final_patch_size = (1, *self.final_patch_size) if is_2d_from_3d else self.final_patch_size
         source_shape = image.shape[: len(patch_size)]
         need_to_pad = [
             patch - final for patch, final in zip(patch_size, final_patch_size, strict=True)
@@ -286,8 +288,7 @@ class nnUNetDataset:
             ]
         else:
             lower = [
-                rng.randint(low, high)
-                for low, high in zip(lower_bounds, upper_bounds, strict=True)
+                rng.randint(low, high) for low, high in zip(lower_bounds, upper_bounds, strict=True)
             ]
         if is_2d_from_3d:
             depth = int(location[0]) if location is not None else rng.randrange(image.shape[0])

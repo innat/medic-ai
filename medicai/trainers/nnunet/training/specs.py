@@ -1,7 +1,6 @@
+import copy
 from dataclasses import dataclass
 from typing import Mapping
-
-import copy
 
 import keras
 

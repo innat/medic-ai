@@ -155,9 +155,7 @@ class nnUNetPipeline:
         if isinstance(trainer, type):
             if not issubclass(trainer, nnUNetTrainer):
                 raise TypeError("trainer must be nnUNetTrainer or one of its subclasses.")
-        elif not isinstance(trainer, nnUNetTrainer) or not getattr(
-            trainer, "_recipe_mode", False
-        ):
+        elif not isinstance(trainer, nnUNetTrainer) or not getattr(trainer, "_recipe_mode", False):
             raise TypeError(
                 "trainer must be an nnUNetTrainer subclass or a recipe instance "
                 "created without a model."
@@ -317,8 +315,10 @@ class nnUNetPipeline:
                 errors.append(f"Case {item.case_id}: missing image file(s): {missing_images}.")
                 continue
             label_paths = (
-                item.labels if isinstance(item.labels, list) else [item.labels]
-            ) if item.labels is not None else []
+                (item.labels if isinstance(item.labels, list) else [item.labels])
+                if item.labels is not None
+                else []
+            )
             missing_labels = [path for path in label_paths if not Path(path).is_file()]
             if missing_labels:
                 errors.append(f"Case {item.case_id}: missing label file(s): {missing_labels}.")
@@ -414,9 +414,7 @@ class nnUNetPipeline:
                     "No train/validation voxels found for declared class(es): "
                     f"{missing_classes}."
                 )
-            missing_regions = [
-                name for name, count in region_voxel_counts.items() if count == 0
-            ]
+            missing_regions = [name for name, count in region_voxel_counts.items() if count == 0]
             if missing_regions:
                 warnings.append(
                     "No train/validation voxels found for declared region(s): "
@@ -580,6 +578,7 @@ class nnUNetPipeline:
         if not self._configuration_explicit:
             self.configuration = selected
         # Keep subsequent stages aligned with the configuration saved in the plan.
+
     def preprocess(
         self,
         configurations: str | list[str] | None = None,
@@ -743,7 +742,8 @@ class nnUNetPipeline:
                 )
             if (
                 getattr(properties, "separate_coarse_axis", False) != separate_coarse_axis
-                or getattr(properties, "label_aware_resampling", False) != plan.label_aware_resampling
+                or getattr(properties, "label_aware_resampling", False)
+                != plan.label_aware_resampling
                 or getattr(properties, "image_resampling", "linear") != plan.image_resampling
             ):
                 raise ValueError(
@@ -765,9 +765,7 @@ class nnUNetPipeline:
             raise ValueError("Manifest case IDs must be unique after split normalization.")
         splits_path = self.plan_path.parent / plan.splits_file
 
-        if cross_validation is not None and not isinstance(
-            cross_validation, CrossValidationConfig
-        ):
+        if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         cascade_splits = cascade_contract["splits"] if cascade_contract is not None else None
         cv = cross_validation or CrossValidationConfig(splits=cascade_splits)
@@ -804,9 +802,7 @@ class nnUNetPipeline:
                 except (OSError, TypeError, ValueError) as exc:
                     logger.warning("Ignoring invalid saved splits at %s: %s", splits_path, exc)
             if splits is None:
-                splits = generate_splits(
-                    case_ids, n_folds=requested_n_folds, seed=cv.seed
-                )
+                splits = generate_splits(case_ids, n_folds=requested_n_folds, seed=cv.seed)
                 if cascade_splits is None:
                     save_splits(splits, splits_path)
 
@@ -830,7 +826,8 @@ class nnUNetPipeline:
         if self._intensity_augmentation:
             fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
             mask_channels = tuple(
-                index for index, modality in enumerate(fingerprint.modalities)
+                index
+                for index, modality in enumerate(fingerprint.modalities)
                 if fingerprint.use_mask_for_norm.get(modality, False)
             )
         if plan.task_type == "binary":
@@ -988,9 +985,7 @@ class nnUNetPipeline:
             self._sync_configuration(plan)
             selected_configuration = configuration or self.configuration
         if selected_configuration not in plan.configurations:
-            raise ValueError(
-                f"Configuration {selected_configuration!r} is not in the saved plan."
-            )
+            raise ValueError(f"Configuration {selected_configuration!r} is not in the saved plan.")
         train_cfg = TrainingConfig(
             iters_per_epoch=_DEFAULT_STEPS_PER_EPOCH,
             checkpoint_dir=str(self.output_path),
@@ -1071,9 +1066,7 @@ class nnUNetPipeline:
             raise ValueError("epochs must be a positive integer.")
         if isinstance(fold, bool) or not isinstance(fold, int) or fold < 0:
             raise ValueError("fold must be a non-negative integer.")
-        if cross_validation is not None and not isinstance(
-            cross_validation, CrossValidationConfig
-        ):
+        if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         if not isinstance(resume, bool):
             raise ValueError("resume must be a boolean.")
@@ -1163,9 +1156,7 @@ class nnUNetPipeline:
         if inferred_steps < 1:
             raise ValueError("Training data must contain at least one batch.")
         train_config.iters_per_epoch = inferred_steps
-        if (isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape")) or hasattr(
-            x, "shape"
-        ):
+        if (isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape")) or hasattr(x, "shape"):
             fit_kwargs["batch_size"] = planned_batch_size
 
         trainer.fold = fold
@@ -1255,11 +1246,7 @@ class nnUNetPipeline:
             else Path(checkpoint)
         )
         if not checkpoint_path.is_absolute():
-            checkpoint_path = (
-                self._configuration_directory(plan)
-                / f"fold_{fold}"
-                / checkpoint_path
-            )
+            checkpoint_path = self._configuration_directory(plan) / f"fold_{fold}" / checkpoint_path
         if not checkpoint_path.is_file():
             raise FileNotFoundError(f"Weights not found: {checkpoint_path}")
         trainer = self._create_trainer(
@@ -1306,8 +1293,11 @@ class nnUNetPipeline:
         return trainer.model, checkpoint_path, provenance
 
     def _configuration_directory(self, plan: nnUNetPlan, configuration: str | None = None) -> Path:
-        return self.output_path / plan.dataset_name / plan.network_type / (
-            self.configuration if configuration is None else configuration
+        return (
+            self.output_path
+            / plan.dataset_name
+            / plan.network_type
+            / (self.configuration if configuration is None else configuration)
         )
 
     @staticmethod
@@ -1362,7 +1352,8 @@ class nnUNetPipeline:
         saved_label_resampling = provenance.get("label_aware_resampling", False)
         if saved_label_resampling != plan.label_aware_resampling:
             mismatches["label_aware_resampling"] = (
-                saved_label_resampling, plan.label_aware_resampling
+                saved_label_resampling,
+                plan.label_aware_resampling,
             )
         saved_image_resampling = provenance.get("image_resampling", "linear")
         if saved_image_resampling != plan.image_resampling:
@@ -1372,8 +1363,7 @@ class nnUNetPipeline:
             mismatches["normalization_version"] = (saved_normalization, plan.normalization_version)
         if mismatches:
             raise ValueError(
-                "Checkpoint provenance is incompatible with the current pipeline: "
-                f"{mismatches}."
+                "Checkpoint provenance is incompatible with the current pipeline: " f"{mismatches}."
             )
         return provenance
 
@@ -1512,18 +1502,26 @@ class nnUNetPipeline:
         destination = (
             Path(output_path)
             if output_path is not None
-            else self.output_path / plan.dataset_name / plan.network_type / "configuration_selection.json"
+            else self.output_path
+            / plan.dataset_name
+            / plan.network_type
+            / "configuration_selection.json"
         )
         if destination.suffix.lower() != ".json":
             raise ValueError("Configuration selection output_path must end in .json.")
         return select_configuration(
-            DatasetManifest.from_json(self.manifest_file), paths_by_configuration, destination,
+            DatasetManifest.from_json(self.manifest_file),
+            paths_by_configuration,
+            destination,
             ensembles=ensembles,
         )
 
     def ensemble_predictions(
-        self, probability_paths: Sequence[str | Path], output_path: str | Path,
-        *, probabilities_path: str | Path | None = None,
+        self,
+        probability_paths: Sequence[str | Path],
+        output_path: str | Path,
+        *,
+        probabilities_path: str | Path | None = None,
     ) -> Path:
         """Average compatible source-space probability archives and decode a hard map.
 
@@ -1561,7 +1559,8 @@ class nnUNetPipeline:
                 geometry.to_dict() if isinstance(geometry, ArrayGeometry) else {"affine": geometry}
             )
             save_npz(
-                {"probabilities": probabilities, "channel_names": names, **metadata}, probabilities_path
+                {"probabilities": probabilities, "channel_names": names, **metadata},
+                probabilities_path,
             )
         return output
 
@@ -1582,7 +1581,11 @@ class nnUNetPipeline:
         """
         plan = nnUNetPlan.from_json(self.plan_path)
         root = self.output_path / plan.dataset_name / plan.network_type
-        path = Path(selection_path) if selection_path is not None else root / "configuration_selection.json"
+        path = (
+            Path(selection_path)
+            if selection_path is not None
+            else root / "configuration_selection.json"
+        )
         manifest = DatasetManifest.from_json(self.manifest_file)
         with path.open(encoding="utf-8") as stream:
             selection = json.load(stream)
@@ -1603,7 +1606,11 @@ class nnUNetPipeline:
         return fit_component_rules(manifest, records, output, winner)
 
     def apply_postprocessing(
-        self, input_path: str | Path, output_path: str | Path, *, recipe_path: str | Path | None = None
+        self,
+        input_path: str | Path,
+        output_path: str | Path,
+        *,
+        recipe_path: str | Path | None = None,
     ) -> Path:
         """Apply a fitted cleanup recipe to a source-space hard map.
 
@@ -1619,7 +1626,10 @@ class nnUNetPipeline:
         if recipe_path is None:
             plan = nnUNetPlan.from_json(self.plan_path)
             recipe_path = (
-                self.output_path / plan.dataset_name / plan.network_type / "postprocessing/postprocessing.json"
+                self.output_path
+                / plan.dataset_name
+                / plan.network_type
+                / "postprocessing/postprocessing.json"
             )
         manifest = DatasetManifest.from_json(self.manifest_file)
         with Path(recipe_path).open(encoding="utf-8") as stream:

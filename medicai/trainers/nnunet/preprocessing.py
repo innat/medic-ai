@@ -250,9 +250,7 @@ def validate_label_alignment(
         if original_spacing_override is not None or label_spacing is None
         else label_spacing
     )
-    label_dims = infer_spatial_dims(
-        label, spacing=candidate_spacing, is_3d=spatial_dims == 3
-    )
+    label_dims = infer_spatial_dims(label, spacing=candidate_spacing, is_3d=spatial_dims == 3)
     label, candidate_spacing = normalize_layout_and_spacing(
         label,
         label_dims,
@@ -577,7 +575,9 @@ def preprocess_case(
             coarse_axis = 0
         else:
             coarse_axis = (
-                select_coarse_axis(planned_source_spacing, target_spacing) if separate_coarse_axis else None
+                select_coarse_axis(planned_source_spacing, target_spacing)
+                if separate_coarse_axis
+                else None
             )
         save_dict["normalization_mask"] = resize_spatial(
             normalization_mask[..., None].astype(np.float32),
@@ -838,9 +838,7 @@ def preprocess_dataset(
                 )
             )
     else:
-        results = [
-            worker_fn(item) for item in tqdm(items, desc=f"Preprocessing ({configuration})")
-        ]
+        results = [worker_fn(item) for item in tqdm(items, desc=f"Preprocessing ({configuration})")]
 
     return {
         "configuration": configuration,
@@ -848,9 +846,7 @@ def preprocess_dataset(
         "processed_cases": [
             result["case_id"] for result in results if result["status"] == "processed"
         ],
-        "skipped_cases": [
-            result["case_id"] for result in results if result["status"] == "skipped"
-        ],
+        "skipped_cases": [result["case_id"] for result in results if result["status"] == "skipped"],
         "refreshed_sampling_cases": [
             result["case_id"] for result in results if result.get("refreshed_sampling")
         ],

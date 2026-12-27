@@ -37,9 +37,7 @@ class CrossValidationConfig:
 
     def __post_init__(self) -> None:
         if self.n_folds is not None and (
-            isinstance(self.n_folds, bool)
-            or not isinstance(self.n_folds, int)
-            or self.n_folds < 2
+            isinstance(self.n_folds, bool) or not isinstance(self.n_folds, int) or self.n_folds < 2
         ):
             raise ValueError("n_folds must be an integer of at least 2.")
         if self.splits is not None and self.splitter is not None:

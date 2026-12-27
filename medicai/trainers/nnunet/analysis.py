@@ -48,7 +48,5 @@ class AnalysisReport:
             "recommendations": list(self.recommendations),
             "class_prevalence": dict(self.class_prevalence),
             "region_prevalence": dict(self.region_prevalence),
-            "fingerprint": (
-                self.fingerprint.to_dict() if self.fingerprint is not None else None
-            ),
+            "fingerprint": (self.fingerprint.to_dict() if self.fingerprint is not None else None),
         }

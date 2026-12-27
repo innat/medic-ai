@@ -229,9 +229,7 @@ def plan_unet(
         output_channels=reference_channels,
         preset=preset,
     )
-    patch_activations = patch_activation_count(
-        patch_size, pool_kernels, reference_channels, preset
-    )
+    patch_activations = patch_activation_count(patch_size, pool_kernels, reference_channels, preset)
     batch_size = max(
         2, min(256 if spatial_dims == 2 else 64, round(batch_budget / patch_activations))
     )

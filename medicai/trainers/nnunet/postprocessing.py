@@ -80,9 +80,7 @@ def fit_component_rules(
         for case_id, case in sorted(cases.items()):
             record = records_by_id[case_id]
             labels, reference_geometry, _ = read_reference(case, record, label_layouts[case_id])
-            source, segmentation = read_segmentation(
-                Path(record["prediction_file"]), manifest.task
-            )
+            source, segmentation = read_segmentation(Path(record["prediction_file"]), manifest.task)
             array_input = isinstance(reference_geometry, ArrayGeometry)
             if source is None:
                 matches = array_input and segmentation.shape == labels.shape

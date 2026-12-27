@@ -48,6 +48,7 @@ class EpochCheckpoint(keras.callbacks.Callback):
         if (epoch + 1) % self.every_n_epochs == 0:
             self.model.save_weights(self.filepath)
 
+
 # Trainer
 
 
@@ -151,9 +152,7 @@ class nnUNetTrainer:
         model, optimizer, loss, metric, or training state with another fold.
         """
         if not getattr(self, "_recipe_mode", False):
-            raise ValueError(
-                "create_runtime() requires a recipe trainer created without a model."
-            )
+            raise ValueError("create_runtime() requires a recipe trainer created without a model.")
         runtime = copy.deepcopy(self)
         runtime._recipe_mode = False
         runtime.model = model
@@ -292,9 +291,7 @@ class nnUNetTrainer:
         target_encoding = (
             "region"
             if self.task_type == "region_based"
-            else "binary"
-            if self.task_type == "binary"
-            else "categorical"
+            else "binary" if self.task_type == "binary" else "categorical"
         )
         return OutputSpec(
             names=tuple(output_map),
@@ -430,9 +427,7 @@ class nnUNetTrainer:
     def _metrics_for_model_outputs(self, metrics):
         """Route flat metric lists to the final deep-supervision output only."""
         use_deep_supervision = (
-            self.cfg.deep_supervision
-            and self.net_cfg is not None
-            and self.net_cfg.deep_supervision
+            self.cfg.deep_supervision and self.net_cfg is not None and self.net_cfg.deep_supervision
         )
         if not use_deep_supervision or metrics is None:
             return metrics
@@ -464,9 +459,7 @@ class nnUNetTrainer:
             "metrics": default_metrics,
         }
         compile_args.update(self.compile_kwargs)
-        compile_args["metrics"] = self._metrics_for_model_outputs(
-            compile_args.get("metrics")
-        )
+        compile_args["metrics"] = self._metrics_for_model_outputs(compile_args.get("metrics"))
         self.model.compile(**compile_args)
         self.optimizer = self.model.optimizer
         self.losses = compile_args["loss"]
@@ -492,7 +485,10 @@ class nnUNetTrainer:
                 "class": f"{cls.__module__}.{name}",
                 "config": nnUNetTrainer._json_safe(value.get_config()),
             }
-        return {"class": f"{type(value).__module__}.{type(value).__qualname__}", "repr": repr(value)}
+        return {
+            "class": f"{type(value).__module__}.{type(value).__qualname__}",
+            "repr": repr(value),
+        }
 
     def _run_signature(self):
         cfg = self.cfg.to_dict()
@@ -649,9 +645,7 @@ class nnUNetTrainer:
                 filepath=self.output_dir / "checkpoint_latest.weights.h5",
                 every_n_epochs=cfg.save_every_n_epochs,
             ),
-            keras.callbacks.CSVLogger(
-                str(self.output_dir / "training_log.csv"), append=resume
-            ),
+            keras.callbacks.CSVLogger(str(self.output_dir / "training_log.csv"), append=resume),
         ]
 
         if resume:

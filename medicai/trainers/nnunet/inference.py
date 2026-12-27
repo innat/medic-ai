@@ -223,7 +223,11 @@ def prepare_volume(
         array_order,
         tuple(source_spacing[axis] for axis in array_order),
         planned_spacing if separate_coarse_axis else None,
-        select_coarse_axis(planned_spacing, planned_source_spacing) if separate_coarse_axis else None,
+        (
+            select_coarse_axis(planned_spacing, planned_source_spacing)
+            if separate_coarse_axis
+            else None
+        ),
     )
 
 
@@ -376,9 +380,7 @@ def predict_volume(
             cval=cval,
             roi_weight_map=weights,
         )
-        axes = [
-            window_starts(n, p, overlap) for n, p in zip(info["padded_image_size"], patch_size)
-        ]
+        axes = [window_starts(n, p, overlap) for n, p in zip(info["padded_image_size"], patch_size)]
         info["slices"] = [
             tuple(slice(start, start + patch) for start, patch in zip(starts, patch_size))
             for starts in product(*axes)
