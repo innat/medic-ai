@@ -111,7 +111,7 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     assert images.shape == (2, *network.patch_size, channels)
     assert targets["final"].shape == (2, *network.patch_size, 3 if packed else 1)
     reopened.compile(jit_compile=False)
-    history = reopened.train(cross_validation=cv, epochs=1, verbose=0)
+    history = reopened.fit(cross_validation=cv, epochs=1, verbose=0)
     assert (True, use_batch_augmentor) in streams[1:]
     assert (False, False) in streams[1:]
     assert (False, True) not in streams

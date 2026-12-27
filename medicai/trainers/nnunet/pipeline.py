@@ -208,7 +208,7 @@ class nnUNetPipeline:
         """Build and return an uncompiled plan-derived template model.
 
         The template is intended for inspection, shape validation, and model
-        summaries. It is never used as a fold-training model; ``train``
+        summaries. It is never used as a fold-training model; :meth:`fit`
         creates a fresh model and trainer state for each fold.
         """
         if not self.plan_path.is_file():
@@ -969,7 +969,7 @@ class nnUNetPipeline:
                 unaugmented patches.
             fold: Cross-validation fold index.
             cross_validation: Shared fold-generation strategy. Reuse the same
-                configuration passed to :meth:`train` to inspect its fold.
+                configuration passed to :meth:`fit` to inspect its fold.
             configuration: Planned configuration such as ``"3d_fullres"``.
             num_threads: PyGrain reader threads.
             seed: Seed for patch selection, augmentation, and training shuffle order.
@@ -1018,7 +1018,7 @@ class nnUNetPipeline:
             raise ValueError(f"Fold {fold} has no cases in the {split!r} split.")
         return create_dataset(selected_files, augment=split == "train")
 
-    def train(
+    def fit(
         self,
         fold: int = 0,
         cross_validation: CrossValidationConfig | None = None,
@@ -1072,7 +1072,7 @@ class nnUNetPipeline:
         invalid_fit_args = forbidden_fit_args.intersection(fit_kwargs)
         if invalid_fit_args:
             names = ", ".join(sorted(invalid_fit_args))
-            raise TypeError(f"{names} are managed by nnUNetPipeline.train().")
+            raise TypeError(f"{names} are managed by nnUNetPipeline.fit().")
 
         if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
             raise ValueError("epochs must be a positive integer.")

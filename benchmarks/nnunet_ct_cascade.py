@@ -73,7 +73,7 @@ def _train_fold(
         _DEFAULT_VALIDATION_STEPS=1,
         _DEFAULT_NUM_THREADS=1,
     ):
-        history = pipeline.train(
+        history = pipeline.fit(
             fold=fold,
             epochs=epochs,
             cross_validation=cv,

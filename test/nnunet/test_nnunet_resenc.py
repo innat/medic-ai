@@ -156,7 +156,7 @@ def test_pipeline_trains_and_reopens_resenc_checkpoint(tmp_path, monkeypatch, pl
     plan.to_json(pipeline.plan_path)
     pipeline.preprocess(num_workers=1)
     pipeline.compile(jit_compile=False)
-    history = pipeline.train(cross_validation=CrossValidationConfig(n_folds=2), epochs=1, verbose=0)
+    history = pipeline.fit(cross_validation=CrossValidationConfig(n_folds=2), epochs=1, verbose=0)
     assert np.isfinite(history["loss"]).all()
 
     reopened = nnUNetPipeline(pipeline.input_path)

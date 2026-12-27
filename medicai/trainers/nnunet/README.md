@@ -441,7 +441,7 @@ validation dataset is not added through `CaseRecord.split`.
 Run Steps 1-5 above in order, then train:
 
 ```python
-history = pipeline.train(
+history = pipeline.fit(
     fold=0,
     epochs=1000,
     callbacks=[],
@@ -476,7 +476,7 @@ foreground target means. Ignore IDs are masked using the reference. An empty
 prediction and reference yields `null` and is excluded from averages. Region
 scores use each declared label union in the saved hard segmentation, not a
 separate threshold of the probability archive. These full-volume metrics
-are distinct from patch metrics logged by `train()`.
+are distinct from patch metrics logged by `fit()`.
 
 ### Train A Low-Resolution Cascade
 
@@ -498,13 +498,13 @@ pipeline.preprocess(configurations=["3d_lowres", "3d_fullres"])
 pipeline.set_configuration("3d_lowres")
 cv = CrossValidationConfig(n_folds=5)  # Use a fold count appropriate for your dataset.
 for fold in range(cv.n_folds):
-    pipeline.train(fold=fold, cross_validation=cv)
+    pipeline.fit(fold=fold, cross_validation=cv)
 
 handoff = pipeline.prepare_cascade()  # Uses the final checkpoint from each low-resolution fold.
 
 pipeline.set_configuration("3d_cascade_fullres")
 for fold in range(cv.n_folds):
-    pipeline.train(fold=fold)  # Reuses the recorded low-resolution splits by default.
+    pipeline.fit(fold=fold)  # Reuses the recorded low-resolution splits by default.
     pipeline.evaluate(fold=fold)  # Uses that holdout's saved previous-stage prediction.
 
 pipeline.predict(new_image_paths, "cascade_segmentation.nii.gz", folds="all", checkpoint="final")
@@ -723,7 +723,7 @@ pipeline = nnUNetPipeline(
     manifest_file="/data/my_dataset/manifest.json",
     output_path="/experiments/my_dataset/models",
 )
-history = pipeline.train(
+history = pipeline.fit(
     fold=0,
     epochs=1000,
 )
@@ -771,7 +771,7 @@ foreground and fall back to annotated voxels if none is available. Cases with
 no annotated voxels keep random crop selection. New caches store compact
 sampling indices; existing caches derive them when a case is loaded and do
 not need to be rebuilt.
-Pass the same `cross_validation` object and `fold` to `train()` to inspect its
+Pass the same `cross_validation` object and `fold` to `fit()` to inspect its
 exact training fold. Batch size and epoch iteration count come from the
 plan/sampler, not user arguments.
 
@@ -838,10 +838,10 @@ fit_args = dict(
 )
 
 # Run this from the start when you want interruption recovery enabled.
-history = pipeline.train(**fit_args)
+history = pipeline.fit(**fit_args)
 
 # After interruption, create the same pipeline again and call the same settings.
-history = pipeline.train(**fit_args)
+history = pipeline.fit(**fit_args)
 ```
 
 Keep the same fold, plan/configuration, fold assignment, epochs, compile
@@ -872,7 +872,7 @@ momentum buffer. Use a new output directory to train with the new defaults.
 
 ## Compile And Fit Controls
 
-Compilation is optional; `train()` compiles with nnU-Net defaults when needed.
+Compilation is optional; `fit()` compiles with nnU-Net defaults when needed.
 The built-in U-Net uses symbolic inputs to validate its output shapes and build
 weights, so setting up a model or loading a checkpoint does not run a full-size
 dummy prediction. Custom networks keep the concrete shape probe. JIT compilation
@@ -904,7 +904,7 @@ momentum `0.99`, coupled weight decay `3e-5`, and global gradient clipping at
 independently of the learning rate. The epoch-wise polynomial schedule uses
 exponent `0.9` and the requested epoch count as its horizon. EMA is off by
 default. To choose another update rule or use EMA, pass a Keras optimizer to
-`compile(optimizer=...)`; pass a learning-rate callback to `train()` to control
+`compile(optimizer=...)`; pass a learning-rate callback to `fit()` to control
 the schedule separately.
 With deep supervision, default loss weights halve at each lower resolution,
 the coarsest auxiliary head has zero weight, and the remaining weights sum to
@@ -1040,7 +1040,7 @@ construction, compilation, fold setup, and `model.fit()` orchestration. The
 remaining limitations below concern full official training and inference
 parity, not dataset preparation.
 
-`train()` follows the Keras fit pattern with `epochs`, `callbacks`, `x`,
+`fit()` follows the Keras fit pattern with `epochs`, `callbacks`, `x`,
 `validation_data`, and additional Keras `Model.fit()` keyword arguments. The
 pipeline owns patch batch size and steps per epoch; neither can be overridden.
 Internally generated random-patch streams default to 250 training batches
@@ -1056,15 +1056,15 @@ retained arrays, it keeps only the most recent one.
 By default, MedicAI creates deterministic five-fold KFold splits using the
 same shuffle seed and fold-generation algorithm as official nnU-Net. Put the
 split strategy in one reusable `CrossValidationConfig`, and use `fold` on
-`train()` or `dataset()` to select the partition. You can choose another fold
+`fit()` or `dataset()` to select the partition. You can choose another fold
 count, provide explicit folds, or pass a scikit-learn-style splitter. For
 group-aware splitting, map every case ID to its patient/site/group ID; MedicAI
 checks that a group never crosses from training into validation.
 
 ### Controlling `n_folds`
 
-`n_folds` belongs to `CrossValidationConfig`, not to `pipeline.train()`.
-`train(fold=...)` selects one fold from that configuration:
+`n_folds` belongs to `CrossValidationConfig`, not to `pipeline.fit()`.
+`fit(fold=...)` selects one fold from that configuration:
 
 ```python
 from medicai.trainers.nnunet import CrossValidationConfig
@@ -1072,7 +1072,7 @@ from medicai.trainers.nnunet import CrossValidationConfig
 cv = CrossValidationConfig(n_folds=3)
 
 # Train the first fold. Valid fold values are 0, 1, and 2.
-history = pipeline.train(
+history = pipeline.fit(
     fold=0,
     cross_validation=cv,
     epochs=1000,
@@ -1080,12 +1080,12 @@ history = pipeline.train(
 ```
 
 If `cross_validation` is omitted, MedicAI generates and reuses five folds by
-default. To train every fold, call `train()` once for each fold; one call does
+default. To train every fold, call `fit()` once for each fold; one call does
 not silently train all folds:
 
 ```python
 for fold in range(cv.n_folds):
-    pipeline.train(
+    pipeline.fit(
         fold=fold,
         cross_validation=cv,
         epochs=1000,
@@ -1111,7 +1111,7 @@ cv = CrossValidationConfig(
     groups=group_by_case,
 )
 
-history = pipeline.train(
+history = pipeline.fit(
     fold=0,
     cross_validation=cv,
     epochs=1000,
@@ -1138,7 +1138,7 @@ custom_folds = [
 ]
 
 cv = CrossValidationConfig(splits=custom_folds)
-history = pipeline.train(fold=0, cross_validation=cv, epochs=1000)
+history = pipeline.fit(fold=0, cross_validation=cv, epochs=1000)
 ```
 
 Explicit folds must partition the same manifest cases in every fold and place
@@ -1157,7 +1157,7 @@ pipeline = nnUNetPipeline(input_path=work_dir, intensity_augmentation=True)
 ```
 
 Enable this when reopening a preprocessed workspace to preview training patches
-with `dataset()` or to run `train()` with the built-in sampler. After the
+with `dataset()` or to run `fit()` with the built-in sampler. After the
 spatial warp and final crop, the image-only recipe
 applies noise, blur, multiplicative brightness, contrast, simulated low
 resolution, and inverted and regular gamma, in that order. Labels and cascade
@@ -1183,7 +1183,7 @@ pipeline = nnUNetPipeline(
     jax_fast_training=True,
 )
 pipeline.set_configuration("3d_fullres")
-history = pipeline.train(fold=0, epochs=100)
+history = pipeline.fit(fold=0, epochs=100)
 ```
 
 On JAX, this combines the shuffle decoder with shared-neighbor categorical

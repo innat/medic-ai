@@ -93,7 +93,7 @@ class _FoldAudit(keras.callbacks.Callback):
 def _fit_fold(pipeline, fold, cv, train_batches, validation_batches):
     audit = {"training_batches": 0, "validation_batches": 0}
     started = perf_counter()
-    history = pipeline.train(
+    history = pipeline.fit(
         fold=fold,
         cross_validation=cv,
         epochs=1,

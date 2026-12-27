@@ -129,7 +129,7 @@ def _run(
         _DEFAULT_NUM_THREADS=1,
         **overrides,
     ):
-        history = pipeline.train(
+        history = pipeline.fit(
             cross_validation=cv,
             epochs=1,
             verbose=2,

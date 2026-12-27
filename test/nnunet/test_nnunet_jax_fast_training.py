@@ -69,7 +69,7 @@ def test_fast_training_records_recipe_and_checkpoint_keeps_native_inference(tmp_
 
     pipe.compile(jit_compile=True)
     assert all(block.jax_shuffle_upsampling for block in pipe.template_model.decoder_blocks)
-    history = pipe.train(cross_validation=CrossValidationConfig(n_folds=2), epochs=1, verbose=0)
+    history = pipe.fit(cross_validation=CrossValidationConfig(n_folds=2), epochs=1, verbose=0)
     assert np.isfinite(history["loss"]).all()
     run = json.loads((pipe._compiled_trainer.output_dir / "training_run.json").read_text())
     assert run["run_metadata"]["jax_shuffle_decoder"] == "all_stages_v1"

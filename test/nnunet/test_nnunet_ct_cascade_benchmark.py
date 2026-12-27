@@ -32,7 +32,7 @@ def test_capacity_fit_records_epochs_after_pipeline_callback_cloning():
     class Pipeline:
         configuration = "3d_lowres"
 
-        def train(self, *, epochs, callbacks, **kwargs):
+        def fit(self, *, epochs, callbacks, **kwargs):
             assert epochs == 3
             (timer,) = clone_callbacks(callbacks)
             for epoch in range(epochs):

@@ -22,6 +22,14 @@ from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
 
 
+@pytest.mark.parametrize("option", ["batch_size", "steps_per_epoch"])
+def test_pipeline_fit_keeps_plan_managed_arguments(tmp_path, option):
+    pipeline = nnUNetPipeline(tmp_path)
+    with pytest.raises(TypeError, match=rf"{option} are managed by nnUNetPipeline\.fit\(\)"):
+        pipeline.fit(**{option: 2})
+    assert not hasattr(pipeline, "train")
+
+
 class _InterruptedTraining(RuntimeError):
     pass
 
@@ -186,7 +194,7 @@ def test_categorical_training_from_saved_cache(
     open_pipeline, config, cv = _fixture_pipeline(tmp_path, task_type, configuration, monkeypatch)
     pipeline = open_pipeline()
     pipeline.compile(jit_compile=False)
-    history = pipeline.train(cross_validation=cv, epochs=1, verbose=0)
+    history = pipeline.fit(cross_validation=cv, epochs=1, verbose=0)
     assert len(history["val_loss"]) == 1
     assert all(np.isfinite(values).all() for values in history.values())
 
@@ -249,7 +257,7 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
     assert preview.shape == (config.batch_size, *config.patch_size, 1)
     assert np.isfinite(preview).all()
     assert set(np.unique(targets["final"])) <= {0, 1}
-    history = pipeline.train(cross_validation=cv, epochs=1, verbose=0)
+    history = pipeline.fit(cross_validation=cv, epochs=1, verbose=0)
     assert np.isfinite(history["loss"]).all() and np.isfinite(history["val_loss"]).all()
     (path,) = pipeline.output_path.rglob("training_run.json")
     provenance = json.loads(path.read_text())
@@ -275,7 +283,7 @@ def test_opt_in_intensity_recipe_trains_and_records_provenance(
     spatial_only = open_pipeline()
     spatial_only.compile(jit_compile=False)
     with pytest.raises(ValueError, match="training settings differ"):
-        spatial_only.train(cross_validation=cv, epochs=1, verbose=0, resume=True)
+        spatial_only.fit(cross_validation=cv, epochs=1, verbose=0, resume=True)
 
 
 @pytest.mark.integration
@@ -315,7 +323,7 @@ def test_multi_epoch_training_preserves_batch_budget(tmp_path, monkeypatch, vali
     pipeline.compile(jit_compile=False)
 
     counts = []
-    history = pipeline.train(
+    history = pipeline.fit(
         cross_validation=cv,
         epochs=2,
         validation_steps=validation_steps,
@@ -350,7 +358,7 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
     before, after = {}, {}
     fit = dict(cross_validation=cv, epochs=2, resume=True, validation_steps=1, verbose=0)
     with pytest.raises(_InterruptedTraining, match="simulated interruption"):
-        pipeline.train(
+        pipeline.fit(
             **fit,
             callbacks=[PerFoldFactory(lambda: _ObserveTraining(before, interrupt=True))],
         )
@@ -367,11 +375,11 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
     pipeline = open_pipeline()
     pipeline.compile(jit_compile=False)
     with pytest.raises(ValueError, match="training settings differ"):
-        pipeline.train(
+        pipeline.fit(
             **{**fit, "epochs": 3},
             callbacks=[PerFoldFactory(lambda: _ObserveTraining(after))],
         )
-    history = pipeline.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(after))])
+    history = pipeline.fit(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(after))])
     assert after["epochs"] == [1]
     assert int(after["optimizer"][0]) == 4
     assert len(before["optimizer"]) == len(after["restored_optimizer"])
@@ -420,13 +428,13 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
     full = open_pipeline(output_path=tmp_path / "uninterrupted")
     full.compile(jit_compile=False)
     expected, stopped, resumed = {}, {}, {}
-    full_history = full.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(expected))])
+    full_history = full.fit(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(expected))])
 
     keras.utils.set_random_seed(19)
     interrupted = open_pipeline()
     interrupted.compile(jit_compile=False)
     with pytest.raises(_InterruptedTraining):
-        interrupted.train(
+        interrupted.fit(
             **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(stopped, interrupt=True))]
         )
 
@@ -438,7 +446,7 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
     run_path.write_text(json.dumps(backup), encoding="utf-8")
     continued = open_pipeline()
     continued.compile(jit_compile=False)
-    resumed_history = continued.train(
+    resumed_history = continued.fit(
         **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(resumed))]
     )
     recovered = json.loads(run_path.read_text(encoding="utf-8"))
@@ -464,7 +472,7 @@ def test_resume_rejects_changed_cached_data_and_manifest(tmp_path, monkeypatch):
     pipeline = open_pipeline()
     pipeline.compile(jit_compile=False)
     with pytest.raises(_InterruptedTraining):
-        pipeline.train(
+        pipeline.fit(
             **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}, interrupt=True))]
         )
 
@@ -480,7 +488,7 @@ def test_resume_rejects_changed_cached_data_and_manifest(tmp_path, monkeypatch):
         reopened = open_pipeline()
         reopened.compile(jit_compile=False)
         with pytest.raises(ValueError, match=message):
-            reopened.train(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}))])
+            reopened.fit(**fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}))])
         assert run_path.read_bytes() == original_run
 
     for case_id in (train_id, val_id):

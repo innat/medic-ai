@@ -142,7 +142,7 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
     pipeline.compile(jit_compile=keras.config.backend() == "jax")
     started = perf_counter()
     with patch.multiple(pipeline_module, _DEFAULT_STEPS_PER_EPOCH=2, _DEFAULT_VALIDATION_STEPS=1):
-        history = pipeline.train(fold=0, cross_validation=cv, epochs=1, verbose=2)
+        history = pipeline.fit(fold=0, cross_validation=cv, epochs=1, verbose=2)
     fit_seconds = perf_counter() - started
     assert np.isfinite(history["loss"]).all() and np.isfinite(history["val_loss"]).all()
 

@@ -65,7 +65,7 @@ def test_trained_folds_select_and_export_unlabeled_nifti(tmp_path, monkeypatch):
         pipeline.set_configuration(config)
         pipeline.compile(jit_compile=False)
         for fold in range(2):
-            history = pipeline.train(fold=fold, cross_validation=cv, epochs=1, verbose=0)
+            history = pipeline.fit(fold=fold, cross_validation=cv, epochs=1, verbose=0)
             assert np.isfinite(history["loss"]).all()
             report = pipeline.evaluate(fold=fold, save_probabilities=True)
             assert len(report["metric_per_case"]) == 1

@@ -220,7 +220,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
         splits=[{"train": ["b"], "val": ["a"]}, {"train": ["a"], "val": ["b"]}]
     )
     for fold in range(2):
-        result = pipeline.train(cross_validation=cv, fold=fold, epochs=1, verbose=0)
+        result = pipeline.fit(cross_validation=cv, fold=fold, epochs=1, verbose=0)
         assert len(result["val_loss"]) == 1
 
     reopened = nnUNetPipeline(tmp_path)
@@ -241,7 +241,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     swapped = CrossValidationConfig(splits=list(reversed(cv.splits)))
     with pytest.raises(ValueError, match="recorded low-resolution folds"):
         reopened.dataset(cross_validation=swapped)
-    history = reopened.train(fold=0, epochs=1, verbose=0)
+    history = reopened.fit(fold=0, epochs=1, verbose=0)
     assert np.isfinite(history["val_loss"]).all()
     evaluated = reopened.evaluate(fold=0, save_probabilities=True)
     assert evaluated["window_policy"] == "nnunet"

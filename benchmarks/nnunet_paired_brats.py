@@ -809,7 +809,7 @@ def _run_medicai(
             _DEFAULT_SEED=args.seed,
             **overrides,
         ):
-            history = pipeline.train(
+            history = pipeline.fit(
                 fold=args.fold,
                 cross_validation=CrossValidationConfig(splits=splits),
                 epochs=args.epochs,

@@ -87,7 +87,7 @@ def _train(pipeline: nnUNetPipeline, manifest: DatasetManifest, audit: _ObserveE
         _DEFAULT_VALIDATION_STEPS=1,
         _DEFAULT_NUM_THREADS=1,
     ):
-        return pipeline.train(
+        return pipeline.fit(
             fold=0,
             epochs=_EPOCHS,
             cross_validation=CrossValidationConfig(splits=splits),
