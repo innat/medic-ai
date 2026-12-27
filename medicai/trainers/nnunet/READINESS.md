@@ -22,6 +22,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
+- [ ] Compare training loss, deep-supervision reduction, and metrics on identical patches, targets, and logits; verify fit and resume separately from RNG parity.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
 
 ### Evaluation, Cascade And Export
@@ -30,6 +31,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify the bounded real Lung CT cascade: low-resolution folds, out-of-fold priors, cascade fit, and cache-free prediction on the original NIfTI grid.
 - [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
 - [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
+- [ ] Compare learned postprocessing on shared unprocessed out-of-fold masks and export on shared pre-resampling logits and source geometry.
+- [ ] Compare sliding-window inference on the same preprocessed inputs and upstream patch model through a benchmark-only adapter; verify mirroring and fold aggregation separately.
 
 ### Release Gates And Follow-Ups
 
