@@ -60,8 +60,11 @@ def test_custom_unet_head_does_not_implicitly_opt_in_to_logits():
 
 
 def test_logit_windows_and_mirrors_merge_before_activation_and_export(tmp_path):
+    from medicai.trainers.nnunet.tta import TTAConfig
+
     image = np.tile(np.arange(-4, 2, dtype=np.float32)[None, :, None], (4, 1, 1))
     net = SimpleNamespace(spatial_dims=2, patch_size=(4, 4), n_classes=1)
+    policy = TTAConfig.resolve(["mirror"], net, {"run_metadata": {"inference_mirror_axes": [1]}})
     prediction = predict_volume(
         _WindowModel(),
         image,
@@ -70,7 +73,7 @@ def test_logit_windows_and_mirrors_merge_before_activation_and_export(tmp_path):
         mode="constant",
         padding_mode="constant",
         cval=0,
-        mirror_axes=(1,),
+        tta=policy,
     )
     # First window combines -4 and -1; second combines -2 and 1.
     expected = np.broadcast_to(np.array([-2.5, -2.5, -1.5, -1.5, -0.5, -0.5]), (4, 6))

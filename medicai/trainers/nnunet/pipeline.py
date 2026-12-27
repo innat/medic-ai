@@ -23,7 +23,6 @@ from medicai.trainers.nnunet.evaluation import evaluate_fold
 from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
     _NIFTI_EXTENSIONS,
-    checkpoint_mirror_axes,
     decode,
     ensemble_contract,
     export_prediction,
@@ -78,6 +77,7 @@ from medicai.trainers.nnunet.transforms import (
     AugmentationPipeline,
 )
 from medicai.trainers.nnunet.transforms.spatial.axes import dummy_2d_axes
+from medicai.trainers.nnunet.tta import DEFAULT_TTA, TTAConfig, normalize_tta
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _LEGACY_NORMALIZATION_VERSION,
@@ -629,7 +629,7 @@ class nnUNetPipeline:
         self,
         *,
         checkpoint: Literal["best", "final", "latest"] = "final",
-        mirroring: bool = False,
+        tta: Sequence[str] = DEFAULT_TTA,
     ) -> dict[str, Any]:
         """Cache out-of-fold low-resolution predictions on the full-resolution grid.
 
@@ -640,7 +640,8 @@ class nnUNetPipeline:
 
         Args:
             checkpoint: Named checkpoint to use for every low-resolution fold.
-            mirroring: Use the low-resolution folds' recorded test-time flip axes.
+            tta: Low-resolution test-time views: ``"mirror"`` (default) or
+                ``"rot90"``. Use ``[]`` for no augmentation.
 
         Returns:
             Artifact manifest keyed by case ID, with source fold, checkpoint
@@ -663,7 +664,7 @@ class nnUNetPipeline:
             cache_dir=self.preprocessed_dir,
             checkpoint_dir=source._configuration_directory(plan),
             checkpoint=checkpoint,
-            mirroring=mirroring,
+            tta=normalize_tta(tta),
             load_model=source._load_fold_model,
         )
 
@@ -1373,7 +1374,7 @@ class nnUNetPipeline:
         checkpoint: str | Path = "final",
         output_path: str | Path | None = None,
         save_probabilities: bool = False,
-        mirroring: bool = False,
+        tta: Sequence[str] = DEFAULT_TTA,
     ) -> dict[str, Any]:
         """Predict and score the full volumes held out by a trained fold.
 
@@ -1396,8 +1397,8 @@ class nnUNetPipeline:
                 Defaults to ``validation`` alongside the checkpoint.
             save_probabilities: Also export source-space probabilities, with
                 trailing channels, per case.
-            mirroring: Average each window over flips on the checkpoint's
-                recorded training axes. The chosen axes are saved in the report.
+            tta: Test-time views: ``"mirror"`` (default) or ``"rot90"``. Use
+                ``[]`` for the original window only. The report records the policy.
 
         Returns:
             A JSON-compatible report with per-case foreground metrics, their
@@ -1430,7 +1431,7 @@ class nnUNetPipeline:
             provenance=provenance,
             output_path=Path(output_path) if output_path is not None else None,
             save_probabilities=save_probabilities,
-            mirroring=mirroring,
+            tta=normalize_tta(tta),
             previous_stage=previous_stage,
         )
 
@@ -1647,7 +1648,7 @@ class nnUNetPipeline:
         mode: str = "gaussian",
         padding_mode: str = "constant",
         cval: float = 0.0,
-        mirroring: bool = False,
+        tta: Sequence[str] = DEFAULT_TTA,
         input_layout: str | None = None,
         spacing: Sequence[float] | None = None,
     ) -> Path:
@@ -1663,7 +1664,8 @@ class nnUNetPipeline:
         All folds in one ensemble must use the same score space. The new
         case needs no label or cache. A cascade first ensembles the recorded
         low-resolution folds, then passes their aligned foreground masks into
-        the full-resolution network. Mirroring applies to both stages.
+        the full-resolution network. The low-resolution stage reuses the TTA
+        policy recorded when its cascade inputs were prepared.
 
         Args:
             input_path: One path per modality in manifest order, or a mapping
@@ -1686,9 +1688,10 @@ class nnUNetPipeline:
             mode: Window blending, ``"gaussian"`` or ``"constant"``.
             padding_mode: NumPy padding mode for inputs smaller than the patch.
             cval: Constant padding value in normalized image space.
-            mirroring: Include all combinations of the checkpoint's recorded
-                spatial flip axes. Requires a checkpoint with training mirror
-                metadata. The default uses only the original window.
+            tta: Test-time views for the selected configuration. ``"mirror"``
+                (default) uses the checkpoint's recorded spatial flip axes.
+                ``"rot90"`` uses quarter turns in a square, near-isotropic H/W
+                plane. Combine names to use both, or pass ``[]`` to disable TTA.
             input_layout: NumPy/TIFF layout, such as ``"HWC"`` or ``"HWDC"``.
                 Defaults to the manifest layout or ``"HW"`` for native 2D.
             spacing: Array spacing in source spatial axis order. Defaults to
@@ -1702,6 +1705,7 @@ class nnUNetPipeline:
             ValueError: If input modalities, their geometry, or output paths are invalid.
             FileNotFoundError: If a source file or required training artifact is missing.
         """
+        tta = normalize_tta(tta)
         output_path = Path(output_path)
         plan = nnUNetPlan.from_json(self.plan_path)
         self._sync_configuration(plan)
@@ -1751,6 +1755,7 @@ class nnUNetPipeline:
                     f"Fold {fold} has a missing or incompatible ensemble contract. "
                     "Train the requested folds with the same manifest and preprocessing plan."
                 )
+            policy = TTAConfig.resolve(tta, network, provenance)
             if self.configuration == _CASCADE:
                 dependency = metadata.get("cascade")
                 if cascade_dependency is None:
@@ -1762,7 +1767,6 @@ class nnUNetPipeline:
                         manifest=manifest,
                         fingerprint=fingerprint,
                         dependency=dependency,
-                        mirroring=mirroring,
                         spacing=spacing,
                         input_layout=input_layout,
                     )
@@ -1771,9 +1775,6 @@ class nnUNetPipeline:
                     raise ValueError(
                         "Cascade checkpoints must share the same low-resolution dependencies."
                     )
-            mirror_axes = checkpoint_mirror_axes(
-                provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
-            )
             fold_prediction = predict_volume(
                 model,
                 volume.image,
@@ -1782,7 +1783,7 @@ class nnUNetPipeline:
                 mode=mode,
                 padding_mode=padding_mode,
                 cval=cval,
-                mirror_axes=mirror_axes,
+                tta=policy,
             )
             if prediction is None:
                 prediction = fold_prediction

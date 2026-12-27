@@ -49,7 +49,7 @@ def _reports(fold):
             "validation": {
                 "source_provenance": "verified",
                 "score_space": "logits",
-                "mirroring": False,
+                "tta": [],
                 "window_policy": {"overlap": 0.5},
             },
             "scores": {

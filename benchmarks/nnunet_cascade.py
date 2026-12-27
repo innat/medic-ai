@@ -195,7 +195,7 @@ def _run(dataset_root, work_dir, device, smoke):
         save()
 
     started = perf_counter()
-    inputs = pipeline.prepare_cascade()
+    inputs = pipeline.prepare_cascade(tta=[])
     expected = {case: fold for fold, case in enumerate(train_ids)}
     assert {case: info["fold"] for case, info in inputs["cases"].items()} == expected
     report["handoff"] = {"fold_by_case": expected, "seconds": perf_counter() - started}
@@ -208,7 +208,7 @@ def _run(dataset_root, work_dir, device, smoke):
 
     reopened = nnUNetPipeline(work_dir)
     reopened.set_configuration("3d_cascade_fullres")
-    validation = reopened.evaluate(fold=0, save_probabilities=True)
+    validation = reopened.evaluate(fold=0, save_probabilities=True, tta=[])
     (held_out,) = validation["metric_per_case"]
     assert held_out["case_id"] == train_ids[0]
     report["held_out_export"] = _verify_export(
@@ -226,6 +226,7 @@ def _run(dataset_root, work_dir, device, smoke):
         work_dir / "unseen_segmentation.nii.gz",
         checkpoint="final",
         probabilities_path=archive,
+        tta=[],
     )
     report["unseen_export"] = {"case_id": case, **_verify_export(images[0], prediction, archive)}
     report["jax_process_allocator_peak_bytes"] = (device.memory_stats() or {}).get(

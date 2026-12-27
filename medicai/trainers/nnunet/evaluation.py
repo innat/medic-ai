@@ -11,7 +11,6 @@ from medicai.trainers.nnunet.inference import (
     _NIFTI_EXTENSIONS,
     FinalOutputPredictor,
     PreparedVolume,
-    checkpoint_mirror_axes,
     export_prediction,
     predict_volume,
     prediction_paths,
@@ -26,6 +25,7 @@ from medicai.trainers.nnunet.metadata.manifest import (
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry
 from medicai.trainers.nnunet.splits import normalize_case_id
+from medicai.trainers.nnunet.tta import TTAConfig
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     load_medical_image,
@@ -176,16 +176,14 @@ def evaluate_fold(
     provenance,
     output_path,
     save_probabilities,
-    mirroring,
+    tta,
     previous_stage=None,
 ) -> dict:
     cases = validation_cases(manifest, provenance)
     output = output_path if output_path is not None else checkpoint_path.parent / "validation"
     network = plan.configurations[configuration]
-    mirror_axes = checkpoint_mirror_axes(
-        provenance, spatial_rank=network.spatial_dims, mirroring=mirroring
-    )
-    predictor = FinalOutputPredictor(model, mirror_axes=mirror_axes)
+    policy = TTAConfig.resolve(tta, network, provenance)
+    predictor = FinalOutputPredictor(model, tta=policy)
     source_paths = {
         Path(path).resolve() for case in manifest.cases for path in [*case.image_paths, case.label]
     }
@@ -277,8 +275,9 @@ def evaluate_fold(
         "fold": fold,
         "configuration": configuration,
         "checkpoint": str(checkpoint_path),
-        "mirroring": mirroring,
-        "mirror_axes": list(mirror_axes),
+        "tta": list(policy.names),
+        "mirror_axes": list(policy.mirror_axes),
+        "tta_views_per_tile": len(policy.views),
         "score_space": prediction.score_space,
         "window_policy": prediction.window_policy,
         "source_provenance": (

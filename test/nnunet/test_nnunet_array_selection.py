@@ -76,7 +76,7 @@ def _array_reports(tmp_path, rank, file_format="npy"):
                 "task": task.to_dict(),
                 "fold": fold,
                 "checkpoint": str(folder.parent / "final_model.weights.h5"),
-                "mirroring": False,
+                "tta": [],
                 "metric_per_case": [
                     {
                         "case_id": case.id,

@@ -937,7 +937,7 @@ def _run_medicai(
         ),
     ):
         start = perf_counter()
-        result = pipeline.evaluate(fold=args.fold, output_path=work / "predictions")
+        result = pipeline.evaluate(fold=args.fold, output_path=work / "predictions", tta=[])
         if backend == "torch":
             torch.cuda.synchronize()
         _record_prediction_timing(report, prediction_times, perf_counter() - start)

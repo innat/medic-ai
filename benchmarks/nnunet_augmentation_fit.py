@@ -190,6 +190,7 @@ def _run(
         output_dir / "heldout_prediction.nii.gz",
         checkpoint="final",
         probabilities_path=scores,
+        tta=[],
     )
     export = _verify_export(Path(holdout.image[0]), segmentation, scores)
     warm_intervals = audit["train_batch_intervals_seconds"][1:]

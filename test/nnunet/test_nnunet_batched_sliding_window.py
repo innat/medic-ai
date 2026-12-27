@@ -7,6 +7,7 @@ import pytest
 from keras import ops
 
 from medicai.trainers.nnunet.inference import FinalOutputPredictor, predict_volume
+from medicai.trainers.nnunet.tta import TTAConfig
 
 
 @pytest.mark.unit
@@ -15,7 +16,12 @@ def test_inference_compiles_the_final_tile_head_once():
     inputs = keras.Input((4, 4, 1))
     final = keras.layers.Conv2D(2, 1, kernel_initializer="ones")(inputs)
     model = keras.Model(inputs, {"final": final, "aux_0": inputs})
-    predictor = FinalOutputPredictor(model, mirror_axes=(1,))
+    policy = TTAConfig.resolve(
+        ["mirror"],
+        SimpleNamespace(spatial_dims=2),
+        {"run_metadata": {"inference_mirror_axes": [1]}},
+    )
+    predictor = FinalOutputPredictor(model, tta=policy)
     image = np.arange(16, dtype=np.float32).reshape(1, 4, 4, 1)
 
     actual = predictor.predict(image)

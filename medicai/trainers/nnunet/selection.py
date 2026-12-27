@@ -10,9 +10,10 @@ from medicai.trainers.nnunet.ensembling import score_configuration_ensemble
 from medicai.trainers.nnunet.evaluation import foreground_targets, summarize_scores
 from medicai.trainers.nnunet.inference import _LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY
 from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.tta import normalize_tta
 
 _POLICY_MISMATCH = (
-    "All reports must use the same checkpoint kind and mirroring policy, "
+    "All reports must use the same checkpoint kind and TTA policy, "
     "and the same score space and sliding-window policy."
 )
 
@@ -37,7 +38,7 @@ def read_case_scores(record: dict, targets: dict[str, list[int]], path: Path) ->
 
 def pool_fold_reports(
     configuration: str, paths: Sequence[Path], manifest: DatasetManifest
-) -> tuple[dict, dict, dict, tuple[str, bool, str, str], dict]:
+) -> tuple[dict, dict, dict, tuple[str, tuple[str, ...], str, str], dict]:
     if not paths:
         raise FileNotFoundError(f"No saved validation reports found for {configuration!r}.")
     task = manifest.task.to_dict()
@@ -62,11 +63,15 @@ def pool_fold_reports(
         fold_reports[fold] = str(path)
 
         checkpoint = report.get("checkpoint")
-        mirroring = report.get("mirroring")
-        if not isinstance(checkpoint, str) or not checkpoint or not isinstance(mirroring, bool):
+        if (
+            not isinstance(checkpoint, str)
+            or not checkpoint
+            or not isinstance(report.get("tta"), list)
+        ):
             raise ValueError(
-                f"Report {path} lacks checkpoint or mirroring details; rerun evaluate()."
+                f"Report {path} lacks checkpoint or TTA policy details; rerun evaluate()."
             )
+        tta = normalize_tta(report["tta"])
         checkpoint_kind = checkpoint.replace("\\", "/").rsplit("/", 1)[-1]
         score_space = report.get("score_space", "probabilities")
         if score_space not in ("logits", "probabilities"):
@@ -74,7 +79,7 @@ def pool_fold_reports(
         window_policy = report.get("window_policy", _LEGACY_WINDOW_POLICY)
         if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
             raise ValueError(f"Invalid sliding-window policy in report {path}.")
-        policies.add((checkpoint_kind, mirroring, score_space, window_policy))
+        policies.add((checkpoint_kind, tta, score_space, window_policy))
         cases = report.get("metric_per_case")
         if not isinstance(cases, list) or not cases:
             raise ValueError(coverage_error)
@@ -190,7 +195,7 @@ def select_configuration(
         "metric": "foreground_mean.Dice",
         "n_cases": len(assignments),
         "checkpoint_kind": policy[0],
-        "mirroring": policy[1],
+        "tta": list(policy[1]),
         "score_space": policy[2],
         "window_policy": policy[3],
         "ranking": ranking,

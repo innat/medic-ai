@@ -40,7 +40,7 @@ def selection_inputs(tmp_path):
                 "fold": fold,
                 "configuration": configuration,
                 "checkpoint": str(checkpoint),
-                "mirroring": False,
+                "tta": [],
                 "mirror_axes": [],
                 "metric_per_case": [
                     {
@@ -96,7 +96,7 @@ def test_selection_rejects_different_holdouts_even_with_identical_case_coverage(
 
 @pytest.mark.parametrize(
     "problem",
-    ["missing", "duplicate", "reference", "mirroring", "score_space", "window_policy", "task"],
+    ["missing", "duplicate", "reference", "tta", "score_space", "window_policy", "task"],
 )
 def test_selection_rejects_incomparable_reports(selection_inputs, problem):
     pipeline, config_root, save_reports = selection_inputs
@@ -114,9 +114,9 @@ def test_selection_rejects_incomparable_reports(selection_inputs, problem):
         elif problem == "reference":
             record["reference_sha256"] = "0" * 64
             expected = "different reference"
-        elif problem == "mirroring":
-            summary["mirroring"] = True
-            expected = "same checkpoint kind and mirroring"
+        elif problem == "tta":
+            summary["tta"] = ["rot90"]
+            expected = "same checkpoint kind and TTA"
         elif problem == "score_space":
             summary["score_space"] = "logits"
             expected = "same score space"

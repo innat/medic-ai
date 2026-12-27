@@ -13,7 +13,6 @@ from medicai.trainers.nnunet.inference import (
     _LEGACY_WINDOW_POLICY,
     _NNUNET_WINDOW_POLICY,
     FinalOutputPredictor,
-    checkpoint_mirror_axes,
     decode,
     ensemble_contract,
     predict_volume,
@@ -25,6 +24,7 @@ from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.splits import normalize_case_id, validate_splits
 from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
+from medicai.trainers.nnunet.tta import TTAConfig
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,
@@ -89,7 +89,7 @@ def prepare_cascade(
     cache_dir: Path,
     checkpoint_dir: Path,
     checkpoint: str,
-    mirroring: bool,
+    tta: tuple[str, ...],
     load_model: Callable[[int, str], tuple[Any, Path, dict]],
 ) -> dict[str, Any]:
     """Produce one provenance-checked, next-stage segmentation per training case."""
@@ -97,6 +97,7 @@ def prepare_cascade(
     contract = ensemble_contract(manifest, plan, fingerprint, _LOWRES)
     folds = resolve_predict_folds("all", checkpoint, checkpoint_dir)
     fold_info = {}
+    policies = {}
     splits = []
     for fold in folds:
         path = checkpoint_dir / f"fold_{fold}" / _CHECKPOINT_FILES[checkpoint]
@@ -108,6 +109,7 @@ def prepare_cascade(
         if not {"fold_train_cases", "fold_validation_cases"} <= recorded.keys():
             raise ValueError(f"Low-resolution fold {fold} has no recorded held-out cases.")
         fold_info[fold] = path
+        policies[fold] = TTAConfig.resolve(tta, network, {"run_metadata": recorded})
         splits.append(
             {"train": recorded["fold_train_cases"], "val": recorded["fold_validation_cases"]}
         )
@@ -129,17 +131,16 @@ def prepare_cascade(
         "foreground_labels": sorted(set(manifest.task.labels.values()) - {0}),
         "contract": contract,
         "checkpoint": checkpoint,
-        "mirroring": mirroring,
+        "tta": list(tta),
         "window_policy": _NNUNET_WINDOW_POLICY,
         "splits": splits,
         "cases": {},
     }
     for fold, split in zip(folds, splits, strict=True):
-        model, path, provenance = load_model(fold, checkpoint)
+        model, path, _ = load_model(fold, checkpoint)
         if path.resolve() != fold_info[fold].resolve():
             raise ValueError(f"Loaded an unexpected checkpoint for low-resolution fold {fold}.")
-        axes = checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
-        predictor = FinalOutputPredictor(model, mirror_axes=axes)
+        predictor = FinalOutputPredictor(model, tta=policies[fold])
         checkpoint_sha256 = hash_source_file(path)
         for held_out in split["val"]:
             case_id = names[held_out]
@@ -258,7 +259,7 @@ def cascade_inputs(cache_dir, plan, manifest, fingerprint):
         "folds": checkpoints,
         "splits": splits,
         "inputs": inputs,
-        **{key: report[key] for key in ("score_space", "window_policy") if key in report},
+        **{key: report[key] for key in ("score_space", "window_policy", "tta") if key in report},
     }
 
 
@@ -271,7 +272,6 @@ def predict_cascade_input(
     manifest,
     fingerprint,
     dependency,
-    mirroring,
     spacing=None,
     input_layout=None,
 ):
@@ -304,7 +304,7 @@ def predict_cascade_input(
             raise ValueError(
                 f"Low-resolution checkpoint for fold {fold} differs from cascade training."
             )
-        axes = checkpoint_mirror_axes(provenance, spatial_rank=3, mirroring=mirroring)
+        policy = TTAConfig.resolve(dependency.get("tta", ()), lowres, provenance)
         scores = predict_volume(
             model,
             prepared.image,
@@ -313,7 +313,7 @@ def predict_cascade_input(
             mode="gaussian",
             padding_mode="constant",
             cval=0.0,
-            mirror_axes=axes,
+            tta=policy,
             score_space=dependency.get("score_space", "probabilities"),
             window_policy=dependency.get("window_policy", _LEGACY_WINDOW_POLICY),
         )

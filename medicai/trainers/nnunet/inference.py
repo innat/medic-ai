@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations, product
+from itertools import product
 from numbers import Integral
 from pathlib import Path
 from typing import Any, Literal
@@ -20,9 +20,9 @@ from medicai.trainers.nnunet.preprocessing import (
     normalize_and_resample_images,
 )
 from medicai.trainers.nnunet.sliding_window import gaussian_tile_weights, window_starts
-from medicai.trainers.nnunet.transforms.spatial.axes import validate_mirror_axes
 from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
 from medicai.trainers.nnunet.transforms.spatial.resampling import resize_spatial, select_coarse_axis
+from medicai.trainers.nnunet.tta import NO_TTA, TTAConfig
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
 from medicai.utils.inference import (
@@ -233,20 +233,6 @@ def prepare_volume(
     )
 
 
-def checkpoint_mirror_axes(
-    provenance: dict, *, spatial_rank: int, mirroring: bool
-) -> tuple[int, ...]:
-    if not mirroring:
-        return ()
-    axes = provenance.get("run_metadata", {}).get("inference_mirror_axes")
-    if axes is None:
-        raise ValueError(
-            "Test-time mirroring requires recorded training mirror axes. "
-            "Use mirroring=False for a checkpoint without that information."
-        )
-    return validate_mirror_axes(axes, spatial_rank)
-
-
 @dataclass(frozen=True)
 class VolumePrediction:
     values: np.ndarray
@@ -273,8 +259,8 @@ class FinalOutputPredictor(keras.Model):
     def __init__(
         self,
         model: Any,
-        mirror_axes: tuple[int, ...] = (),
         *,
+        tta: TTAConfig = NO_TTA,
         score_space: str = "auto",
         jit_compile: bool | None = None,
     ) -> None:
@@ -294,19 +280,13 @@ class FinalOutputPredictor(keras.Model):
         if score_space == "logits" and self._logit_head is None:
             raise ValueError("The recorded inference policy requires a callable predict_logits().")
         self.from_logits = self._logit_head is not None
-        # Window tensors have one batch dimension before their spatial axes.
-        tensor_axes = tuple(axis + 1 for axis in mirror_axes)
-        self._flip_groups = tuple(
-            axes
-            for size in range(1, len(tensor_axes) + 1)
-            for axes in combinations(tensor_axes, size)
-        )
+        self._views = tta.views[1:]
         if jit_compile is None:
             # Torch uses a separate compiler; keep its eager execution path unchanged.
             jit_compile = keras.config.backend() in {"jax", "tensorflow"}
         if jit_compile and isinstance(model, keras.Model) and model.supports_jit:
             # Compile the adapter, not the training model: its call returns only
-            # final scores (and averages mirrored logits before the host transfer).
+            # final scores (and averages augmented logits before the host transfer).
             self.compile(optimizer=None, jit_compile=True)
 
     def _predict_head(self, x: Any) -> Any:
@@ -322,15 +302,25 @@ class FinalOutputPredictor(keras.Model):
 
     def predict_tensor(self, x: Any) -> Any:
         """Return the final-head scores before converting to NumPy."""
-        if not self._flip_groups:
+        if not self._views:
             return self._predict_head(x)
 
         x = ops.convert_to_tensor(x)
         prediction = self._predict_head(x)
-        for axes in self._flip_groups:
-            mirrored = self._predict_head(ops.flip(x, axis=axes))
-            prediction = prediction + ops.flip(mirrored, axis=axes)
-        return prediction / (len(self._flip_groups) + 1)
+        if self.compiled:
+            # Keep additional views in one loop body instead of unrolling the network.
+            forward = tuple(view.apply for view in self._views)
+            inverse = tuple(view.inverse for view in self._views)
+
+            def accumulate(index, total):
+                scores = self._predict_head(ops.switch(index, forward, x))
+                return total + ops.switch(index, inverse, scores)
+
+            prediction = ops.fori_loop(0, len(self._views), accumulate, prediction)
+        else:
+            for view in self._views:
+                prediction = prediction + view.inverse(self._predict_head(view.apply(x)))
+        return prediction / (len(self._views) + 1)
 
     def call(self, inputs: Any) -> Any:
         """Run the tile head as a Keras prediction step."""
@@ -353,14 +343,14 @@ def predict_volume(
     mode,
     padding_mode,
     cval,
-    mirror_axes=(),
+    tta=NO_TTA,
     score_space="auto",
     window_policy=_NNUNET_WINDOW_POLICY,
 ) -> VolumePrediction:
     predictor = (
         model
         if isinstance(model, FinalOutputPredictor)
-        else FinalOutputPredictor(model, mirror_axes=mirror_axes, score_space=score_space)
+        else FinalOutputPredictor(model, tta=tta, score_space=score_space)
     )
     if window_policy not in (_LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY):
         raise ValueError(f"Unknown sliding-window policy: {window_policy!r}.")

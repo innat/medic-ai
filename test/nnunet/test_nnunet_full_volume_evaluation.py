@@ -102,11 +102,13 @@ def evaluation_pipeline(tmp_path, monkeypatch):
 @pytest.mark.integration
 def test_evaluate_exports_and_scores_only_checkpoint_validation_cases(evaluation_pipeline):
     pipeline, _, output, _, loads = evaluation_pipeline
-    report = pipeline.evaluate(fold=1, save_probabilities=True, mirroring=True)
+    report = pipeline.evaluate(fold=1, save_probabilities=True)
     assert loads == [(1, "final")]
     assert report["configuration"] == "2d"
     assert report["source_provenance"] == "unverified"
     assert report["mirror_axes"] == [0, 1]
+    assert report["tta"] == ["mirror"]
+    assert report["tta_views_per_tile"] == 4
     assert report["foreground_mean"]["Dice"] == 1.0
     assert [record["case_id"] for record in report["metric_per_case"]] == ["held_out"]
     assert report["metric_per_case"][0]["metrics"]["whole"]["IoU"] == 1.0
@@ -116,6 +118,31 @@ def test_evaluate_exports_and_scores_only_checkpoint_validation_cases(evaluation
         "summary.json",
     ]
     assert json.loads((output / "summary.json").read_text()) == report
+
+
+@pytest.mark.integration
+def test_evaluate_can_disable_default_tta(evaluation_pipeline):
+    pipeline, _, _, _, _ = evaluation_pipeline
+    report = pipeline.evaluate(tta=[])
+    assert report["tta"] == []
+    assert report["mirror_axes"] == []
+    assert report["tta_views_per_tile"] == 1
+
+
+@pytest.mark.integration
+def test_evaluate_reports_combined_tta_views(evaluation_pipeline):
+    from medicai.trainers.nnunet.utils.config import nnUNetPlan
+
+    pipeline, _, _, _, _ = evaluation_pipeline
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    plan.plan_2d.patch_size = [8, 8]
+    plan.plan_2d.target_spacing = [2.0, 2.0]
+    plan.to_json(pipeline.plan_path)
+
+    report = pipeline.evaluate(tta=["rot90", "mirror"])
+    assert report["tta"] == ["mirror", "rot90"]
+    assert report["mirror_axes"] == [0, 1]
+    assert report["tta_views_per_tile"] == 8
 
 
 def test_evaluate_rejects_a_checkpoint_without_a_recorded_split(evaluation_pipeline):

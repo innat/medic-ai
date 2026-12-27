@@ -153,6 +153,7 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
         work_dir / "held_out_prediction.nii.gz",
         checkpoint="final",
         probabilities_path=scores_path,
+        tta=[],
         overlap=0.25,
     )
     prediction = nib.load(prediction_path)

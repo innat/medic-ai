@@ -226,6 +226,7 @@ def _export(work_dir: Path) -> dict:
         folds=0,
         checkpoint="final",
         probabilities_path=scores_path,
+        tta=[],
         overlap=0.25,
     )
     prediction = nib.load(path)

@@ -1,4 +1,5 @@
 from itertools import combinations
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
+from medicai.trainers.nnunet.tta import TTAConfig
 
 
 def _asymmetric_prediction(x):
@@ -37,7 +39,12 @@ class _TrackingModel:
 def test_predictor_unflips_and_averages_every_spatial_variant(shape, mirror_axes):
     image = np.linspace(0.05, 0.45, np.prod(shape), dtype=np.float32).reshape(shape)
     model = _TrackingModel()
-    actual = FinalOutputPredictor(model, mirror_axes=mirror_axes).predict(image)
+    policy = TTAConfig.resolve(
+        ["mirror"],
+        SimpleNamespace(spatial_dims=len(shape) - 2),
+        {"run_metadata": {"inference_mirror_axes": mirror_axes}},
+    )
+    actual = FinalOutputPredictor(model, tta=policy).predict(image)
 
     # Only patch spatial axes can move; neither the batch nor channels are mirrored.
     tensor_axes = tuple(axis + 1 for axis in mirror_axes)
@@ -57,21 +64,17 @@ def test_predictor_unflips_and_averages_every_spatial_variant(shape, mirror_axes
 
 @pytest.mark.parametrize("axes", [(-1,), (2,), (0, 0), (True,)])
 def test_mirroring_rejects_axes_outside_the_patch_contract(axes):
-    from medicai.trainers.nnunet.inference import checkpoint_mirror_axes
-
     provenance = {"run_metadata": {"inference_mirror_axes": list(axes)}}
     with pytest.raises(ValueError, match="mirror axes"):
-        checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True)
+        TTAConfig.resolve(["mirror"], SimpleNamespace(spatial_dims=2), provenance)
 
 
-def test_mirroring_is_opt_in_and_requires_recorded_training_axes():
-    from medicai.trainers.nnunet.inference import checkpoint_mirror_axes
-
-    assert checkpoint_mirror_axes({}, spatial_rank=2, mirroring=False) == ()
-    with pytest.raises(ValueError, match="recorded training mirror axes"):
-        checkpoint_mirror_axes({}, spatial_rank=2, mirroring=True)
-    provenance = {"run_metadata": {"inference_mirror_axes": []}}
-    assert checkpoint_mirror_axes(provenance, spatial_rank=2, mirroring=True) == ()
+def test_mirroring_never_guesses_unrecorded_axes():
+    network = SimpleNamespace(spatial_dims=2)
+    assert len(TTAConfig.resolve(["mirror"], network, {}).views) == 1
+    provenance = {"run_metadata": {"inference_mirror_axes": [0, 1]}}
+    assert len(TTAConfig.resolve([], network, provenance).views) == 1
+    assert len(TTAConfig.resolve(["mirror"], network, provenance).views) == 4
 
 
 def test_augmentation_uses_its_declared_mirror_axes():

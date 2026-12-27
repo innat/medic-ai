@@ -466,7 +466,7 @@ report = pipeline.evaluate(
     checkpoint="final",       # Optional; defaults to the final checkpoint.
     output_path=None,         # Optional; defaults to validation/ beside the weights.
     save_probabilities=True,  # Optional; defaults to False.
-    mirroring=False,          # Optional; set True for test-time mirroring.
+    tta=["mirror"],           # Optional; default. Use [] to disable test-time augmentation.
 )
 print(report["foreground_mean"])
 ```
@@ -548,7 +548,7 @@ keep the low-resolution checkpoints alongside the full-resolution ones.
 ### Compare Trained Configurations
 
 Train and run `evaluate(fold=...)` for **every** fold of each candidate. Use
-the same cross-validation split, checkpoint kind, and mirroring setting for
+the same cross-validation split, checkpoint kind, and TTA policy for
 the comparison. Then rank the saved reports without reloading any models:
 
 ```python
@@ -682,14 +682,23 @@ accumulates in float32. Validation reports record the tile policy; rerun all
 compared folds when moving from the older fixed-stride grid. Previously prepared
 cascade priors retain their original low-resolution tile policy.
 
-Pass `mirroring=True` to `predict()` or `evaluate()` to average each window's
-original prediction and all combinations of its recorded training flips.
-Flipped predictions are mapped back before blending. With the default
-training axes, this uses 4 model calls per 2D window or 8 per 3D window rather
-than one. Older checkpoints and custom-input runs without mirror metadata can
-still be used with `mirroring=False`. Evaluation records the axes used in
-`summary.json`; use separate `output_path` directories when comparing mirrored
-and unmirrored results.
+`predict()` and `evaluate()` accept the same list of deterministic test-time
+augmentations. The original tile is always included. Each transformed tile's
+scores are mapped back with the inverse transform before averaging and blending.
+
+| `tta` | Views |
+| --- | --- |
+| `["mirror"]` (default) | All combinations of the checkpoint's recorded spatial flip axes. If no axes were recorded, only the original tile is used. |
+| `["rot90"]` | Four quarter-turn views in the planned H/W plane. Requires a square patch in that plane and planned voxel spacings within 5%. |
+| `["mirror", "rot90"]` | Combine both transforms without repeating equivalent views. |
+| `[]` | Only the original tile. Use this for no-TTA speed measurements. |
+
+With all mirror axes enabled, mirroring uses 4 forwards per 2D tile or 8 per
+3D tile. Adding `rot90` increases those counts to 8 and 16. Evaluation records
+the policy, mirror axes, and actual view count in `summary.json`. Use separate
+output directories when comparing policies and rerun older reports before
+selecting a configuration. `prepare_cascade(tta=...)` records the low-resolution
+policy so it can be reused when generating priors for new cases.
 
 `predict()` arguments:
 
@@ -704,7 +713,7 @@ and unmirrored results.
 | `mode` | `"gaussian"` | Sliding-window blending mode. |
 | `padding_mode` | `"constant"` | Sliding-window padding mode. |
 | `cval` | `0.0` | Constant value used when `padding_mode="constant"`. |
-| `mirroring` | `False` | Average the original and mirrored predictions on the checkpoint's training axes. |
+| `tta` | `["mirror"]` | Named test-time transforms, or `[]` for only the original tile. |
 
 ## Workflow B: Preprocess Now, Train Later
 
@@ -1036,7 +1045,7 @@ JIT-compatible Keras model on the first batch; subsequent batches of the same
 shape reuse the compiled function. Torch uses eager prediction. This does not
 compile the model returned by `load_model()` or change its training settings.
 
-Built-in models merge raw logits across requested mirrors, overlapping windows,
+Built-in models merge raw logits across requested TTA views, overlapping windows,
 and folds of the same configuration. The pipeline resamples the merged logits
 to the source grid before applying sigmoid or softmax. This does not change
 training outputs or the probabilities returned by a normal `load_model()`

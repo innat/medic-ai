@@ -126,7 +126,7 @@ def test_predict_multimodal_volume_restores_geometry(
         folds=1,
         checkpoint="final",
         probabilities_path=probabilities_path,
-        mirroring=True,
+        tta=["mirror"],
     )
     assert model.calls > 1
     result = nib.load(segmentation_path)
@@ -230,7 +230,7 @@ def test_ensemble_averages_window_probabilities_before_source_export(
         folds=[0, 2],
         checkpoint="final",
         probabilities_path=probabilities_path,
-        mirroring=True,
+        tta=["mirror"],
     )
     assert loaded == [0, 2]
     assert prepared == [True]

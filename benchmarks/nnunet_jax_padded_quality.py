@@ -61,8 +61,7 @@ def _run(root: Path, dataset_root: Path, fold: int, arm: str) -> None:
             batch_trace=BatchTrace(),
         )
         validation = {
-            key: result[key]
-            for key in ("score_space", "window_policy", "mirroring", "source_provenance")
+            key: result[key] for key in ("score_space", "window_policy", "tta", "source_provenance")
         }
         scores = {
             case["case_id"]: {key: case[key] for key in ("reference_sha256", "metrics")}
@@ -143,7 +142,7 @@ def _compare_cohort(reports: dict, fold: int, seed: int) -> tuple[dict, dict]:
             validation != baseline["validation"]
             or validation["source_provenance"] != "verified"
             or validation["score_space"] != "logits"
-            or validation["mirroring"]
+            or validation["tta"]
         ):
             raise ValueError(f"Unmatched source-space inference policy: {label}.")
         if set(report["scores"]) != set(fit["split"]["val"]):

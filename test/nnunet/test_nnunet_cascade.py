@@ -123,6 +123,7 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
     assert report["foreground_labels"] == [1, 4]
     assert report["score_space"] == "probabilities"
     assert report["window_policy"] == "nnunet"
+    assert report["tta"] == ["mirror"]
     assert {key: value["fold"] for key, value in report["cases"].items()} == {"a": 0, "b": 1}
     for case, label in (("a", 4), ("b", 1)):
         with np.load(report["cases"][case]["path"], allow_pickle=False) as archive:
@@ -136,6 +137,7 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
     )
     _, current_dependency = pipeline._read_cascade_inputs(plan)
     assert current_dependency["window_policy"] == "nnunet"
+    assert current_dependency["tta"] == ["mirror"]
     index = pipeline.preprocessed_dir / "3d_cascade_fullres" / "previous_stage" / "manifest.json"
     prior_report = json.loads(index.read_text(encoding="utf-8"))
     del prior_report["window_policy"]

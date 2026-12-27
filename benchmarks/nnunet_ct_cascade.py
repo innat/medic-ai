@@ -271,7 +271,7 @@ def _handoff(work_dir: Path) -> dict:
     pipeline = nnUNetPipeline(work_dir)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     print("Preparing out-of-fold low-resolution priors", flush=True)
-    handoff = pipeline.prepare_cascade(checkpoint="final")
+    handoff = pipeline.prepare_cascade(checkpoint="final", tta=[])
     assert {case_id: record["fold"] for case_id, record in handoff["cases"].items()} == {
         a: 0,
         b: 1,
@@ -344,7 +344,7 @@ def _predict(work_dir: Path) -> dict:
         checkpoint="final",
         probabilities_path=probabilities_path,
         overlap=0.0,
-        mirroring=False,
+        tta=[],
     )
     assert not predictor.preprocessed_dir.exists()
     source = nib.load(reference)
