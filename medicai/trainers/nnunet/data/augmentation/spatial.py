@@ -136,12 +136,14 @@ class LabelAwareAffine(RandomAffine):
                     self.fill_value[key],
                 )
             return super()._apply_tensor(tensor, key, matrix)
-        # The trainer's transforms receive a single channel-last patch.
+        # The opt-in JAX path reuses neighbor samples across label votes for the
+        # center window. Otherwise use the portable Keras membership warp.
         vote = (
             shared_neighbor_vote
             if self._shared_neighbor_vote and key == "label" and window is not None
             else warp_categorical_patch
         )
+        # The trainer's transforms receive a single channel-last patch.
         return vote(
             tensor[..., 0],
             matrix[0],

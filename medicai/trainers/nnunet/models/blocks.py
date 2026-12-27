@@ -241,6 +241,9 @@ class UpBlock(keras.Layer):
         )
 
     def call(self, x, skip, training=None):
+        # The opt-in JAX kernels avoid a slow 3D transpose-convolution backward
+        # pass without changing the weights. Validation, inference, and other
+        # backends still use the standard Keras layer.
         if (
             (self.jax_padded_upsampling or self.jax_shuffle_upsampling)
             and training is True

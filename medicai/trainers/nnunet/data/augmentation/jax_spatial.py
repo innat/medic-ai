@@ -43,6 +43,8 @@ def shared_neighbor_vote(
             valid &= (index >= 0) & (index < shape[axis])
         return jnp.take(flat, linear, mode="clip"), valid
 
+    # Gather each corner once, rather than resampling a membership map for every
+    # class. Both label scores and tie-breaking follow the portable reference.
     corners = []
     for offsets in product((0, 1), repeat=rank):
         indices = tuple(lower[axis] + offset for axis, offset in enumerate(offsets))
