@@ -13,6 +13,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import perf_counter
+from typing import Any, Sequence
 
 import keras
 import numpy as np
@@ -60,18 +61,69 @@ def make_dataset(directory: Path, args: argparse.Namespace) -> nnUNetDataset:
     )
 
 
+class FitBatchCount(keras.metrics.Metric):
+    """Count consumed batches even when mixed precision skips a weight update."""
+
+    def __init__(self) -> None:
+        super().__init__(name="fit_batches", dtype="int32")
+        self.batches = self.add_variable((), initializer="zeros", dtype="int32")
+
+    def update_state(self, y_true: Any, y_pred: Any, sample_weight: Any = None) -> None:
+        """Count one fit step without a per-batch host callback."""
+        self.batches.assign_add(1)
+
+    def result(self) -> Any:
+        """Return the batch count for the current epoch."""
+        return keras.ops.convert_to_tensor(self.batches)
+
+
 class EpochTimer(keras.callbacks.Callback):
-    """Record first-epoch and steady-state fit timings separately."""
+    """Record epoch timings and applied optimizer updates."""
 
     def __init__(self) -> None:
         super().__init__()
         self.seconds: list[float] = []
+        self._cumulative_updates = [0]
 
     def on_epoch_begin(self, epoch: int, logs: dict | None = None) -> None:
         self._started = perf_counter()
 
     def on_epoch_end(self, epoch: int, logs: dict | None = None) -> None:
         self.seconds.append(perf_counter() - self._started)
+        self._cumulative_updates.append(
+            int(keras.ops.convert_to_numpy(self.model.optimizer.iterations))
+        )
+
+    def summarize(
+        self,
+        history: dict[str, Sequence[float]],
+        *,
+        epochs: int,
+        steps_per_epoch: int,
+        mixed_precision: bool,
+    ) -> dict:
+        """Validate fit coverage and separate skipped updates from missed batches."""
+        if not np.isfinite(history["loss"]).all():
+            raise ValueError("Fit produced a non-finite loss.")
+        batches = [int(count) for count in history["fit_batches"]]
+        if batches != [steps_per_epoch] * epochs:
+            raise ValueError(f"Unexpected fit batch counts: {batches}.")
+        updates = [
+            after - before
+            for before, after in zip(self._cumulative_updates[:-1], self._cumulative_updates[1:])
+        ]
+        skipped = [count - applied for count, applied in zip(batches, updates, strict=True)]
+        if any(count < 0 for count in skipped) or (not mixed_precision and any(skipped)):
+            raise ValueError(f"Unexpected optimizer updates per epoch: {updates}.")
+        return {
+            "fit_epoch_s": self.seconds,
+            "fit_median_warm_epoch_s": median(self.seconds[1:]),
+            "fit_batches_per_epoch": batches,
+            "fit_optimizer_updates_per_epoch": updates,
+            "fit_skipped_updates_per_epoch": skipped,
+            "optimizer_updates": sum(updates),
+            "fit_loss": history["loss"],
+        }
 
 
 def time_fit(dataset: nnUNetDataset, args: argparse.Namespace) -> dict:
@@ -91,6 +143,7 @@ def time_fit(dataset: nnUNetDataset, args: argparse.Namespace) -> dict:
     model.compile(
         optimizer=keras.optimizers.SGD(learning_rate=0.01, momentum=0.99, nesterov=True),
         loss=SparseDiceCELoss(num_classes=3, from_logits=False),
+        metrics=[FitBatchCount()],
         jit_compile=True,
     )
     stream = build_pygrain_dataset(
@@ -110,17 +163,12 @@ def time_fit(dataset: nnUNetDataset, args: argparse.Namespace) -> dict:
         verbose=0,
         callbacks=[timer],
     )
-    if not np.isfinite(history.history["loss"]).all():
-        raise ValueError("Fit produced a non-finite loss.")
-    updates = int(keras.ops.convert_to_numpy(model.optimizer.iterations))
-    if updates != args.epochs * len(dataset):
-        raise ValueError(f"Unexpected optimizer update count: {updates}.")
-    return {
-        "fit_epoch_s": timer.seconds,
-        "fit_median_warm_epoch_s": median(timer.seconds[1:]),
-        "optimizer_updates": updates,
-        "fit_loss": history.history["loss"],
-    }
+    return timer.summarize(
+        history.history,
+        epochs=args.epochs,
+        steps_per_epoch=len(dataset),
+        mixed_precision=args.mixed_precision,
+    )
 
 
 def run(args: argparse.Namespace) -> dict:

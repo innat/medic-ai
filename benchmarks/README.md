@@ -3168,3 +3168,10 @@ Keras fit with a small 2D nnU-Net, reporting epoch 1 separately from the
 warm epoch median. A tiny local CPU fit (32 x 32, batch size 2) completed
 12 updates in each arm and produced identical losses. Use `--mixed-precision`
 for the T4 fit comparison.
+
+[Kaggle T4 v1](https://www.kaggle.com/code/ipythonx/medicai-native-2d-batch-augmentation/versions/1)
+stopped on the baseline arm when the audit counted 252 applied optimizer
+updates rather than 256 scheduled batches. Keras dynamic loss scaling can
+skip an update without skipping the batch. The audit now checks consumed
+batches separately and records applied and skipped updates per epoch. V1
+did not produce a paired GPU comparison.
