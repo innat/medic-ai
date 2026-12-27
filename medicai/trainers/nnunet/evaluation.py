@@ -55,11 +55,13 @@ def check_validation_source(item: ManifestItem, label_path: str, expected: dict 
         return record
     if not isinstance(expected, dict):
         raise ValueError(f"Validation case {item.case_id!r}: invalid saved source provenance.")
+
     for field in ("image_layout", "label_layout", "spacing"):
         if expected.get(field) != getattr(item, field):
             raise ValueError(f"Validation case {item.case_id!r}: source {field} changed.")
     if record["reference_sha256"] != expected.get("label_sha256"):
         raise ValueError(f"Validation case {item.case_id!r}: source label changed.")
+
     images = [hash_source_file(path) for path in item.images]
     if images != expected.get("image_sha256"):
         raise ValueError(f"Validation case {item.case_id!r}: source image files changed.")

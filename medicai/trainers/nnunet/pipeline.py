@@ -142,6 +142,7 @@ class nnUNetPipeline:
             raise TypeError("jax_fast_training must be a boolean.")
         if jax_fast_training and not intensity_augmentation:
             raise ValueError("jax_fast_training requires intensity_augmentation=True.")
+
         self._intensity_augmentation = intensity_augmentation
         self._jax_fast_training = jax_fast_training
         self.input_path = Path(input_path)
@@ -152,6 +153,7 @@ class nnUNetPipeline:
         )
         self.configuration = "3d_fullres"
         self._configuration_explicit = False
+
         if isinstance(trainer, type):
             if not issubclass(trainer, nnUNetTrainer):
                 raise TypeError("trainer must be nnUNetTrainer or one of its subclasses.")
@@ -160,6 +162,7 @@ class nnUNetPipeline:
                 "trainer must be an nnUNetTrainer subclass or a recipe instance "
                 "created without a model."
             )
+
         self._compiled_trainer = None
         self._compile_kwargs = {}
         self._trainer_class = trainer if isinstance(trainer, type) else type(trainer)
@@ -168,6 +171,7 @@ class nnUNetPipeline:
             and self._trainer_class.create_network is not nnUNetTrainer.create_network
         ):
             raise ValueError("jax_fast_training requires the built-in create_network hook.")
+
         self._trainer_recipe = trainer if isinstance(trainer, nnUNetTrainer) else None
         self.template_model = None
 
@@ -185,12 +189,14 @@ class nnUNetPipeline:
         """
         if not self.plan_path.is_file():
             raise FileNotFoundError(f"Plan not found: {self.plan_path}")
+
         plan = nnUNetPlan.from_json(self.plan_path)
         if configuration not in plan.configurations:
             raise ValueError(
                 f"Configuration {configuration!r} is not in the saved plan; "
                 f"available configurations: {', '.join(plan.configurations)}."
             )
+
         if configuration != self.configuration:
             self.configuration = configuration
             self.template_model = None
@@ -986,6 +992,7 @@ class nnUNetPipeline:
             selected_configuration = configuration or self.configuration
         if selected_configuration not in plan.configurations:
             raise ValueError(f"Configuration {selected_configuration!r} is not in the saved plan.")
+
         train_cfg = TrainingConfig(
             iters_per_epoch=_DEFAULT_STEPS_PER_EPOCH,
             checkpoint_dir=str(self.output_path),
@@ -998,6 +1005,7 @@ class nnUNetPipeline:
             num_threads=num_threads,
             seed=seed,
         )
+
         if fold < 0 or fold >= len(splits):
             raise ValueError(f"Requested fold {fold}, but only {len(splits)} splits exist.")
         split_key = "val" if split == "validation" else "train"
@@ -1062,6 +1070,7 @@ class nnUNetPipeline:
         if invalid_fit_args:
             names = ", ".join(sorted(invalid_fit_args))
             raise TypeError(f"{names} are managed by nnUNetPipeline.train().")
+
         if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
             raise ValueError("epochs must be a positive integer.")
         if isinstance(fold, bool) or not isinstance(fold, int) or fold < 0:

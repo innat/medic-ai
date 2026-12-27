@@ -178,6 +178,7 @@ def prepare_volume(
             or any(not np.isfinite(value) or value <= 0 for value in spacing)
         ):
             raise ValueError(f"Array spacing must contain {expected_rank} finite positive values.")
+
     images, source_spacing, shape, rank, affine = load_image_channels(
         paths,
         original_spacing_override=spacing,
@@ -189,6 +190,7 @@ def prepare_volume(
         )
     if rank == 3 and len(images) != len(paths):
         raise ValueError("Provide one 3D volume per planned modality.")
+
     cropped, _, bbox = crop_to_nonzero(np.stack(images, axis=-1), spatial_dims=rank)
     order = plan.transpose_forward
     planned_source_spacing = tuple(source_spacing[i] for i in order)
@@ -207,6 +209,7 @@ def prepare_volume(
         image_resampling=plan.image_resampling,
         normalization_version=plan.normalization_version,
     )
+
     axes = "HW" if rank == 2 else "DHW"
     array_order = (
         tuple(axes.index(axis) for axis in input_layout if axis != "C")

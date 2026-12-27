@@ -741,6 +741,7 @@ def process_item_helper(
                     }
         except Exception:
             pass
+
     preprocess_case(
         image_paths=[Path(p) for p in item.images],
         label_paths=item.labels,
@@ -813,6 +814,7 @@ def preprocess_dataset(
         raise ValueError("max_cases must be non-negative or None.")
     if num_workers is not None and num_workers < 1:
         raise ValueError("num_workers must be a positive integer or None.")
+
     items = manifest.items if max_cases is None else manifest.items[:max_cases]
 
     worker_fn = partial(

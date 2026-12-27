@@ -150,6 +150,7 @@ class nnUNetDataset:
                 raise ValueError(
                     f"Training case {case_file} has no 'label' array; nnU-Net training requires labels."
                 )
+
             image = np.array(archive["image"], dtype=np.float32, copy=True)
             label = np.array(archive["label"], copy=True)
             annotated_locations = (
@@ -157,6 +158,7 @@ class nnUNetDataset:
                 if self.ignore_class_ids and "annotated_locations" in archive
                 else None
             )
+
             mask = None
             if self._read_normalization_mask:
                 if "normalization_mask" not in archive:
@@ -164,6 +166,7 @@ class nnUNetDataset:
                         f"Case {case_file} has no normalization mask. "
                         "Run pipeline.preprocess() to refresh the cache."
                     )
+
                 mask = archive["normalization_mask"]
                 if mask.dtype != np.bool_ or mask.shape != image.shape[:-1]:
                     raise ValueError(f"Case {case_file} has an invalid normalization mask.")

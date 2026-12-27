@@ -96,6 +96,7 @@ class AugmentationPipeline:
         c = self.config
         if not (0.0 <= c.prob_rotation <= 1.0 and 0.0 <= c.prob_scale <= 1.0):
             raise ValueError("prob_rotation and prob_scale must be in [0, 1].")
+
         keys = ["image", "label"]
         if cascade:
             keys.append("previous_stage")
@@ -104,11 +105,13 @@ class AugmentationPipeline:
         )
         if self.normalization_mask_channels:
             keys.append("normalization_mask")
+
         categorical_ids = {}
         if label_ids is not None:
             categorical_ids["label"] = label_ids
         if cascade and previous_stage_ids is not None:
             categorical_ids["previous_stage"] = previous_stage_ids
+
         backend = keras.config.backend()
         if jit_compile is None:
             # TODO(release-cleanup): Revisit the JAX-only default when the shipped
@@ -122,6 +125,7 @@ class AugmentationPipeline:
             raise ValueError("patch_size must describe either a 2D or 3D spatial patch.")
         if self.spacing is not None and len(self.spacing) != spatial_rank:
             raise ValueError("spacing must have one value per spatial patch axis.")
+
         self.input_layout = "HWC" if spatial_rank == 2 else "DHWC"
         axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
         self.mirror_axes = validate_mirror_axes(axes, spatial_rank) if c.prob_mirror > 0 else ()
@@ -144,6 +148,7 @@ class AugmentationPipeline:
             ((1.0 - rotate) * scale, None, True),
             (rotate * scale, self.rotation_factor, True),
         )
+
         interpolation = {
             "image": "bilinear" if spatial_rank == 2 else "trilinear",
             "label": "nearest",
@@ -155,6 +160,7 @@ class AugmentationPipeline:
         if self.normalization_mask_channels:
             interpolation["normalization_mask"] = "nearest"
             fill_values["normalization_mask"] = 0.0
+
         # Keep generator state on the same device as the CPU patch tensors.
         self._uses_center_output = False
         with keras.device("cpu"):
@@ -181,6 +187,7 @@ class AugmentationPipeline:
                 )
                 affines.append(affine)
                 weights.append(weight)
+
             spatial = affines
             if affines and (len(affines) > 1 or affine_prob < 1.0):
                 choice_kwargs = dict(
@@ -207,6 +214,7 @@ class AugmentationPipeline:
                     spatial = [CenterAffineChoice(output_size=self.patch_size, **choice_kwargs)]
                 else:
                     spatial = [RandomChoice(**choice_kwargs)]
+
             flips = [
                 RandomFlip(
                     keys=keys,
@@ -217,6 +225,7 @@ class AugmentationPipeline:
                 )
                 for axis in self.mirror_axes
             ]
+
             intensity = []
             if c.intensity_augmentation:
                 intensity, stages = image_transforms(
@@ -225,6 +234,7 @@ class AugmentationPipeline:
                     self._low_resolution_ignored_axes(),
                     None if seed is None else seed + 2 * spatial_rank + 8,
                 )
+
             cascade_ops = []
             if cascade and spatial_rank == 3 and foreground_ids and c.prob_cascade_morphology:
                 cascade_ops.append(
@@ -247,6 +257,7 @@ class AugmentationPipeline:
                         seed=seed + 3 * spatial_rank + 17,
                     )
                 )
+
         self.intensity_recipe = None
         self.patch_transform = None
         if c.intensity_augmentation or cascade_ops:
@@ -256,6 +267,7 @@ class AugmentationPipeline:
             )
         else:
             self.transform = Compose([*spatial, *flips], jit_compile=jit_compile)
+
         if c.intensity_augmentation:
             self.intensity_recipe = {
                 "version": 1,
@@ -271,6 +283,7 @@ class AugmentationPipeline:
                 self.intensity_recipe["spatial_output"] = "center_window"
                 if shared_neighbor_vote:
                     self.intensity_recipe["label_vote"] = "shared_neighbors_v1"
+
         self._seed_variables = _collect_seed_variables((self.transform, self.patch_transform))
 
     def _patch_random_state(self, patch_key: tuple[int, int, int] | None):
@@ -279,6 +292,7 @@ class AugmentationPipeline:
             return nullcontext()
         if self.transform.jit_compile and keras.config.backend() != "jax":
             raise ValueError("Keyed nnU-Net augmentation requires eager mode outside JAX.")
+
         seed, batch_index, slot = patch_key
         rng = random.Random(f"nnunet-augmentation:{seed}:{batch_index}:{slot}")
         return keras.StatelessScope(
