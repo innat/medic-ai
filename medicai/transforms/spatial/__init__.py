@@ -1,3 +1,4 @@
+from medicai.transforms.spatial.center_crop import CenterCrop
 from medicai.transforms.spatial.crop_foreground import CropForeground
 from medicai.transforms.spatial.flip import Flip
 from medicai.transforms.spatial.orientation import Orientation

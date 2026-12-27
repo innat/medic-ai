@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import keras
 from keras import ops
 
-from medicai.transforms import Compose, RandomChoice, RandomFlip, TensorBundle
+from medicai.transforms import CenterCrop, Compose, RandomChoice, RandomFlip, TensorBundle
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
@@ -127,6 +127,7 @@ class AugmentationPipeline:
             raise ValueError("spacing must have one value per spatial patch axis.")
 
         self.input_layout = "HWC" if spatial_rank == 2 else "DHWC"
+        self._patch_crop = self._make_patch_crop(self.patch_size)
         axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
         self.mirror_axes = validate_mirror_axes(axes, spatial_rank) if c.prob_mirror > 0 else ()
 
@@ -393,6 +394,14 @@ class AugmentationPipeline:
             return transform._apply_with_barriers(TensorBundle(data)).data
         return transform(data).data
 
+    def _make_patch_crop(self, output_size: tuple[int, ...]) -> CenterCrop:
+        return CenterCrop(
+            keys=("image", "label", "normalization_mask", "previous_stage"),
+            crop_size=output_size,
+            input_layout=self.input_layout,
+            allow_missing_keys=True,
+        )
+
     def _apply_patch(
         self,
         image,
@@ -425,7 +434,12 @@ class AugmentationPipeline:
             raise ValueError("Center-output augmentation requires the planned output patch size.")
         patch = self._run_compose(self.transform, data, inline_jax)
         if not self._uses_center_output:
-            patch = {key: self._center_crop(tensor, output_size) for key, tensor in patch.items()}
+            crop = (
+                self._patch_crop
+                if output_size == self.patch_size
+                else self._make_patch_crop(output_size)
+            )
+            patch = crop(patch).data
         if self.patch_transform is not None:
             patch = self._run_compose(self.patch_transform, patch, inline_jax)
         image_result = patch["image"]
@@ -444,13 +458,3 @@ class AugmentationPipeline:
             prior = patch["previous_stage"]
             return image_result, transformed_label, ops.squeeze(ops.round(prior), axis=-1)
         return image_result, transformed_label
-
-    @staticmethod
-    def _center_crop(tensor, output_size):
-        spatial_rank = len(output_size)
-        input_shape = tuple(int(value) for value in tensor.shape[:spatial_rank])
-        starts = [(source - target) // 2 for source, target in zip(input_shape, output_size)]
-        slices = tuple(
-            slice(start, start + target) for start, target in zip(starts, output_size)
-        ) + (slice(None),)
-        return tensor[slices]

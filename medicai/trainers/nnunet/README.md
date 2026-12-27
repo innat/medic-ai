@@ -784,9 +784,11 @@ draws, shared with its label and mask. Slices sampled from 3D volumes, full 3D
 patches (including dummy-2D), and non-JAX backends use per-patch augmentation.
 Validation patches are not augmented.
 Rotation and scaling are selected independently per patch. If both are
-selected, one resampling pass applies the combined operation. If neither is
-selected, only flips and the final crop run. TensorFlow augmentation stays
-eager while the RandomAffine XLA path is not validated on released versions.
+selected, one resampling pass applies the combined operation. The standard
+path uses `CenterCrop` to return the enlarged image and label to the planned
+patch size. If neither is selected, only flips and the final crop run.
+TensorFlow augmentation stays eager while the RandomAffine XLA path is not
+validated on released versions.
 
 When JAX JIT and intensity augmentation are enabled for a supported
 `3d_fullres` plan, the spatial affine samples only the final patch's

@@ -52,6 +52,7 @@ for backend-specific compilation limitations and measurements.
 | `Rotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `Resize` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `SpatialCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
+| `CenterCrop` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomCropByPosNegLabel` | `HWC`, `DHWC` | ✓ | ✓ |
 | `RandomFlip` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
 | `RandomRotate90` | `HWC`, `DHWC`, `BHWC`, `BDHWC` | ✓ | ✓ |
@@ -89,6 +90,8 @@ contexts:
 
 ```{eval-rst}
 .. autoclass:: medicai.transforms.SpatialCrop
+
+.. autoclass:: medicai.transforms.CenterCrop
 
 .. autoclass:: medicai.transforms.Flip
 

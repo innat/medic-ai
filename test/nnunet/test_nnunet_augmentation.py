@@ -184,6 +184,31 @@ def test_fixed_scale_samples_the_expected_centered_coordinate_grid(
     np.testing.assert_array_equal(actual_label, label[nearest_indices])
 
 
+@pytest.mark.parametrize(
+    ("shape", "target", "window"),
+    [
+        pytest.param((8, 7), (3, 4), np.s_[2:5, 1:5], id="2d"),
+        pytest.param((6, 8, 7), (3, 3, 4), np.s_[1:4, 2:5, 1:5], id="3d"),
+    ],
+)
+def test_custom_center_crop_preserves_patch_alignment(shape, target, window):
+    label = np.arange(np.prod(shape), dtype=np.int32).reshape(shape)
+    prior = label + 1
+    augment = AugmentationPipeline(
+        AugmentationConfig(prob_rotation=0, prob_scale=0, prob_mirror=0),
+        patch_size=shape,
+        jit_compile=False,
+    )
+
+    image_patch, label_patch, prior_patch = augment(
+        label[..., None], label, patch_size=target, previous_stage=prior
+    )
+
+    np.testing.assert_array_equal(ops.convert_to_numpy(image_patch), label[window][..., None])
+    np.testing.assert_array_equal(ops.convert_to_numpy(label_patch), label[window])
+    np.testing.assert_array_equal(ops.convert_to_numpy(prior_patch), prior[window])
+
+
 @pytest.mark.parametrize("shape", [(5, 5), (5, 5, 5)], ids=["2d", "3d"])
 def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape):
     rank = len(shape)
