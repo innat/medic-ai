@@ -2,6 +2,8 @@ import pytest
 
 from benchmarks import kaggle_ct_cascade, nnunet_ct_cascade
 from medicai.trainers.nnunet.training.specs import clone_callbacks
+from medicai.trainers.nnunet.transforms import AugmentationConfig
+from medicai.trainers.nnunet.transforms.random.random_intensity import image_transforms
 from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 
@@ -41,6 +43,23 @@ def test_capacity_fit_records_epochs_after_pipeline_callback_cloning():
     result = nnunet_ct_cascade._train_fold(Pipeline(), 0, None, planned=True)
     assert result["steps_per_epoch"] == 4
     assert len(result["epoch_wall_seconds"]) == 3
+
+
+@pytest.mark.unit
+def test_capacity_fit_checks_saved_intensity_recipe():
+    _, stages = image_transforms(AugmentationConfig(intensity_augmentation=True), "DHWC", (), 42)
+    recipe = {"stages": stages}
+    metadata = {"intensity_augmentation": recipe}
+    assert nnunet_ct_cascade._verified_intensity_recipe(metadata, True) == recipe
+    assert nnunet_ct_cascade._verified_intensity_recipe({}, False) is None
+    with pytest.raises(ValueError, match="full built-in intensity recipe"):
+        nnunet_ct_cascade._verified_intensity_recipe({}, True)
+    with pytest.raises(ValueError, match="full built-in intensity recipe"):
+        nnunet_ct_cascade._verified_intensity_recipe(
+            {"intensity_augmentation": {"stages": stages[::-1]}}, True
+        )
+    with pytest.raises(ValueError, match="spatial-only fit"):
+        nnunet_ct_cascade._verified_intensity_recipe(metadata, False)
 
 
 @pytest.mark.unit

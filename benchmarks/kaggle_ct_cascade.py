@@ -142,7 +142,12 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
         raise subprocess.CalledProcessError(child.returncode, command)
 
 
-def main(runner: Path | None = None, protocol_revision: str | None = None) -> None:
+def main(
+    runner: Path | None = None,
+    protocol_revision: str | None = None,
+    *,
+    intensity_augmentation: bool = False,
+) -> None:
     """Run audited inputs, gating each model's fit on its augmented batch probe."""
     mounts = list(Path("/kaggle/input").rglob("ct_inputs.json"))
     if len(mounts) != 1:
@@ -158,6 +163,7 @@ def main(runner: Path | None = None, protocol_revision: str | None = None) -> No
         "protocol_revision": protocol_revision,
         "runner_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
         "plan_mode": "unmodified",
+        "intensity_augmentation": intensity_augmentation,
         "stages": {stage: {"status": "not_started"} for stage in _STAGES},
     }
     _save_report(report, output)
@@ -173,6 +179,8 @@ def main(runner: Path | None = None, protocol_revision: str | None = None) -> No
     pip = [sys.executable, "-m", "pip"]
     subprocess.run([*pip, "uninstall", "-y", "jax-cuda13-plugin", "jax-cuda13-pjrt"], check=True)
     wheel = bundle / inputs["wheel"]
+    report["wheel_sha256"] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    _save_report(report, output)
     subprocess.run(
         [
             *pip,
@@ -214,6 +222,8 @@ def main(runner: Path | None = None, protocol_revision: str | None = None) -> No
         cmd = [sys.executable, str(script), stage, "--work-dir", str(work_dir)]
         if stage == "prepare":
             cmd += ["--manifest", str(manifest_path), "--audit-dir", str(bundle), "--planned"]
+            if intensity_augmentation:
+                cmd.append("--intensity-augmentation")
         _run_stage(stage, cmd, output, report)
         filename = "training_report.json" if stage == "fit-cascade" else f"{stage}_report.json"
         report["stages"][stage]["result"] = json.loads((work_dir / filename).read_text())

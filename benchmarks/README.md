@@ -127,6 +127,13 @@ and 14.65 GiB RSS respectively, with about 9.14 GiB sampled total GPU memory
 use in both. Cache-free prediction restored the source NIfTI shape and affine.
 Full-intensity augmentation and the local CPU OOM remain separate checks.
 
+To test full-intensity capacity on the same plan, add
+`--intensity-augmentation` to `prepare --planned`. The loader probes and both
+fits use the saved setting. Each fit checks that its training provenance
+contains all seven image-only stages in order before reporting success. The
+Kaggle entry point accepts the corresponding `intensity_augmentation=True`
+keyword; changing this option does not change preprocessing or inference.
+
 ## How to run
 
 **Option 1**: `cli`

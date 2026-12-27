@@ -31,6 +31,15 @@ _LOWRES = "3d_lowres"
 _FULLRES = "3d_fullres"
 _CASCADE = "3d_cascade_fullres"
 _SMOKE_PATCH = [48, 96, 96]
+_INTENSITY_STAGES = (
+    "gaussian_noise",
+    "gaussian_blur",
+    "brightness",
+    "contrast",
+    "low_resolution",
+    "inverted_gamma",
+    "gamma",
+)
 
 
 def _empty_workspace(path: Path) -> None:
@@ -103,6 +112,7 @@ def _prepare(
     *,
     native_patch: bool = False,
     planned: bool = False,
+    intensity_augmentation: bool = False,
 ) -> dict:
     source = DatasetManifest.from_json(manifest_path)
     case_ids = [case.id for case in source.cases]
@@ -155,6 +165,7 @@ def _prepare(
         "predict_image": unseen.image_paths[0],
         "native_patch": native_patch,
         "planned": planned,
+        "intensity_augmentation": intensity_augmentation,
         "audited_patch_sizes": native_patches,
         "patch_sizes": {name: plan.configurations[name].patch_size for name in (_LOWRES, _CASCADE)},
         "networks": {
@@ -176,7 +187,8 @@ def _folds(case_ids: list[str]) -> CrossValidationConfig:
 def _probe(work_dir: Path, configuration: str = _LOWRES) -> dict:
     """Check one augmented batch without building a model."""
     setup = load_json(work_dir / "prepare_report.json")
-    pipeline = nnUNetPipeline(work_dir)
+    enabled = setup["intensity_augmentation"]
+    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
     keras.utils.set_random_seed(42)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     config = plan.get_configuration(configuration)
@@ -199,7 +211,13 @@ def _probe(work_dir: Path, configuration: str = _LOWRES) -> dict:
     assert targets["final"].shape == (*image.shape[:-1], 1)
     if is_cascade:
         assert np.isin(image[..., 1], (0, 1)).all()
-    return {"configuration": configuration, "fold": 0, "shape": list(image.shape), "finite": True}
+    return {
+        "configuration": configuration,
+        "fold": 0,
+        "shape": list(image.shape),
+        "finite": True,
+        "intensity_augmentation": enabled,
+    }
 
 
 def _training_setup(work_dir: Path) -> dict:
@@ -210,19 +228,41 @@ def _training_setup(work_dir: Path) -> dict:
     return setup
 
 
+def _verified_intensity_recipe(run_metadata: dict, enabled: bool) -> dict | None:
+    recipe = run_metadata.get("intensity_augmentation")
+    if enabled:
+        if (
+            recipe is None
+            or tuple(stage["transform"] for stage in recipe["stages"]) != _INTENSITY_STAGES
+        ):
+            raise ValueError("Fit did not record the full built-in intensity recipe in order.")
+    elif recipe is not None:
+        raise ValueError("The spatial-only fit unexpectedly recorded an intensity recipe.")
+    return recipe
+
+
 def _fit_lowres(work_dir: Path) -> dict:
     setup = _training_setup(work_dir)
     if setup["native_patch"] and not (work_dir / "probe_report.json").is_file():
         raise ValueError(
             "Run the augmented-batch probe successfully before training native patches."
         )
-    pipeline = nnUNetPipeline(work_dir)
+    enabled = setup["intensity_augmentation"]
+    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
     cv = _folds(setup["train_cases"])
     pipeline.set_configuration(_LOWRES)
     pipeline.compile(jit_compile=keras.config.backend() == "jax")
+    output = pipeline.output_path / plan.dataset_name / plan.network_type / _LOWRES
+    folds = []
+    for fold in range(2):
+        fit = _train_fold(pipeline, fold, cv, planned=setup["planned"])
+        metadata = load_json(output / f"fold_{fold}/training_run.json")["run_metadata"]
+        fit["intensity_recipe"] = _verified_intensity_recipe(metadata, enabled)
+        folds.append(fit)
     return {
         "precision": keras.mixed_precision.global_policy().name,
-        "folds": [_train_fold(pipeline, fold, cv, planned=setup["planned"]) for fold in range(2)],
+        "folds": folds,
     }
 
 
@@ -251,7 +291,8 @@ def _fit_cascade(work_dir: Path, handoff: dict) -> dict:
     setup = _training_setup(work_dir)
     if setup["planned"] and not (work_dir / "probe-cascade_report.json").is_file():
         raise ValueError("Run the augmented cascade batch probe before fitting the cascade.")
-    pipeline = nnUNetPipeline(work_dir)
+    enabled = setup["intensity_augmentation"]
+    pipeline = nnUNetPipeline(work_dir, intensity_augmentation=enabled)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     pipeline.set_configuration(_CASCADE)
     if not setup["planned"]:
@@ -262,9 +303,9 @@ def _fit_cascade(work_dir: Path, handoff: dict) -> dict:
     pipeline.compile(jit_compile=keras.config.backend() == "jax")
     fit = _train_fold(pipeline, 0, None, planned=setup["planned"])
     output = pipeline.output_path / plan.dataset_name / plan.network_type
-    dependency = load_json(output / _CASCADE / "fold_0/training_run.json")["run_metadata"][
-        "cascade"
-    ]
+    metadata = load_json(output / _CASCADE / "fold_0/training_run.json")["run_metadata"]
+    fit["intensity_recipe"] = _verified_intensity_recipe(metadata, enabled)
+    dependency = metadata["cascade"]
     assert dependency["splits"] == handoff["splits"]
     for fold in range(2):
         weights = output / _LOWRES / f"fold_{fold}/final_model.weights.h5"
@@ -360,10 +401,17 @@ def main() -> None:
     parser.add_argument(
         "--planned", action="store_true", help="Keep the audited patch, network and batch size."
     )
+    parser.add_argument(
+        "--intensity-augmentation",
+        action="store_true",
+        help="Use the full image-only training recipe instead of the spatial-only baseline.",
+    )
     args = parser.parse_args()
     work_dir = args.work_dir.resolve()
     if (args.native_patch or args.planned) and args.stage != "prepare":
         parser.error("--native-patch and --planned are only supported in prepare mode.")
+    if args.intensity_augmentation and args.stage not in {"train", "prepare"}:
+        parser.error("--intensity-augmentation must be set in train or prepare mode.")
     report_name = f"{args.stage}_report.json"
     if args.stage in {"train", "prepare"}:
         if args.manifest is None or args.audit_dir is None:
@@ -375,6 +423,7 @@ def main() -> None:
             args.cache_from,
             native_patch=args.native_patch or args.planned,
             planned=args.planned,
+            intensity_augmentation=args.intensity_augmentation,
         )
         if args.stage == "train":
             save_json(result, work_dir / "prepare_report.json")
