@@ -89,7 +89,6 @@ from medicai.trainers.nnunet.utils.config import (
 )
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
-    infer_spatial_dims,
     load_medical_image,
     normalize_layout_and_spacing,
     save_npz,
@@ -320,14 +319,8 @@ class nnUNetPipeline:
             if missing_images:
                 errors.append(f"Case {item.case_id}: missing image file(s): {missing_images}.")
                 continue
-            label_paths = (
-                (item.labels if isinstance(item.labels, list) else [item.labels])
-                if item.labels is not None
-                else []
-            )
-            missing_labels = [path for path in label_paths if not Path(path).is_file()]
-            if missing_labels:
-                errors.append(f"Case {item.case_id}: missing label file(s): {missing_labels}.")
+            if not Path(item.label).is_file():
+                errors.append(f"Case {item.case_id}: missing label file: {item.label}.")
                 continue
 
             try:
@@ -341,7 +334,7 @@ class nnUNetPipeline:
                 ):
                     raise ValueError("Native 2D image channels must match TaskSpec.modalities.")
                 validate_label_alignment(
-                    label_paths=item.labels,
+                    label_path=item.label,
                     image_shape=shape,
                     image_affine=affine,
                     spatial_dims=spatial_dims,
@@ -354,35 +347,28 @@ class nnUNetPipeline:
                 continue
 
             try:
-                actual_label_ids = set()
-                case_label_counts = {}
-                for label_path in label_paths:
-                    label, _, _, label_spacing = load_medical_image(label_path)
-                    label_dims = infer_spatial_dims(
-                        label,
-                        spacing=item.spacing if item.spacing is not None else label_spacing,
-                        is_3d=spatial_dims == 3,
-                    )
-                    label, _ = normalize_layout_and_spacing(
-                        label,
-                        label_dims,
-                        spacing=item.spacing if item.spacing is not None else label_spacing,
-                        layout=item.label_layout or manifest.label_layout,
-                    )
-                    label = collapse_single_channel(label, label_dims)
-                    if not np.issubdtype(label.dtype, np.number) or not np.all(np.isfinite(label)):
-                        raise ValueError("label values must be finite numeric values.")
-                    if not np.all(label == np.floor(label)):
-                        raise ValueError("categorical label maps must contain integer-valued IDs.")
-                    label_ids, label_counts = np.unique(label, return_counts=True)
-                    actual_label_ids.update(label_ids.astype(np.int64).tolist())
-                    for label_id, count in zip(label_ids, label_counts):
-                        key = int(label_id)
-                        case_label_counts[key] = case_label_counts.get(key, 0) + int(count)
+                label, _, _, label_spacing = load_medical_image(item.label)
+                label, _ = normalize_layout_and_spacing(
+                    label,
+                    spatial_dims,
+                    spacing=item.spacing if item.spacing is not None else label_spacing,
+                    layout=item.label_layout or manifest.label_layout,
+                )
+                label = collapse_single_channel(label, spatial_dims)
+                if not np.issubdtype(label.dtype, np.number) or not np.all(np.isfinite(label)):
+                    raise ValueError("label values must be finite numeric values.")
+                if not np.all(label == np.floor(label)):
+                    raise ValueError("categorical label maps must contain integer-valued IDs.")
+                label_ids, label_counts = np.unique(label, return_counts=True)
+                case_label_counts = {
+                    int(label_id): int(count)
+                    for label_id, count in zip(label_ids, label_counts, strict=True)
+                }
+                actual_label_ids = set(case_label_counts)
                 unexpected = sorted(actual_label_ids - allowed_label_ids)
                 if unexpected:
                     errors.append(
-                        f"Case {item.case_id}: label {item.labels} contains undeclared "
+                        f"Case {item.case_id}: label {item.label} contains undeclared "
                         f"label ID(s) {unexpected}; declared IDs are "
                         f"{sorted(allowed_label_ids)}."
                     )
@@ -478,7 +464,7 @@ class nnUNetPipeline:
         source_signature = fingerprint_source_signature(manifest)
         if source_signature is not None and self.fingerprint_path.is_file():
             saved = DatasetFingerprint.from_json(self.fingerprint_path)
-            if saved.source_signature == source_signature:
+            if saved.source_signature == source_signature and saved.task_type == manifest.task_type:
                 return saved
 
         fingerprint = self._analyzed_fingerprint
@@ -486,6 +472,7 @@ class nnUNetPipeline:
             source_signature is None
             or fingerprint is None
             or fingerprint.source_signature != source_signature
+            or fingerprint.task_type != manifest.task_type
         ):
             report = self._analyze_manifest(manifest, source_signature)
             report.raise_if_errors()
@@ -544,9 +531,6 @@ class nnUNetPipeline:
         # discovery is available across GPU, TPU, and other accelerators.
         planner_instance = planner_class(fingerprint=fp, image_resampling=image_resampling)
         plan = planner_instance.plan()
-        # Region targets use multiple sigmoid channels internally, but remain
-        # a distinct public task contract from independent multi-label data.
-        plan.task_type = manifest.task.task_type
         plan.regions = manifest.task.regions
         plan.regions_class_order = manifest.task.regions_class_order
         if {_LOWRES, _FULLRES} <= plan.configurations.keys():

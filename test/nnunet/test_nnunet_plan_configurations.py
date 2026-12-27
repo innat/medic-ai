@@ -41,7 +41,7 @@ def test_plan_rejects_unknown_configuration_with_available_choices():
         (
             [20, 320, 320],
             [3.6, 0.625, 0.625],
-            "multi-class",
+            "multi_class",
             3,
             [320, 320],
             [20, 320, 256],

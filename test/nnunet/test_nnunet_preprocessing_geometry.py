@@ -199,7 +199,7 @@ def test_label_must_match_image_shape_and_nifti_affine(monkeypatch):
 
     with pytest.raises(ValueError, match="does not share the image NIfTI affine"):
         preprocessing.validate_label_alignment(
-            label_paths="label.nii.gz",
+            label_path="label.nii.gz",
             image_shape=[4, 5, 6],
             image_affine=image_affine,
             spatial_dims=3,
@@ -213,12 +213,22 @@ def test_label_must_match_image_shape_and_nifti_affine(monkeypatch):
             lambda _: _loaded(np.zeros((4, 5, 7), dtype=np.float32), image_affine),
         )
         preprocessing.validate_label_alignment(
-            label_paths="label.nii.gz",
+            label_path="label.nii.gz",
             image_shape=[4, 5, 6],
             image_affine=image_affine,
             spatial_dims=3,
             original_spacing=[1, 1, 1],
             label_layout="DHW",
+        )
+
+
+def test_3d_label_rejects_multiple_mask_channels(monkeypatch):
+    label = np.zeros((4, 5, 6, 2), dtype=np.int16)
+    monkeypatch.setattr(preprocessing, "load_medical_image", lambda _: _loaded(label))
+
+    with pytest.raises(ValueError, match="one categorical ID per voxel"):
+        preprocessing.validate_label_alignment(
+            "label.npy", [4, 5, 6], None, 3, (1, 1, 1), label_layout="DHWC"
         )
 
 
@@ -231,7 +241,7 @@ def test_label_spacing_uses_its_own_axis_order(monkeypatch):
     )
 
     preprocessing.validate_label_alignment(
-        label_paths="label.tif",
+        label_path="label.tif",
         image_shape=[4, 2, 3],  # canonical DHW
         image_affine=None,
         spatial_dims=3,

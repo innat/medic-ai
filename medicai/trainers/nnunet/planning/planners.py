@@ -170,7 +170,7 @@ def patch_activation_count(
 
 
 def resolve_output_activation(task_type: str) -> str:
-    if task_type in {"binary", "multi-label", "region_based"}:
+    if task_type in {"binary", "region_based"}:
         return "sigmoid"
     return "softmax"
 

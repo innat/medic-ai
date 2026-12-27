@@ -9,24 +9,20 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-_TASK_ALIASES = {
-    "binary": "binary",
-    "multi_class": "multi_class",
-    "region_based": "region_based",
-}
+_TASK_TYPES = ("binary", "multi_class", "region_based")
 _SPATIAL_AXES = {"HW", "DHW"}
 _LAYOUT_KEYS = {"image", "label"}
 _ARRAY_SUFFIXES = (".npy", ".tif", ".tiff")
 
 
 def canonical_task_type(value: str) -> str:
-    try:
-        return _TASK_ALIASES[value]
-    except (KeyError, TypeError) as exc:
+    """Validate and return the declared segmentation task type."""
+    if not isinstance(value, str) or value not in _TASK_TYPES:
         raise ValueError(
             f"Unsupported task_type {value!r}; choose from "
             "'binary', 'multi_class', or 'region_based'."
-        ) from exc
+        )
+    return value
 
 
 def layout_spatial_dims(layout: str | None, *, field_name: str) -> int | None:
@@ -266,7 +262,7 @@ class CaseRecord:
             self.image = [str(path) for path in self.image]
         else:
             self.image = str(self.image)
-        if isinstance(self.label, (dict, list)):
+        if isinstance(self.label, (dict, list, tuple)):
             raise ValueError("CaseRecord.label must be one categorical label-map path.")
         self.label = str(self.label)
         if self.spacing is not None:
@@ -308,15 +304,10 @@ class ManifestItem:
 
     case_id: str
     images: list[str]
-    labels: str | list[str] | None = None
+    label: str
     spacing: list[float] | None = None
-    task_type: str | None = None
     image_layout: str | None = None
     label_layout: str | None = None
-    label_output: str | None = None
-    regions: list[list[int]] | None = None
-    meta: dict[str, Any] = field(default_factory=dict)
-    label_names: list[str] | None = None
 
 
 def tiff_sidecar(image_path: str) -> Path:
@@ -376,9 +367,7 @@ class DatasetManifest:
 
     @property
     def task_type(self) -> str:
-        return {
-            "multi_class": "multi-class",
-        }.get(self.task.task_type, self.task.task_type)
+        return self.task.task_type
 
     @property
     def ignore_class_ids(self) -> list[int]:
@@ -429,12 +418,6 @@ class DatasetManifest:
         if len(ranks) > 1:
             raise ValueError("All cases in one dataset must use the same spatial rank.")
         return next(iter(ranks)) if ranks else 3
-
-    @property
-    def label_output(self) -> str:
-        if self.task.task_type == "region_based":
-            return "regions"
-        return "auto"
 
     @property
     def regions(self) -> list[list[int]]:
@@ -536,24 +519,13 @@ class DatasetManifest:
     def _adapt_case(
         self, case: CaseRecord, image_layout: str | None, label_layout: str | None
     ) -> ManifestItem:
-        task_type = self.task.task_type
-        if task_type == "region_based":
-            internal_task = "multi-label"
-            label_output = "regions"
-        else:
-            internal_task = self.task_type
-            label_output = "auto"
         return ManifestItem(
             case_id=case.id,
             images=case.image_paths,
-            labels=case.label,
+            label=case.label,
             spacing=list(case.spacing) if case.spacing is not None else None,
-            task_type=internal_task,
             image_layout=image_layout,
             label_layout=label_layout,
-            label_output=label_output,
-            regions=self.regions if task_type == "region_based" else None,
-            meta=case.meta,
         )
 
     @classmethod

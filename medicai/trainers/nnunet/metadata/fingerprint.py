@@ -9,6 +9,7 @@ from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.preprocessing import (
     hash_source_file,
     load_image_channels,
+    require_categorical_label,
 )
 from medicai.trainers.nnunet.transforms.intensity.normalization import (
     compute_intensity_stats,
@@ -16,13 +17,7 @@ from medicai.trainers.nnunet.transforms.intensity.normalization import (
 )
 from medicai.trainers.nnunet.transforms.spatial.crop_foreground import compute_nonzero_bbox
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
-from medicai.trainers.nnunet.utils.io import (
-    collapse_single_channel,
-    get_spatial_shape,
-    infer_spatial_dims,
-    load_medical_image,
-    normalize_layout,
-)
+from medicai.trainers.nnunet.utils.io import load_medical_image, normalize_layout
 
 _FINGERPRINT_SOURCE_VERSION = 4
 _INTENSITY_SAMPLES_PER_CASE = 10_000
@@ -34,8 +29,7 @@ def fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
     paths = set()
     for item in manifest.items:
         paths.update(item.images)
-        labels = item.labels if isinstance(item.labels, list) else [item.labels]
-        paths.update(path for path in labels if path is not None)
+        paths.add(item.label)
     try:
         hashes = {path: hash_source_file(path) for path in sorted(paths)}
     except OSError:
@@ -47,105 +41,6 @@ def fingerprint_source_signature(manifest: DatasetManifest) -> str | None:
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def resolve_output_channels(task_type, class_names, target_class_ids):
-    if task_type == "binary":
-        return 1
-    if task_type == "multi-label":
-        if target_class_ids:
-            return len(target_class_ids)
-        return max(1, len(class_names) - 1)
-    return len(class_names)
-
-
-def resolve_regions(item, manifest):
-    return item.regions or manifest.regions
-
-
-def resolve_multilabel_output_channels(item, manifest):
-    if (item.label_output or manifest.label_output) == "regions":
-        return len(resolve_regions(item, manifest))
-    target_class_ids = manifest.target_class_ids
-    if target_class_ids:
-        return len(target_class_ids)
-    return max(1, len(manifest.class_names) - 1)
-
-
-def collect_multilabel_class_stats(item, manifest, spatial_dims, target_class_ids):
-    if item.labels is None:
-        return {}, 0
-
-    item_label_output = item.label_output or manifest.label_output
-    label_layout = item.label_layout or manifest.label_layout
-    counts = {}
-    total_voxels = 0
-
-    label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
-    if item_label_output == "regions":
-        label_data, _, _, label_spacing = load_medical_image(
-            label_paths[0],
-        )
-        label_dims = infer_spatial_dims(
-            label_data, spacing=item.spacing or label_spacing, is_3d=(manifest.spatial_dims == 3)
-        )
-        label_data = normalize_layout(
-            label_data,
-            label_dims,
-            layout=label_layout,
-        )
-        label_data = collapse_single_channel(label_data, label_dims)
-        regions = resolve_regions(item, manifest)
-        for region_idx, class_ids in enumerate(regions, start=1):
-            region_mask = np.isin(label_data.astype(np.int64), class_ids)
-            counts[region_idx] = int(region_mask.sum())
-        total_voxels = int(np.prod(get_spatial_shape(label_data, label_dims)))
-        return counts, total_voxels
-
-    if len(label_paths) == 1:
-        label_data, _, _, label_spacing = load_medical_image(
-            label_paths[0],
-        )
-        label_dims = infer_spatial_dims(
-            label_data, spacing=item.spacing or label_spacing, is_3d=(manifest.spatial_dims == 3)
-        )
-        label_dims = max(label_dims, spatial_dims)
-        label_data = normalize_layout(
-            label_data,
-            label_dims,
-            layout=label_layout,
-        )
-        label_data = collapse_single_channel(label_data, label_dims)
-        class_ids = (
-            list(target_class_ids)
-            if target_class_ids
-            else list(range(1, int(label_data.max()) + 1))
-        )
-        for class_id in class_ids:
-            counts[class_id] = int((label_data == class_id).sum())
-        total_voxels = int(np.prod(get_spatial_shape(label_data, label_dims)))
-        return counts, total_voxels
-
-    class_ids = list(target_class_ids) if target_class_ids else list(range(1, len(label_paths) + 1))
-    for class_id, label_path in zip(class_ids, label_paths, strict=True):
-        label_data, _, _, label_spacing = load_medical_image(
-            label_path,
-        )
-        label_dims = infer_spatial_dims(
-            label_data, spacing=label_spacing, is_3d=(manifest.spatial_dims == 3)
-        )
-        label_dims = max(label_dims, spatial_dims)
-        label_data = normalize_layout(
-            label_data,
-            label_dims,
-            layout=label_layout,
-        )
-        label_data = collapse_single_channel(label_data, label_dims)
-        counts[class_id] = counts.get(class_id, 0) + int((label_data > 0).sum())
-        if total_voxels == 0:
-            total_voxels = int(np.prod(get_spatial_shape(label_data, label_dims)))
-
-    return counts, total_voxels
 
 
 def fingerprint_dataset(
@@ -160,7 +55,7 @@ def fingerprint_dataset(
 
     modalities = manifest.modalities
     class_names = manifest.class_names
-    manifest_task_type = manifest.task_type
+    task_type = manifest.task_type
     ignore_class_ids = manifest.ignore_class_ids
     target_class_ids = manifest.target_class_ids
 
@@ -171,25 +66,14 @@ def fingerprint_dataset(
     if not items:
         raise FileNotFoundError("No labeled training cases resolved inside manifest.")
 
-    # Keep the declared public task type in the fingerprint. Region targets are
-    # represented as channels downstream, but are not independent multilabel data.
-    task_type = (
-        manifest_task_type
-        if manifest_task_type == "region_based"
-        else items[0].task_type or manifest_task_type
-    )
-
     dataset_name = dataset_name or manifest.dataset_name
     n_classes = len(class_names)
-    if task_type == "multi-label":
-        output_channels = resolve_multilabel_output_channels(items[0], manifest)
-    elif task_type == "region_based":
-        region_definitions = resolve_regions(items[0], manifest)
-        if not region_definitions:
-            raise ValueError("Region-based tasks require at least one region definition.")
-        output_channels = len(region_definitions)
+    if task_type == "region_based":
+        output_channels = len(manifest.regions)
+    elif task_type == "binary":
+        output_channels = 1
     else:
-        output_channels = resolve_output_channels(task_type, class_names, target_class_ids)
+        output_channels = n_classes
 
     spacings = []
     sizes = []
@@ -236,60 +120,24 @@ def fingerprint_dataset(
             case_spatial_dims if spatial_dims is None else max(spatial_dims, case_spatial_dims)
         )
 
-        # 3. Load labels early to get foreground mask
-        foreground_mask = None
+        # Every task samples intensities from a single categorical label map.
+        label_data, _, _, _ = load_medical_image(item.label)
+        label_data = normalize_layout(
+            label_data, case_spatial_dims, layout=item.label_layout or manifest.label_layout
+        )
+        cropped_label = require_categorical_label(label_data, case_spatial_dims, item.label)[bbox]
+        foreground_mask = cropped_label > 0
         ct_mask = None
-        if item.labels is not None:
-            if task_type == "multi-label":
-                # For intensity stats, we just need ANY foreground
-                # (This part is simplified vs collect_multilabel_class_stats to avoid double-loading)
-                label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
-                combined_mask = None
-                for lp in label_paths:
-                    ld, _, _, ls = load_medical_image(lp)
-                    ld_dims = infer_spatial_dims(ld, spacing=ls, is_3d=(manifest.spatial_dims == 3))
-                    ld = normalize_layout(
-                        ld, ld_dims, layout=item.label_layout or manifest.label_layout
-                    )
-                    ld = collapse_single_channel(ld, ld_dims)
-                    m = ld[bbox] > 0
-                    combined_mask = m if combined_mask is None else (combined_mask | m)
-                foreground_mask = combined_mask
-                ct_mask = combined_mask if has_ct else None
+        if has_ct:
+            ct_mask = foreground_mask
+            if ignore_class_ids:
+                ct_mask = ct_mask & ~np.isin(cropped_label, ignore_class_ids)
 
-                # Still need counts for JSON
-                multilabel_counts, case_total = collect_multilabel_class_stats(
-                    item, manifest, case_spatial_dims, target_class_ids
-                )
-                for class_id, count in multilabel_counts.items():
-                    if class_id < len(class_names):
-                        class_voxel_counts[class_id] += count
-                total_voxels += case_total
-            else:
-                label_path = item.labels[0] if isinstance(item.labels, list) else item.labels
-                label_data, _, _, label_spacing = load_medical_image(label_path)
-                label_dims = infer_spatial_dims(
-                    label_data,
-                    spacing=item.spacing or label_spacing,
-                    is_3d=(manifest.spatial_dims == 3),
-                )
-                label_data = normalize_layout(
-                    label_data, label_dims, layout=item.label_layout or manifest.label_layout
-                )
-                label_data = collapse_single_channel(label_data, label_dims)
-
-                cropped_label = label_data[bbox]
-                foreground_mask = cropped_label > 0
-                if has_ct:
-                    ct_mask = foreground_mask
-                    if ignore_class_ids:
-                        ct_mask = ct_mask & ~np.isin(cropped_label, ignore_class_ids)
-
-                unique, counts = np.unique(cropped_label.astype(np.int64), return_counts=True)
-                for val, count in zip(unique, counts):
-                    if int(val) in class_voxel_counts:
-                        class_voxel_counts[int(val)] += int(count)
-                total_voxels += int(np.prod(cropped_shape))
+        unique, counts = np.unique(cropped_label.astype(np.int64), return_counts=True)
+        for val, count in zip(unique, counts):
+            if int(val) in class_voxel_counts:
+                class_voxel_counts[int(val)] += int(count)
+        total_voxels += int(np.prod(cropped_shape))
 
         # Keep CT case weighting independent of foreground size. Consume draws
         # in channel order, as upstream does, even when only some channels are CT.

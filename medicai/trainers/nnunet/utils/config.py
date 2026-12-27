@@ -70,7 +70,7 @@ class DatasetFingerprint:
         anisotropy_ratio=1.0,
         is_anisotropic=False,
         image_type="CT",
-        task_type="multi-class",
+        task_type="multi_class",
         ignore_class_ids=None,
         target_class_ids=None,
         output_channels=None,
@@ -120,10 +120,6 @@ class DatasetFingerprint:
     def _default_output_channels(self):
         if self.task_type == "binary":
             return 1
-        if self.task_type == "multi-label":
-            if self.target_class_ids:
-                return len(self.target_class_ids)
-            return max(1, len(self.class_names) - 1)
         return self.n_classes
 
     def to_dict(self):
@@ -246,7 +242,7 @@ class PreprocessedCaseProperties:
         image_files,
         label_file=None,
         class_locations=None,
-        item_type="multi-class",
+        item_type="multi_class",
         spatial_dims=3,
         source_affine=None,
         source_layout=None,
@@ -343,7 +339,7 @@ class nnUNetPlan:
         normalization_schemes=None,
         splits_file="splits_final.json",
         preprocessed_properties_dirname="properties",
-        task_type="multi-class",
+        task_type="multi_class",
         ignore_class_ids=None,
         target_class_ids=None,
         output_channels=None,

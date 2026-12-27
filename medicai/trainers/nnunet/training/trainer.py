@@ -6,7 +6,8 @@ from typing import Any
 
 import keras
 
-from medicai.losses import BinaryDiceCELoss, SparseDiceCELoss
+from medicai.losses import SparseDiceCELoss
+from medicai.trainers.nnunet.metadata.manifest import canonical_task_type
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import BestCheckpoint, read_backup_epoch
@@ -116,7 +117,7 @@ class nnUNetTrainer:
         # Resolve network config for this configuration
         self.net_cfg = plan.configurations.get(configuration)
         self.n_classes = self.net_cfg.n_classes if self.net_cfg else 2
-        self.task_type = getattr(plan, "task_type", "multi-class")
+        self.task_type = getattr(plan, "task_type", "multi_class")
 
         # Output directory
         self.output_dir = (
@@ -165,7 +166,7 @@ class nnUNetTrainer:
         runtime.run_metadata = {}
         runtime.net_cfg = plan.configurations.get(configuration)
         runtime.n_classes = runtime.net_cfg.n_classes if runtime.net_cfg else 2
-        runtime.task_type = getattr(plan, "task_type", "multi-class")
+        runtime.task_type = getattr(plan, "task_type", "multi_class")
         runtime.output_dir = (
             Path(train_config.checkpoint_dir)
             / plan.dataset_name
@@ -356,7 +357,7 @@ class nnUNetTrainer:
         to one. A lone final head keeps its full weight.
         """
         cfg = self.cfg
-        task_type = "multi_class" if self.task_type == "multi-class" else self.task_type
+        task_type = canonical_task_type(self.task_type)
 
         # Custom loss
         if self.custom_loss_fn is not None:
@@ -377,12 +378,6 @@ class nnUNetTrainer:
                     if task_type == "multi_class"
                     else "binary_dice_crossentropy"
                 ),
-            )
-        elif task_type == "multi-label":
-            base_loss = BinaryDiceCELoss(
-                from_logits=False,
-                num_classes=self.n_classes,
-                target_class_ids=self.plan.target_class_ids or None,
             )
         else:
             # Explicit class subsets keep the MedicAI selection contract.

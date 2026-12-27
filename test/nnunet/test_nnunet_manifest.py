@@ -33,10 +33,10 @@ def _case(path="case.npy", **kwargs):
 def test_typed_manifest_adapts_to_existing_pipeline_contract():
     manifest = DatasetManifest(task=_task(), cases=[_case()])
 
-    assert manifest.task_type == "multi-class"
+    assert manifest.task_type == "multi_class"
     assert manifest.modalities == ["image"]
     assert manifest.items[0].images == ["case.npy"]
-    assert manifest.items[0].labels == "mask.npy"
+    assert manifest.items[0].label == "mask.npy"
     assert manifest.items[0].image_layout == "DHWC"
     assert manifest.items[0].spacing == [1.0, 1.0, 1.0]
 
@@ -262,7 +262,7 @@ def test_region_based_remains_the_public_task_type():
     manifest = DatasetManifest(task=task, cases=[_case()])
 
     assert manifest.task_type == "region_based"
-    assert manifest.items[0].task_type == "multi-label"  # Internal legacy region-channel mode.
+    assert not hasattr(manifest.items[0], "task_type")  # Cases inherit the manifest task.
 
 
 def test_region_based_task_accepts_sparse_categorical_label_ids():
@@ -287,9 +287,10 @@ def test_multi_class_task_still_requires_consecutive_label_ids():
         )
 
 
-def test_multilabel_task_type_is_not_supported():
+@pytest.mark.parametrize("task_type", ["multi_label", "multi-label"])
+def test_multilabel_task_type_is_not_supported(task_type):
     with pytest.raises(ValueError, match="Unsupported task_type"):
-        TaskSpec("multi_label", ["image"], {"background": 0, "organ": 1})
+        TaskSpec(task_type, ["image"], {"background": 0, "organ": 1})
 
 
 def test_named_independent_masks_are_not_supported():

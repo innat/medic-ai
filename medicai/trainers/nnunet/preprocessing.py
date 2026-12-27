@@ -44,6 +44,7 @@ from medicai.trainers.nnunet.utils.io import (
 )
 
 _FOREGROUND_SAMPLING_VERSION = 1
+_PREPROCESSING_CACHE_VERSION = 4
 
 
 def bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
@@ -52,8 +53,7 @@ def bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
 
 def collect_class_locations(
     label: np.ndarray | None,
-    task_type: str = "multi-class",
-    target_class_ids: Sequence[int] | None = None,
+    task_type: str = "multi_class",
     ignore_class_ids: Collection[int] | None = None,
     *,
     regions: Mapping[str, Sequence[int]] | Sequence[Sequence[int]] | None = None,
@@ -82,13 +82,6 @@ def collect_class_locations(
             if valid is not None:
                 foreground &= valid
             collect(region_id, foreground)
-        return class_locations
-
-    if task_type == "multi-label" and label.ndim >= 3:
-        class_ids = target_class_ids or range(1, label.shape[-1] + 1)
-        for channel, class_id in enumerate(class_ids):
-            values = label[..., channel]
-            collect(class_id, (values > 0) & ~np.isin(values, ignore_class_ids))
         return class_locations
 
     for class_id in np.unique(label):
@@ -224,7 +217,7 @@ def load_image_channels(
 
 
 def validate_label_alignment(
-    label_paths,
+    label_path,
     image_shape,
     image_affine,
     spatial_dims,
@@ -233,9 +226,8 @@ def validate_label_alignment(
     label_layout=None,
 ):
     """Fail early when a label map is not aligned with its image volume."""
-    if label_paths is None:
+    if label_path is None:
         return
-    label_path = label_paths[0] if isinstance(label_paths, list) else label_paths
     label, affine, _, label_spacing = load_medical_image(label_path)
     expected_label_spacing = original_spacing
     if label_layout is not None:
@@ -250,20 +242,17 @@ def validate_label_alignment(
         if original_spacing_override is not None or label_spacing is None
         else label_spacing
     )
-    label_dims = infer_spatial_dims(label, spacing=candidate_spacing, is_3d=spatial_dims == 3)
     label, candidate_spacing = normalize_layout_and_spacing(
         label,
-        label_dims,
+        spatial_dims,
         spacing=candidate_spacing,
         layout=label_layout,
     )
-    label = collapse_single_channel(label, label_dims)
-    label_shape = get_spatial_shape(label, label_dims)
-    if spatial_dims == 2 and label.ndim != 2:
-        raise ValueError(f"Native 2D label {label_path} must contain one categorical ID per pixel.")
-    if label_dims != spatial_dims or label_shape != image_shape:
+    label = require_categorical_label(label, spatial_dims, label_path)
+    label_shape = get_spatial_shape(label, spatial_dims)
+    if tuple(label_shape) != tuple(image_shape):
         raise ValueError(
-            f"Label {label_path} has spatial shape {label_shape} ({label_dims}D); "
+            f"Label {label_path} has spatial shape {label_shape} ({spatial_dims}D); "
             f"expected {image_shape} ({spatial_dims}D) to match its image."
         )
 
@@ -288,102 +277,36 @@ def validate_label_alignment(
         )
 
 
+def require_categorical_label(
+    label: np.ndarray, spatial_dims: int, label_path: str | Path
+) -> np.ndarray:
+    """Allow a singleton channel, but reject independent mask channels."""
+    label = collapse_single_channel(label, spatial_dims)
+    if label.ndim != spatial_dims:
+        location = "pixel" if spatial_dims == 2 else "voxel"
+        raise ValueError(f"Label {label_path} must contain one categorical ID per {location}.")
+    return label
+
+
 def load_labels(
-    label_paths,
+    label_path,
     spatial_dims,
     task_type,
     ignore_class_ids,
     target_class_ids,
-    original_spacing_override=None,
     label_layout=None,
-    label_output="auto",
     *,
     encode_targets: bool = True,
 ):
-    if label_paths is None:
+    if label_path is None:
         return None
 
-    ignore_class_ids = ignore_class_ids if ignore_class_ids is not None else []
-
-    if task_type == "multi-label" and label_output != "regions":
-        label_list = label_paths if isinstance(label_paths, list) else [label_paths]
-        if len(label_list) == 1:
-            label_data, _, _, label_spacing = load_medical_image(
-                label_list[0],
-            )
-            candidate_spacing = (
-                original_spacing_override
-                if original_spacing_override is not None
-                else label_spacing
-            )
-            label_dims = infer_spatial_dims(label_data, spacing=candidate_spacing)
-            label_dims = max(label_dims, spatial_dims)
-            label_data = normalize_layout(
-                label_data,
-                label_dims,
-                layout=label_layout,
-            )
-            label_data = collapse_single_channel(
-                label_data,
-                label_dims,
-            )
-            if label_data.ndim > label_dims:
-                label_data = label_data[..., 0]
-            class_ids = (
-                target_class_ids if target_class_ids else list(range(1, int(label_data.max()) + 1))
-            )
-            label_channels = [(label_data == class_id).astype(np.int64) for class_id in class_ids]
-            return np.stack(label_channels, axis=-1)
-
-        label_channels = []
-        for label_path in label_list:
-            label_data, _, _, label_spacing = load_medical_image(
-                label_path,
-            )
-            candidate_spacing = (
-                original_spacing_override
-                if original_spacing_override is not None
-                else label_spacing
-            )
-            label_dims = infer_spatial_dims(label_data, spacing=candidate_spacing)
-            label_dims = max(label_dims, spatial_dims)
-            label_data = normalize_layout(
-                label_data,
-                label_dims,
-                layout=label_layout,
-            )
-            label_data = collapse_single_channel(
-                label_data,
-                label_dims,
-            )
-            if label_data.ndim > label_dims:
-                label_data = label_data[..., 0]
-            label_channels.append((label_data > 0).astype(np.int64))
-        return np.stack(label_channels, axis=-1)
-
-    label_path = label_paths[0] if isinstance(label_paths, list) else label_paths
-    label_data, _, _, label_spacing = load_medical_image(
-        label_path,
-    )
-    candidate_spacing = (
-        original_spacing_override if original_spacing_override is not None else label_spacing
-    )
-    label_dims = infer_spatial_dims(label_data, spacing=candidate_spacing)
-    label_dims = max(label_dims, spatial_dims)
-    label_data = normalize_layout(
-        label_data,
-        label_dims,
-        layout=label_layout,
-    )
-    label_data = collapse_single_channel(label_data, label_dims)
-
-    if label_data.ndim > label_dims:
-        label_data = label_data[..., 0]
-
-    label_data = label_data.astype(np.int64)
+    label_data, _, _, _ = load_medical_image(label_path)
+    label_data = normalize_layout(label_data, spatial_dims, layout=label_layout)
+    label_data = require_categorical_label(label_data, spatial_dims, label_path).astype(np.int64)
     if not encode_targets:
         return label_data
-    return encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids)
+    return encode_label_targets(label_data, task_type, ignore_class_ids or [], target_class_ids)
 
 
 def encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids):
@@ -401,7 +324,7 @@ def encode_label_targets(label_data, task_type, ignore_class_ids, target_class_i
 
 def preprocess_case(
     image_paths,
-    label_paths,
+    label_path,
     target_spacing,
     normalization_schemes,
     intensity_stats,
@@ -412,11 +335,10 @@ def preprocess_case(
     properties_output_path=None,
     ignore_class_ids=None,
     target_class_ids=None,
-    item_type="multi-class",
+    task_type="multi_class",
     original_spacing_override=None,
     image_layout=None,
     label_layout=None,
-    label_output=None,
     regions=None,
     use_mask_for_norm=None,
     source_hashes=None,
@@ -444,7 +366,7 @@ def preprocess_case(
     order = spatial_permutation(transpose_forward, spatial_dims)
 
     validate_label_alignment(
-        label_paths=label_paths,
+        label_path=label_path,
         image_shape=original_shape,
         image_affine=source_affine,
         spatial_dims=spatial_dims,
@@ -454,17 +376,14 @@ def preprocess_case(
     )
 
     target_spacing = ensure_spacing(target_spacing, spatial_dims)
-    region_based = item_type == "region_based" or label_output == "regions"
     label = load_labels(
-        label_paths=label_paths,
+        label_path=label_path,
         spatial_dims=spatial_dims,
-        task_type=item_type,
+        task_type=task_type,
         ignore_class_ids=ignore_class_ids,
         target_class_ids=target_class_ids,
-        original_spacing_override=original_spacing_override,
         label_layout=label_layout,
-        label_output=label_output,
-        encode_targets=label_class_ids is None and not region_based,
+        encode_targets=label_class_ids is None,
     )
     # Official nnU-Net order: crop → normalize → resample
     # "normalization MUST happen before resampling or we get huge problems
@@ -513,46 +432,20 @@ def preprocess_case(
     )
 
     if label is not None:
+        label = resample_label_map(
+            label,
+            planned_source_spacing,
+            target_spacing,
+            configuration,
+            separate_coarse_axis=separate_coarse_axis,
+            class_ids=label_class_ids,
+        )
         if label_class_ids is not None:
-            label = resample_label_map(
-                label,
-                planned_source_spacing,
-                target_spacing,
-                configuration,
-                separate_coarse_axis=separate_coarse_axis,
-                class_ids=label_class_ids,
-            )
-            if not region_based:
-                label = encode_label_targets(
-                    label, item_type, ignore_class_ids or [], target_class_ids
-                )
-        elif item_type in {"multi-label", "region_based"} and label.ndim > spatial_dims:
-            n_channels = label.shape[-1]
-            label_channels = []
-            for chan_idx in range(n_channels):
-                label_channels.append(
-                    resample_label_map(
-                        label[..., chan_idx],
-                        planned_source_spacing,
-                        target_spacing,
-                        configuration,
-                        separate_coarse_axis=separate_coarse_axis,
-                    )
-                )
-            label = np.stack(label_channels, axis=-1)
-        else:
-            label = resample_label_map(
-                label,
-                planned_source_spacing,
-                target_spacing,
-                configuration,
-                separate_coarse_axis=separate_coarse_axis,
-            )
+            label = encode_label_targets(label, task_type, ignore_class_ids or [], target_class_ids)
 
     class_locations = collect_class_locations(
         label,
-        task_type="region_based" if region_based else item_type,
-        target_class_ids=target_class_ids,
+        task_type=task_type,
         ignore_class_ids=ignore_class_ids,
         regions=regions,
     )
@@ -568,7 +461,7 @@ def preprocess_case(
     }
     if label is not None:
         save_dict["label"] = label.astype(np.int64)
-        if ignore_class_ids and label.ndim == spatial_dims:
+        if ignore_class_ids:
             save_dict["annotated_locations"] = collect_annotated_locations(label, ignore_class_ids)
     if normalization_mask is not None:
         if configuration == "2d" and spatial_dims == 3:
@@ -598,18 +491,10 @@ def preprocess_case(
         modalities=list(modalities),
         normalization_schemes=list(normalization_schemes),
         image_files=[str(Path(p)) for p in image_paths],
-        label_file=(
-            None
-            if label_paths is None
-            else (
-                [str(Path(p)) for p in label_paths]
-                if isinstance(label_paths, list)
-                else str(label_paths)
-            )
-        ),
+        label_file=str(label_path) if label_path is not None else None,
         class_locations=class_locations,
         foreground_sampling_version=_FOREGROUND_SAMPLING_VERSION,
-        item_type=item_type,
+        item_type=task_type,
         spatial_dims=spatial_dims,
         source_affine=source_affine.tolist() if source_affine is not None else None,
         source_layout=image_layout,
@@ -660,14 +545,12 @@ def process_item_helper(
     properties_output_path = properties_dir / f"{item.case_id}.json"
     image_layout = item.image_layout or manifest.image_layout
     label_layout = item.label_layout or manifest.label_layout
-    label_output = item.label_output or manifest.label_output
-    item_type = item.task_type or manifest.task_type
-    regions = item.regions or manifest.regions
-    label_paths = item.labels if isinstance(item.labels, list) else [item.labels]
-    source_paths = [*item.images, *(path for path in label_paths if path is not None)]
+    task_type = manifest.task_type
+    regions = manifest.regions
+    source_paths = [*item.images, item.label]
     source_hashes = {str(path): hash_source_file(path) for path in source_paths}
     signature_data = {
-        "cache_version": 3 if label_output == "regions" else 1,
+        "cache_version": _PREPROCESSING_CACHE_VERSION,
         "source_hashes": source_hashes,
         "configuration": configuration,
         "target_spacing": list(target_spacing),
@@ -675,10 +558,9 @@ def process_item_helper(
         "intensity_stats": fingerprint.intensity_stats,
         "use_mask_for_norm": fingerprint.use_mask_for_norm,
         "modalities": list(fingerprint.modalities),
-        "task_type": item_type,
+        "task_type": task_type,
         "ignore_class_ids": manifest.ignore_class_ids,
         "target_class_ids": manifest.target_class_ids,
-        "label_output": label_output,
         "regions": regions,
         "spacing": item.spacing,
         "image_layout": image_layout,
@@ -727,8 +609,7 @@ def process_item_helper(
                     if refresh:
                         cached.class_locations = collect_class_locations(
                             cache["label"] if "label" in cache else None,
-                            task_type="region_based" if label_output == "regions" else item_type,
-                            target_class_ids=manifest.target_class_ids,
+                            task_type=task_type,
                             ignore_class_ids=manifest.ignore_class_ids,
                             regions=regions,
                         )
@@ -744,7 +625,7 @@ def process_item_helper(
 
     preprocess_case(
         image_paths=[Path(p) for p in item.images],
-        label_paths=item.labels,
+        label_path=item.label,
         target_spacing=target_spacing,
         normalization_schemes=plan.normalization_schemes,
         intensity_stats=fingerprint.intensity_stats,
@@ -755,11 +636,10 @@ def process_item_helper(
         properties_output_path=properties_output_path,
         ignore_class_ids=manifest.ignore_class_ids,
         target_class_ids=manifest.target_class_ids,
-        item_type=item_type,
+        task_type=task_type,
         original_spacing_override=item.spacing,
         image_layout=image_layout,
         label_layout=label_layout,
-        label_output=label_output,
         regions=regions,
         use_mask_for_norm=fingerprint.use_mask_for_norm,
         source_hashes=source_hashes,

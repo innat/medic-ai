@@ -385,6 +385,11 @@ Changing only patch size may permit reuse of the full-volume cache. Changing
 the axis order, spacing, normalization, crop, or resampling requires
 preprocessing again.
 
+All tasks use one categorical label map per case. Older preprocessing cache
+signatures are rebuilt once on the next `preprocess(incremental=True)` call
+after this cleanup. Region channels are still derived from categorical IDs
+after sampling and spatial augmentation, not stored as separate masks.
+
 Foreground sampling pools keep every coordinate when a class or region has
 at most 10,000 voxels. Larger pools are sampled uniformly without replacement,
 retaining at least 10,000 coordinates or 1% of that class or region, whichever
