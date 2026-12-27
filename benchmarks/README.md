@@ -95,13 +95,28 @@ and audit options, then run `probe`, `fit`, and `predict` in that workspace.
 a model. `fit` only starts if the probe succeeded. The native run keeps the
 audited patch size but still uses the narrower networks and one-update budget.
 
-`kaggle_ct_cascade.py` runs these four stages in separate processes and records
+The v1 Kaggle runner ran these four stages in separate processes and recorded
 peak observed process RSS, available host RAM, and the container memory limit
-when it is visible. Its private input bundle contains the exact MedicAI wheel,
-the smoke runner, the saved audit files and case identities, and byte ranges
+when it was visible. The private input bundle contains the exact MedicAI wheel,
+the saved audit files and case identities, and byte ranges
 and checksums for the required public MSD Lung files. The notebook downloads
 the scans into a temporary directory and leaves the stage logs and reported
 checks in its outputs. A failed probe does not queue the remaining stages.
+
+[Kaggle v1](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
+passed the native-patch smoke check at `80 x 192 x 160`. The low-resolution
+loader probe and combined fit process peaked at 6.39 and 10.51 GiB of observed
+RSS respectively on a 30 GiB container. This does not resolve the local CPU OOM.
+
+The capacity run uses `prepare --planned`, keeping the audited patch, topology,
+network width, and batch size. It runs `probe`, `fit-lowres`, `handoff`,
+`probe-cascade`, `fit-cascade`, and `predict` in separate processes. Each fit
+requires an augmented batch from its actual loader first. The two low-resolution
+folds and one cascade fold use mixed float16, three short epochs each (four
+training batches and one validation batch per epoch), and report epoch wall
+time separately from preparation. The Kaggle runner samples GPU 0 total memory
+usage and host RSS per stage. The run checks capacity, not peak allocator
+memory, production throughput, or segmentation quality.
 
 ## How to run
 

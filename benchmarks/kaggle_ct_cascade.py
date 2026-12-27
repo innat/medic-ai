@@ -1,4 +1,4 @@
-"""Run the native CT augmentation gate and cascade smoke test in Kaggle."""
+"""Measure staged CT cascade capacity with the unmodified plan on Kaggle."""
 
 import concurrent.futures
 import hashlib
@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+_STAGES = ("prepare", "probe", "fit-lowres", "handoff", "probe-cascade", "fit-cascade", "predict")
 
 
 def _download(case: dict, root: Path, url: str) -> None:
@@ -62,6 +64,20 @@ def _save_report(report: dict, output: Path) -> None:
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def _gpu_memory() -> int | None:
+    """Measure GPU 0 total used memory (including other processes), in MiB."""
+    try:
+        value = subprocess.check_output(
+            ["nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return int(value.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> None:
     import psutil
 
@@ -69,6 +85,7 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
     started = time.monotonic()
     memory = psutil.virtual_memory()
     limit, used = _cgroup_memory()
+    gpu_start = _gpu_memory()
     entry = report["stages"][stage] = {
         "status": "running",
         "host_available_start_bytes": memory.available,
@@ -77,6 +94,8 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
         "cgroup_limit_bytes": limit,
         "cgroup_usage_start_bytes": used,
         "cgroup_peak_usage_bytes": used,
+        "gpu0_used_start_mib": gpu_start,
+        "gpu0_peak_used_mib": gpu_start,
     }
     _save_report(report, output)
     print(f"Starting {stage}: host RAM available {memory.available / 2**30:.2f} GiB", flush=True)
@@ -84,6 +103,7 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
         child = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
         process = psutil.Process(child.pid)
         last_report = started
+        last_gpu_sample = started
         while child.poll() is None:
             try:
                 rss = process.memory_info().rss
@@ -96,6 +116,11 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
             _, used = _cgroup_memory()
             if used is not None:
                 entry["cgroup_peak_usage_bytes"] = max(entry["cgroup_peak_usage_bytes"] or 0, used)
+            if time.monotonic() - last_gpu_sample >= 1:
+                gpu_used = _gpu_memory()
+                if gpu_used is not None:
+                    entry["gpu0_peak_used_mib"] = max(entry["gpu0_peak_used_mib"] or 0, gpu_used)
+                last_gpu_sample = time.monotonic()
             if time.monotonic() - last_report >= 30:
                 _save_report(report, output)
                 print(
@@ -117,8 +142,8 @@ def _run_stage(stage: str, command: list[str], output: Path, report: dict) -> No
         raise subprocess.CalledProcessError(child.returncode, command)
 
 
-def main() -> None:
-    """Download identical audited inputs, then gate fitting on one native augmented batch."""
+def main(runner: Path | None = None, protocol_revision: str | None = None) -> None:
+    """Run audited inputs, gating each model's fit on its augmented batch probe."""
     mounts = list(Path("/kaggle/input").rglob("ct_inputs.json"))
     if len(mounts) != 1:
         raise FileNotFoundError("Attach exactly one private CT cascade input bundle.")
@@ -127,7 +152,14 @@ def main() -> None:
     output = Path("/kaggle/working")
     scratch = Path(tempfile.mkdtemp(prefix="medicai_ct_"))
     work_dir = scratch / "run"
-    report = {"revision": inputs["revision"], "patch_mode": "native", "stages": {}}
+    script = runner or Path(__file__).with_name("nnunet_ct_cascade.py")
+    report = {
+        "revision": inputs["revision"],
+        "protocol_revision": protocol_revision,
+        "runner_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "plan_mode": "unmodified",
+        "stages": {stage: {"status": "not_started"} for stage in _STAGES},
+    }
     _save_report(report, output)
 
     os.environ.update(
@@ -178,13 +210,12 @@ def main() -> None:
         case["label"] = str(scratch / case["label"])
     manifest_path = scratch / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    script = bundle / "nnunet_ct_cascade.py"
-    for stage in ("prepare", "probe", "fit", "predict"):
+    for stage in _STAGES:
         cmd = [sys.executable, str(script), stage, "--work-dir", str(work_dir)]
         if stage == "prepare":
-            cmd += ["--manifest", str(manifest_path), "--audit-dir", str(bundle), "--native-patch"]
+            cmd += ["--manifest", str(manifest_path), "--audit-dir", str(bundle), "--planned"]
         _run_stage(stage, cmd, output, report)
-        filename = "training_report.json" if stage == "fit" else f"{stage}_report.json"
+        filename = "training_report.json" if stage == "fit-cascade" else f"{stage}_report.json"
         report["stages"][stage]["result"] = json.loads((work_dir / filename).read_text())
         _save_report(report, output)
 

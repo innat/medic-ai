@@ -29,11 +29,12 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Export held-out predictions, score and select configurations, ensemble folds/configurations, and learn connected-component cleanup from validation results.
 - [x] Verify the bounded real Lung CT cascade: low-resolution folds, out-of-fold priors, cascade fit, and cache-free prediction on the original NIfTI grid.
 - [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
-- [ ] Verify native-size Lung CT cascade training and export. The local JAX CPU run hit an augmentation-memory limit; the Kaggle probe is not yet signed off.
+- [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
 
 ### Release Gates And Follow-Ups
 
-- [ ] Check native-patch augmentation memory for low-resolution and cascade stages and reduce it without changing the planned output patch or label/prior alignment.
+- [ ] Verify the unmodified Lung CT plan at its planned batch size and network width, measuring loader host RAM separately from model VRAM.
+- [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
