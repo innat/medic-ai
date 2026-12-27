@@ -3127,3 +3127,28 @@ The measured combination is now available as an opt-in training path with
 `nnUNetPipeline(work_dir, jax_fast_training=True, intensity_augmentation=True)`.
 The v124 measurements remain the baseline; they were not rerun after wiring
 the opt-in.
+
+### Native 2D Batch Augmentation
+
+Run `benchmarks.nnunet_native_2d_batch_augmentation` with `KERAS_BACKEND=jax`
+in a fresh process for each `--mode patch` and `--mode batch`, with optional
+`--intensity`. Both paths augment on the CPU. The batch path uses a compiled
+loop with per-patch random seeds, not a vectorized warp. It does not support
+volumes or 2D slices sampled from volumes, and is not enabled by the pipeline.
+
+Local Windows CPU probe: three synthetic RGB cases, batch size 8, two Grain
+readers with prefetch 2, three warm epochs of 24 batches per arm. The last
+target batch digest matched across modes in every comparison.
+
+| Patch | Recipe | Warm ms/batch, patch to batch | Peak warm RSS, patch to batch |
+| --- | --- | ---: | ---: |
+| 128 x 128 | Spatial | 33.4 to 16.5 | 392 to 404 MiB |
+| 128 x 128 | Full intensity | 78.4 to 13.7 | 427 to 450 MiB |
+| 256 x 256 | Spatial | 43.3 to 26.4 | 439 to 535 MiB |
+| 256 x 256 | Full intensity | 72.2 to 38.6 | 477 to 576 MiB |
+
+These are loader timings, not training speedups. `--fit` adds a matched
+Keras fit with a small 2D nnU-Net, reporting epoch 1 separately from the
+warm epoch median. A tiny local CPU fit (32 x 32, batch size 2) completed
+12 updates in each arm and produced identical losses. Use `--mixed-precision`
+for the T4 fit comparison.

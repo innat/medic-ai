@@ -15,6 +15,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Preprocess and reuse versioned full-case caches with joint cropping, MRI/CT normalization, cubic-spline image resampling, and label-aware resampling.
 - [x] Compare cached MRI and CT outputs against upstream on matched anisotropic grids and a shared CT sampling budget.
 - [x] Verify deterministic PyGrain patch sampling, foreground oversampling, deep-supervision targets, and joint image/label spatial augmentation.
+- [x] Compare experimental native 2D JAX batch augmentation against keyed per-patch augmentation on local CPU, including target parity, warm loader time, and host RAM.
+- [ ] Verify whether native 2D batch augmentation improves matched warm GPU fit epochs without an unacceptable increase in host memory. Keep volumetric and slice-based inputs on the per-patch path.
 - [ ] Finish augmentation parity and validate default recipe choices, including the currently opt-in intensity transforms.
 
 ### Training And Recovery
@@ -51,6 +53,7 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 ## Evidence
 
 - [Planner and preprocessing audits](../../../benchmarks/nnunet_plan_parity.md)
+- [Native 2D batch augmentation benchmark](../../../benchmarks/README.md#native-2d-batch-augmentation)
 - [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
 - [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)

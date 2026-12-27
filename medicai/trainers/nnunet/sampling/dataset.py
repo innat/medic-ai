@@ -16,6 +16,7 @@ from medicai.trainers.nnunet.metadata.labels import (
     padding_label_id,
 )
 from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
+from medicai.trainers.nnunet.transforms.native_2d_batch import Native2DBatchAugmentor
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
 _LoadedCase = tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]
@@ -58,6 +59,8 @@ class nnUNetDataset:
             channels are generated after the spatial warp, with a trailing
             valid-voxel channel if ignore IDs are configured.
         properties_dirname: Planned directory containing per-case sampling metadata.
+        batch_augmentation: Experimental JAX mode for native 2D training only.
+            Stack sampled patches before dispatching augmentation in one CPU JIT call.
 
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
@@ -82,6 +85,9 @@ class nnUNetDataset:
         previous_stage: Mapping[str, Path] | None = None,
         regions: Sequence[Sequence[int]] = (),
         properties_dirname: str = "properties",
+        *,
+        # TODO(release-cleanup): Choose an internal native 2D policy after matched GPU fits.
+        batch_augmentation: bool = False,
     ) -> None:
         self.case_files = [Path(path) for path in case_files]
         self.batch_size = int(batch_size)
@@ -124,6 +130,12 @@ class nnUNetDataset:
             raise ValueError("Previous-stage masks require a 3D cascade network configuration.")
         if self.task_type == "region_based" and not self.regions:
             raise ValueError("Region-based patch sampling requires ordered region definitions.")
+
+        self._batch_augmentor = None
+        if batch_augmentation:
+            if not augment or not isinstance(augmentor, AugmentationPipeline):
+                raise ValueError("Batch augmentation requires the nnU-Net training augmentor.")
+            self._batch_augmentor = Native2DBatchAugmentor(augmentor, self.final_patch_size)
 
         self.properties_map = {}
         for case_file in self.case_files:
@@ -230,14 +242,12 @@ class nnUNetDataset:
             cropped = np.pad(cropped, pad_width, mode="constant", constant_values=value)
         return cropped
 
-    def _sample_patch(
+    def _crop_patch(
         self,
         rng: random.Random,
         case_file: Path,
         slot: int,
-        *,
-        patch_key: tuple[int, int, int] | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
         image, label, mask, annotated_locations = self._load_case(case_file)
         spatial_rank = len(self.patch_size)
         source_rank = image.ndim - 1
@@ -249,6 +259,8 @@ class nnUNetDataset:
             raise ValueError(f"Image and label spatial shapes differ for case {case_file}.")
 
         is_2d_from_3d = spatial_rank == 2 and source_rank == 3
+        if is_2d_from_3d and self._batch_augmentor is not None:
+            raise ValueError("Batch augmentation requires native 2D cases, not slices from 3D.")
         requested_patch_size = self.patch_size if self.augment else self.final_patch_size
         patch_size = (1, *requested_patch_size) if is_2d_from_3d else requested_patch_size
         final_patch_size = (1, *self.final_patch_size) if is_2d_from_3d else self.final_patch_size
@@ -303,24 +315,37 @@ class nnUNetDataset:
         image_patch = self._crop_and_pad(image, lower, patch_size, value=0).astype(
             np.float32, copy=False
         )
-        augmentation_kwargs = {}
-        if patch_key is not None and isinstance(self.augmentor, AugmentationPipeline):
-            augmentation_kwargs["patch_key"] = patch_key
+        mask_patch = None
         if mask is not None:
             if is_2d_from_3d:
                 mask = mask[depth]
-            augmentation_kwargs["normalization_mask"] = self._crop_and_pad(
-                mask, lower, patch_size, value=0
-            )
+            mask_patch = self._crop_and_pad(mask, lower, patch_size, value=0)
         prior_patch = None
         if self.previous_stage is not None:
             prior_patch = self._crop_and_pad(
                 label[..., -1], lower, patch_size, value=self._label_pad_value
             )
             label = label[..., 0]
-            augmentation_kwargs["previous_stage"] = prior_patch
         label_patch = self._crop_and_pad(label, lower, patch_size, value=self._label_pad_value)
+        return image_patch, label_patch, mask_patch, prior_patch
+
+    def _sample_patch(
+        self,
+        rng: random.Random,
+        case_file: Path,
+        slot: int,
+        *,
+        patch_key: tuple[int, int, int] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        image_patch, label_patch, mask_patch, prior_patch = self._crop_patch(rng, case_file, slot)
         if self.augment and self.augmentor is not None:
+            augmentation_kwargs = {}
+            if patch_key is not None and isinstance(self.augmentor, AugmentationPipeline):
+                augmentation_kwargs["patch_key"] = patch_key
+            if mask_patch is not None:
+                augmentation_kwargs["normalization_mask"] = mask_patch
+            if prior_patch is not None:
+                augmentation_kwargs["previous_stage"] = prior_patch
             image_patch, label_patch, *prior = self.augmentor(
                 image_patch,
                 label_patch,
@@ -338,12 +363,14 @@ class nnUNetDataset:
             image_patch = append_previous_stage(
                 image_patch, np.asarray(prior_patch), self.cascade_labels
             )
-        # Resolve synthetic padding after the warp but before region/validity encoding.
-        label_patch = np.where(label_patch == self._label_pad_value, 0, label_patch)
-        if self.task_type == "region_based":
-            label_patch = encode_regions(label_patch, self.regions, self.ignore_class_ids)
+        return image_patch, self._finish_labels(label_patch)
 
-        return image_patch, label_patch
+    def _finish_labels(self, labels: np.ndarray) -> np.ndarray:
+        # Resolve synthetic padding after the warp but before region/validity encoding.
+        labels = np.where(labels == self._label_pad_value, 0, labels)
+        if self.task_type == "region_based":
+            labels = encode_regions(labels, self.regions, self.ignore_class_ids)
+        return labels
 
     def __getitem__(self, index: int) -> tuple[np.ndarray, np.ndarray | dict[str, np.ndarray]]:
         """Sample one batch using the batch index and the default seed."""
@@ -355,17 +382,35 @@ class nnUNetDataset:
         rng = random.Random(f"{seed}:{index}")
         batch_images = []
         batch_labels = []
+        batch_masks = []
         for slot in range(self.batch_size):
             case_file = rng.choice(self.case_files)
-            image, label = self._sample_patch(rng, case_file, slot, patch_key=(seed, index, slot))
+            if self._batch_augmentor is None:
+                image, label = self._sample_patch(
+                    rng, case_file, slot, patch_key=(seed, index, slot)
+                )
+            else:
+                image, label, mask, _ = self._crop_patch(rng, case_file, slot)
+                if mask is not None:
+                    batch_masks.append(mask)
             batch_images.append(image)
             batch_labels.append(label)
 
         image_batch = np.stack(batch_images, axis=0).astype(np.float32, copy=False)
+        label_batch = np.stack(batch_labels, axis=0)
+        if self._batch_augmentor is not None:
+            image_batch, label_batch = self._batch_augmentor(
+                image_batch,
+                label_batch,
+                np.stack(batch_masks) if batch_masks else None,
+                seed=seed,
+                index=index,
+            )
+            label_batch = self._finish_labels(label_batch)
         # Keep categorical targets in int32 for TensorFlow GPU kernels. Region
         # targets remain float32 because they represent overlapping channels.
         label_dtype = np.float32 if self.task_type == "region_based" else np.int32
-        label_batch = np.stack(batch_labels, axis=0).astype(label_dtype, copy=False)
+        label_batch = label_batch.astype(label_dtype, copy=False)
         if label_batch.ndim == image_batch.ndim - 1:
             label_batch = label_batch[..., None]
 

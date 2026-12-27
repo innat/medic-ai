@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import keras
 from keras import ops
 
-from medicai.transforms import Compose, RandomChoice, RandomFlip
+from medicai.transforms import Compose, RandomChoice, RandomFlip, TensorBundle
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
@@ -293,11 +293,14 @@ class AugmentationPipeline:
         if self.transform.jit_compile and keras.config.backend() != "jax":
             raise ValueError("Keyed nnU-Net augmentation requires eager mode outside JAX.")
 
+        return keras.StatelessScope(
+            list(zip(self._seed_variables, self._patch_seed_values(patch_key), strict=True))
+        )
+
+    def _patch_seed_values(self, patch_key: tuple[int, int, int]) -> tuple[tuple[int, int], ...]:
         seed, batch_index, slot = patch_key
         rng = random.Random(f"nnunet-augmentation:{seed}:{batch_index}:{slot}")
-        return keras.StatelessScope(
-            [(variable, (rng.getrandbits(31), 0)) for variable in self._seed_variables]
-        )
+        return tuple((rng.getrandbits(31), 0) for _ in self._seed_variables)
 
     def _low_resolution_ignored_axes(self) -> tuple[int, ...]:
         return dummy_2d_axes(self.patch_size, self.spacing)
@@ -374,54 +377,72 @@ class AugmentationPipeline:
     ):
         """Apply transforms, optionally keyed by (stream seed, batch index, slot)."""
         with keras.device("cpu"), self._patch_random_state(patch_key):
-            image_tensor = ops.convert_to_tensor(image, dtype="float32")
-            label_tensor = ops.convert_to_tensor(label, dtype="float32")
-            label_without_channel = len(label_tensor.shape) == len(image_tensor.shape) - 1
-            if label_without_channel:
-                label_tensor = ops.expand_dims(label_tensor, axis=-1)
-
-            data = {"image": image_tensor, "label": label_tensor}
-            if previous_stage is not None:
-                data["previous_stage"] = ops.convert_to_tensor(previous_stage[..., None], "float32")
-            if self.normalization_mask_channels:
-                if normalization_mask is None or tuple(normalization_mask.shape) != tuple(
-                    image_tensor.shape[:-1]
-                ):
-                    raise ValueError("A normalization mask matching the image patch is required.")
-                data["normalization_mask"] = ops.convert_to_tensor(
-                    normalization_mask[..., None], "float32"
-                )
-            output_size = tuple(patch_size or self.patch_size)
-            if self._uses_center_output and output_size != self.patch_size:
-                raise ValueError(
-                    "Center-output augmentation requires the planned output patch size."
-                )
-            result = self.transform(data)
-            patch = (
-                result.data
-                if self._uses_center_output
-                else {
-                    key: self._center_crop(tensor, output_size)
-                    for key, tensor in result.data.items()
-                }
+            return self._apply_patch(
+                image,
+                label,
+                tuple(patch_size or self.patch_size),
+                label_is_regions,
+                previous_stage,
+                normalization_mask,
             )
-            if self.patch_transform is not None:
-                patch = self.patch_transform(patch).data
-            image_result = patch["image"]
-            if self.normalization_mask_channels:
-                indices = ops.arange(ops.shape(image_result)[-1], dtype="int32")
-                masked = ops.convert_to_tensor(self.normalization_mask_channels, dtype="int32")
-                use_mask = ops.any(indices[:, None] == masked, axis=-1)
-                image_result = ops.where(
-                    (patch["normalization_mask"] <= 0.5) & use_mask, 0.0, image_result
-                )
-            label_dtype = "float32" if label_is_regions else "int32"
-            transformed_label = ops.cast(ops.round(patch["label"]), label_dtype)
-            if label_without_channel:
-                transformed_label = ops.squeeze(transformed_label, axis=-1)
-            if previous_stage is not None:
-                prior = patch["previous_stage"]
-                return image_result, transformed_label, ops.squeeze(ops.round(prior), axis=-1)
+
+    @staticmethod
+    def _run_compose(transform, data, inline_jax):
+        if inline_jax:
+            # The native 2D batch loop already owns JIT and carries its own RNG state.
+            return transform._apply_with_barriers(TensorBundle(data)).data
+        return transform(data).data
+
+    def _apply_patch(
+        self,
+        image,
+        label,
+        output_size,
+        label_is_regions=False,
+        previous_stage=None,
+        normalization_mask=None,
+        *,
+        inline_jax=False,
+    ):
+        image_tensor = ops.convert_to_tensor(image, dtype="float32")
+        label_tensor = ops.convert_to_tensor(label, dtype="float32")
+        label_without_channel = len(label_tensor.shape) == len(image_tensor.shape) - 1
+        if label_without_channel:
+            label_tensor = ops.expand_dims(label_tensor, axis=-1)
+
+        data = {"image": image_tensor, "label": label_tensor}
+        if previous_stage is not None:
+            data["previous_stage"] = ops.convert_to_tensor(previous_stage[..., None], "float32")
+        if self.normalization_mask_channels:
+            if normalization_mask is None or tuple(normalization_mask.shape) != tuple(
+                image_tensor.shape[:-1]
+            ):
+                raise ValueError("A normalization mask matching the image patch is required.")
+            data["normalization_mask"] = ops.convert_to_tensor(
+                normalization_mask[..., None], "float32"
+            )
+        if self._uses_center_output and output_size != self.patch_size:
+            raise ValueError("Center-output augmentation requires the planned output patch size.")
+        patch = self._run_compose(self.transform, data, inline_jax)
+        if not self._uses_center_output:
+            patch = {key: self._center_crop(tensor, output_size) for key, tensor in patch.items()}
+        if self.patch_transform is not None:
+            patch = self._run_compose(self.patch_transform, patch, inline_jax)
+        image_result = patch["image"]
+        if self.normalization_mask_channels:
+            indices = ops.arange(ops.shape(image_result)[-1], dtype="int32")
+            masked = ops.convert_to_tensor(self.normalization_mask_channels, dtype="int32")
+            use_mask = ops.any(indices[:, None] == masked, axis=-1)
+            image_result = ops.where(
+                (patch["normalization_mask"] <= 0.5) & use_mask, 0.0, image_result
+            )
+        label_dtype = "float32" if label_is_regions else "int32"
+        transformed_label = ops.cast(ops.round(patch["label"]), label_dtype)
+        if label_without_channel:
+            transformed_label = ops.squeeze(transformed_label, axis=-1)
+        if previous_stage is not None:
+            prior = patch["previous_stage"]
+            return image_result, transformed_label, ops.squeeze(ops.round(prior), axis=-1)
         return image_result, transformed_label
 
     @staticmethod
