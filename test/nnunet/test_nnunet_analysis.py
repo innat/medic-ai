@@ -352,20 +352,26 @@ def test_analyze_reports_missing_image_files(tmp_path):
     assert any("missing image file" in error for error in report.errors)
 
 
-def test_analyze_reports_finite_image_values_with_case_context(tmp_path):
+@pytest.mark.parametrize("filename", ["case_001.npy", "case_001_label.npy"], ids=["image", "label"])
+@pytest.mark.parametrize(
+    ("invalid_value", "message"),
+    [(np.nan, "finite numeric values"), ("invalid", "must contain numeric values")],
+    ids=["nonfinite", "nonnumeric"],
+)
+def test_analyze_rejects_invalid_values_with_case_context(
+    tmp_path, filename, invalid_value, message
+):
     labels = np.zeros(8 * 8 * 8, dtype=np.int16)
     pipeline = _write_dataset(tmp_path, labels)
-    image_path = tmp_path / "case_001.npy"
-    image = np.load(image_path)
-    image[0, 0, 0] = np.nan
-    np.save(image_path, image)
+    path = tmp_path / filename
+    values = np.load(path).astype(np.asarray(invalid_value).dtype)
+    values[0, 0, 0] = invalid_value
+    np.save(path, values)
 
     report = pipeline.analyze()
 
     assert report.fingerprint is None
-    assert any(
-        "Case case_001" in error and "finite numeric values" in error for error in report.errors
-    )
+    assert any("Case case_001" in error and message in error for error in report.errors)
 
 
 def test_analyze_reports_multiclass_prevalence_and_missing_classes(tmp_path):

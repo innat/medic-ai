@@ -1214,13 +1214,21 @@ are a workload-specific baseline, not a speed guarantee for other datasets.
 
 ## Current Limitations
 
-- Planner heuristics and online augmentation are not yet fully at official
-  nnU-Net v2 feature parity.
+- The planner uses dataset spacing and cropped shape to choose a target
+  spacing, patch and batch sizes, and a network topology. A preset activation
+  estimate guides those choices; the planner does not measure free accelerator
+  memory. Plans matched upstream on the audited BraTS, prostate MRI, and Lung
+  CT datasets. Broader native 2D, residual-encoder, and extreme anisotropy
+  coverage remains open.
+- The built-in online augmentation recipe is enabled by default, including
+  all seven intensity stages. The larger training crop used before the spatial
+  warp and the host memory it needs still require broader comparison against
+  upstream, as does native 2D batch augmentation on real data. See the
+  [readiness checklist](READINESS.md) for verified cases and remaining gates.
 - Source-space evaluation runs one fold at a time. NumPy and TIFF inputs
   export `.npy` hard masks; NIfTI inputs export NIfTI masks.
-- The cascade supports held-out training inputs and NIfTI prediction. Exact
-  upstream augmentation RNG replay and bit-for-bit footprint rounding
-  remain incomplete.
+- The cascade supports held-out training inputs and NIfTI prediction. Matching
+  upstream random draws bit for bit is not a workflow requirement.
 - ResEnc checkpoints saved before the residual-layer class rename require the
   revision that created them. Keras uses layer class names as weight-file keys.
 

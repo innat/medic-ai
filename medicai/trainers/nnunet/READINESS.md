@@ -5,10 +5,10 @@ coverage does not constitute full upstream parity or release sign-off.
 
 ### Inputs And Planning
 
-- [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts.
+- [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts. Reject malformed image and label values with case context.
 - [x] Reuse validated fingerprints and invalidate them when the manifest, raw inputs, or fingerprint rules change.
 - [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
-- [ ] Broaden planner parity checks across native 2D datasets, residual-encoder presets, and additional 3D geometries.
+- [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 
 ### Preprocessing And Patch Loading
 
@@ -19,8 +19,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify native 2D batch augmentation on matched synthetic T4 fits (v2): lower warm epoch time in both recipes, with higher peak loader RSS and matching updates per epoch.
 - [x] Enable batch augmentation by default for native 2D JAX training. Keep volumetric and slice-based inputs on the per-patch path.
 - [ ] Measure the default native 2D batch augmentation path on representative real data.
-- [x] Use the full intensity recipe by default for built-in training; keep an explicit spatial-only override for recovery and comparisons.
-- [ ] Sign off the full default recipe on representative real workloads and across backends, including host memory.
+- [x] Use all seven intensity stages and cubic image resampling by default. Remove the temporary public spatial-only and linear-resampling switches; retain comparison recipes in benchmarks.
+- [ ] Sign off the full default recipe on representative real workloads and across backends. Compare pre-warp crop margins, border behavior, and their effect on host memory.
 
 ### Training And Recovery
 
@@ -29,6 +29,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
+- [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
 
 ### Evaluation, Cascade And Export
@@ -55,6 +56,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Measure the dedicated CPU stitcher and verify exact frozen-logit and same-process replay on T4; do not promote multi-tile batching based on the measured speed and memory tradeoff.
 - [x] Compare single-tile eager and compiled inference, allocator retention, and cold/warm time on one T4. Whole-step Keras JIT was slower for the measured BraTS case.
 - [ ] Isolate resident tile forward and input/host transfer before choosing the JAX prediction default for production workloads.
+- [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
 The multi-device follow-up is to validate Keras `DataParallel` with the JAX
