@@ -26,7 +26,7 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
 _CONFIGURATION = "3d_fullres"

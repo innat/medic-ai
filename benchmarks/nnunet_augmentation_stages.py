@@ -12,14 +12,14 @@ import numpy as np
 from keras import ops
 
 from benchmarks.nnunet_cascade import _CASE_IDS, _MODALITIES, _case_root, _volume
-from medicai.trainers.nnunet.data.augmentation.intensity import image_transforms
-from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationConfig
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    crop_to_nonzero,
+from medicai.trainers.nnunet.preprocessing import (
     load_image_channels,
     normalize_and_resample_images,
 )
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationConfig
+from medicai.trainers.nnunet.transforms.random.random_intensity import image_transforms
+from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
 from medicai.transforms import Compose
 
 _SEED = 12345

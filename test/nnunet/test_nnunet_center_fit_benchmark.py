@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )

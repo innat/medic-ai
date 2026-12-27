@@ -16,11 +16,11 @@ from benchmarks.nnunet_vote_live import (
     _run_fit_study,
     _summarize_fit_matrix,
 )
-from medicai.trainers.nnunet.data.augmentation.spatial import LabelAwareAffine
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
+from medicai.trainers.nnunet.transforms.random.random_affine import LabelAwareAffine
 
 pytestmark = pytest.mark.unit
 

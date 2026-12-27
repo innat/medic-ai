@@ -11,11 +11,11 @@ import jax
 import keras
 import numpy as np
 
-from medicai.trainers.nnunet.data.augmentation.intensity import image_transforms
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
+from medicai.trainers.nnunet.transforms.random.random_intensity import image_transforms
 from medicai.transforms import Compose, RandomContrast, RandomGamma, TensorBundle
 
 _SHARED_CONTROLS = {

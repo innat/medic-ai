@@ -4,8 +4,8 @@ from random import Random
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.metadata.labels import collect_annotated_locations
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.metadata.labels import collect_annotated_locations
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
 

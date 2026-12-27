@@ -1,7 +1,6 @@
 import json
 import logging
 import math
-import random
 from collections.abc import Mapping, Sequence
 from copy import copy, deepcopy
 from pathlib import Path
@@ -19,35 +18,6 @@ from medicai.trainers.nnunet.cascade import (
     predict_cascade_input,
     prepare_cascade,
 )
-from medicai.trainers.nnunet.data.augmentation.spatial import dummy_2d_axes
-from medicai.trainers.nnunet.data.augmentation.transforms import (
-    AugmentationConfig,
-    AugmentationPipeline,
-)
-from medicai.trainers.nnunet.data.metadata.fingerprint import (
-    fingerprint_dataset,
-    fingerprint_source_signature,
-)
-from medicai.trainers.nnunet.data.metadata.labels import padding_label_id
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    load_image_channels,
-    preprocess_dataset,
-    validate_label_alignment,
-)
-from medicai.trainers.nnunet.data.sampling.dataset import (
-    build_pygrain_dataset,
-    nnUNetDataset,
-)
-from medicai.trainers.nnunet.data.splits.cross_validation import (
-    CrossValidationConfig,
-    generate_custom_splits,
-    generate_splits,
-    load_splits,
-    normalize_case_id,
-    save_splits,
-    validate_splits,
-)
 from medicai.trainers.nnunet.ensembling import average_archives, write_source_segmentation
 from medicai.trainers.nnunet.evaluation import evaluate_fold
 from medicai.trainers.nnunet.inference import (
@@ -62,6 +32,12 @@ from medicai.trainers.nnunet.inference import (
     prepare_volume,
     resolve_predict_folds,
 )
+from medicai.trainers.nnunet.metadata.fingerprint import (
+    fingerprint_dataset,
+    fingerprint_source_signature,
+)
+from medicai.trainers.nnunet.metadata.labels import padding_label_id
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.planning.planners import (
@@ -71,14 +47,37 @@ from medicai.trainers.nnunet.planning.planners import (
     nnUNetPlannerResEncXL,
 )
 from medicai.trainers.nnunet.postprocessing import fit_component_rules, replay_recipe
+from medicai.trainers.nnunet.preprocessing import (
+    load_image_channels,
+    preprocess_dataset,
+    validate_label_alignment,
+)
+from medicai.trainers.nnunet.sampling.dataset import (
+    build_pygrain_dataset,
+    nnUNetDataset,
+)
 from medicai.trainers.nnunet.selection import select_configuration
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry
+from medicai.trainers.nnunet.splits import (
+    CrossValidationConfig,
+    generate_custom_splits,
+    generate_splits,
+    load_splits,
+    normalize_case_id,
+    save_splits,
+    validate_splits,
+)
 from medicai.trainers.nnunet.training.provenance import (
     snapshot_training_inputs,
     snapshot_validation_sources,
 )
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
+from medicai.trainers.nnunet.transforms import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
+from medicai.trainers.nnunet.transforms.spatial.axes import dummy_2d_axes
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _LEGACY_NORMALIZATION_VERSION,

@@ -4,15 +4,15 @@ import keras
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet import preprocessing as preprocess_module
+from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.preprocessing import preprocess_case
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocess_module
-from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_case
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
-from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
-from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 
 

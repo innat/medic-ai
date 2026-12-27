@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks.nnunet_spatial_warp import _profile
-from medicai.trainers.nnunet.data.augmentation.jax_spatial import shared_neighbor_vote
+from medicai.trainers.nnunet.transforms.spatial.jax_spatial import shared_neighbor_vote
 
 
 @contextmanager
@@ -15,7 +15,8 @@ def live_shared_neighbor_vote():
     """Enable the benchmark candidate only for JAX center-output 3D labels."""
     import keras
 
-    from medicai.trainers.nnunet.data.augmentation.spatial import LabelAwareAffine, center_window
+    from medicai.trainers.nnunet.transforms.random.random_affine import LabelAwareAffine
+    from medicai.trainers.nnunet.transforms.spatial.affine import center_window
 
     if keras.config.backend() != "jax":
         raise ValueError("The shared-neighbor benchmark path requires JAX.")

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig
 
 

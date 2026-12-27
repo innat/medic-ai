@@ -6,14 +6,14 @@ import pytest
 from keras import ops
 from scipy.ndimage import label as scipy_label
 
-from medicai.trainers.nnunet.data.augmentation.cascade_components import (
+from medicai.trainers.nnunet.transforms.augmentation import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
+from medicai.trainers.nnunet.transforms.random.random_cascade_components import (
     RandomCascadeComponentRemoval,
     component_roots,
     sample_small_component,
-)
-from medicai.trainers.nnunet.data.augmentation.transforms import (
-    AugmentationConfig,
-    AugmentationPipeline,
 )
 from medicai.transforms import Compose
 

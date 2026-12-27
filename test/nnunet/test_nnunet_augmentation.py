@@ -3,13 +3,13 @@ import numpy as np
 import pytest
 from keras import ops
 
-from medicai.trainers.nnunet.data.augmentation.intensity import (
-    RandomPatchGaussianNoise,
-    image_transforms,
-)
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
+)
+from medicai.trainers.nnunet.transforms.random.random_intensity import (
+    RandomPatchGaussianNoise,
+    image_transforms,
 )
 from medicai.transforms import Compose, RandomAffine, RandomChoice, RandomContrast, RandomGamma
 

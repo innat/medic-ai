@@ -3,10 +3,10 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import NetworkContext, OutputSpec
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.planning.planners import plan_patch_topology
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 

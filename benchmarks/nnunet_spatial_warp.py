@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks.nnunet_paired_brats import _find_cases, _folds, _prepare_medicai, _write_json
-from medicai.trainers.nnunet.data.augmentation.spatial import (
+from medicai.trainers.nnunet.transforms.spatial.affine import (
     center_window,
     sample_volume_window,
     warp_categorical_patch,

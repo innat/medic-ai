@@ -1,3 +1,5 @@
+"""Image-only random intensity operations for nnU-Net training patches."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
@@ -21,7 +23,7 @@ from medicai.transforms.utils import (
 )
 
 if TYPE_CHECKING:
-    from .transforms import AugmentationConfig
+    from ..augmentation import AugmentationConfig
 
 
 class RandomPatchGaussianNoise(RandomTransform):

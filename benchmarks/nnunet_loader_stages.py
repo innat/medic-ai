@@ -243,9 +243,9 @@ class LoaderStageProbe:
         from keras.src.backend.jax import trainer
         from keras.src.trainers.data_adapters.grain_dataset_adapter import GrainDatasetAdapter
 
-        from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
-        from medicai.trainers.nnunet.data.sampling import dataset as sampling
-        from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+        from medicai.trainers.nnunet.sampling import dataset as sampling
+        from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
+        from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
         from medicai.transforms import Compose
 
         with ExitStack() as hooks:

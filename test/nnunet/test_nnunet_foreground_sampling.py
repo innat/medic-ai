@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing.pipeline import collect_class_locations
+from medicai.trainers.nnunet.preprocessing import collect_class_locations
 
 
 def test_foreground_location_pool_is_uniform_reproducible_and_keeps_one_percent():

@@ -6,10 +6,10 @@ from collections.abc import Mapping, Sequence
 from itertools import combinations
 from pathlib import Path
 
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.ensembling import score_configuration_ensemble
 from medicai.trainers.nnunet.evaluation import foreground_targets, summarize_scores
 from medicai.trainers.nnunet.inference import _LEGACY_WINDOW_POLICY, _NNUNET_WINDOW_POLICY
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 
 _POLICY_MISMATCH = (
     "All reports must use the same checkpoint kind and mirroring policy, "

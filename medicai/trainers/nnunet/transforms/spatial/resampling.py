@@ -1,3 +1,5 @@
+"""Spacing-aware image and categorical-label resampling for nnU-Net."""
+
 from collections.abc import Sequence
 from math import gcd
 from typing import Any
@@ -6,6 +8,7 @@ import keras
 import numpy as np
 from keras import ops
 
+from medicai.trainers.nnunet.utils.config import validate_image_resampling
 from medicai.transforms import Resize
 from medicai.utils.image import _resize_cubic_spline
 
@@ -185,3 +188,80 @@ def resize_array(data: np.ndarray, shape: tuple[int, ...], layout: str, nearest:
         )
         result = resize({"data": ops.convert_to_tensor(data, dtype="float32")})
         return ops.convert_to_numpy(result["data"])
+
+
+def resampled_shape(spatial_shape, original_spacing, target_spacing, configuration):
+    rank = len(spatial_shape)
+    sliced_volume = configuration == "2d" and rank == 3
+    target_ranks = (2, 3) if sliced_volume else (rank,)
+    if (
+        rank not in (2, 3)
+        or len(original_spacing) != rank
+        or len(target_spacing) not in target_ranks
+    ):
+        raise ValueError("Expected matching 2D or 3D spatial shape and spacing.")
+    if sliced_volume:
+        zoom = compute_zoom_factors(original_spacing[-2:], target_spacing[-2:])
+        zoom = (1, *zoom)
+    else:
+        zoom = compute_zoom_factors(original_spacing, target_spacing)
+    return tuple(
+        max(1, int(round(size * factor))) for size, factor in zip(spatial_shape, zoom, strict=True)
+    )
+
+
+def resample_channels(
+    images,
+    original_spacing,
+    target_spacing,
+    configuration,
+    *,
+    separate_coarse_axis=False,
+    image_resampling: str = "linear",
+):
+    validate_image_resampling(image_resampling)
+    target_shape = resampled_shape(
+        images[0].shape, original_spacing, target_spacing, configuration
+    )
+    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    if image_resampling == "cubic_spline":
+        if configuration == "2d" and len(target_shape) == 3:
+            axis = 0
+        with keras.device("cpu"):
+            return [
+                ops.convert_to_numpy(
+                    resize_spline_image(
+                        ops.convert_to_tensor(image[..., None]), target_shape, coarse_axis=axis
+                    )
+                )[..., 0]
+                for image in images
+            ]
+    return [
+        resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
+        for image in images
+    ]
+
+
+def resample_label_map(
+    label,
+    original_spacing,
+    target_spacing,
+    configuration,
+    *,
+    separate_coarse_axis=False,
+    class_ids: tuple[int, ...] | None = None,
+):
+    target_shape = resampled_shape(label.shape, original_spacing, target_spacing, configuration)
+
+    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
+    if class_ids is not None:
+        if configuration == "2d" and label.ndim == 3:
+            axis = 0  # Resize within each slice, not between slices.
+        # Cache preparation runs on CPU; the tensor resampler does not select a device.
+        with keras.device("cpu"):
+            result = resize_label_memberships(
+                ops.convert_to_tensor(label, dtype="int32"), target_shape, class_ids, coarse_axis=axis
+            )
+            return ops.convert_to_numpy(result).astype(np.int64)
+    result = resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)
+    return result[..., 0].astype(np.int64)

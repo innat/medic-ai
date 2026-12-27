@@ -6,12 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-from medicai.trainers.nnunet.data.preprocessing.normalization import is_ct_modality
-from medicai.trainers.nnunet.data.preprocessing.resampling import compute_zoom_factors
 from medicai.trainers.nnunet.planning.activation_budget import (
     conv_activation_budget,
     count_conv_activations,
 )
+from medicai.trainers.nnunet.transforms.intensity.normalization import is_ct_modality
+from medicai.trainers.nnunet.transforms.spatial.resampling import compute_zoom_factors
 from medicai.trainers.nnunet.utils.config import (
     _DEFAULT_IMAGE_RESAMPLING,
     _NORMALIZATION_VERSION,

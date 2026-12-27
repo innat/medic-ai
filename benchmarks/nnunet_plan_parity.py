@@ -257,12 +257,12 @@ def _medicai(
     image_resampling: str | None,
 ) -> dict:
     from medicai.trainers.nnunet import DatasetManifest, nnUNetPipeline
-    from medicai.trainers.nnunet.data.augmentation.transforms import (
+    from medicai.trainers.nnunet.preprocessing import preprocess_dataset
+    from medicai.trainers.nnunet.transforms.augmentation import (
         AugmentationConfig,
         AugmentationPipeline,
     )
-    from medicai.trainers.nnunet.data.preprocessing.pipeline import preprocess_dataset
-    from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
+    from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
 
     def augment(patch: list[int], spacing: list[float], mask_channels: tuple[int, ...]) -> dict:
         config = AugmentationConfig(intensity_augmentation=True)

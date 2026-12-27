@@ -11,8 +11,8 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
-from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocess_module
+from medicai.trainers.nnunet import preprocessing as preprocess_module
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 
 
 @pytest.mark.integration

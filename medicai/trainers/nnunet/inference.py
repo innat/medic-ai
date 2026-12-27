@@ -15,15 +15,15 @@ from keras import ops
 from scipy.ndimage import gaussian_filter
 from scipy.special import expit, softmax
 
-from medicai.trainers.nnunet.data.augmentation.transforms import validate_mirror_axes
-from medicai.trainers.nnunet.data.metadata.manifest import _ARRAY_SUFFIXES, load_sidecar_spacing
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    crop_to_nonzero,
+from medicai.trainers.nnunet.metadata.manifest import _ARRAY_SUFFIXES, load_sidecar_spacing
+from medicai.trainers.nnunet.models.unet import UNet
+from medicai.trainers.nnunet.preprocessing import (
     load_image_channels,
     normalize_and_resample_images,
 )
-from medicai.trainers.nnunet.data.preprocessing.resampling import resize_spatial, select_coarse_axis
-from medicai.trainers.nnunet.models.unet import UNet
+from medicai.trainers.nnunet.transforms.spatial.axes import validate_mirror_axes
+from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
+from medicai.trainers.nnunet.transforms.spatial.resampling import resize_spatial, select_coarse_axis
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
 from medicai.utils.inference import (

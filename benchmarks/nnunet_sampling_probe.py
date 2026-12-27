@@ -14,7 +14,7 @@ from benchmarks.nnunet_augmentation_profile import _CONFIGURATION, _SEED
 from benchmarks.nnunet_fit_batches import _array_digest, _batch_arrays
 from medicai.trainers.nnunet import CrossValidationConfig, nnUNetPipeline
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 
 
 def _crop_only(config, **kwargs):

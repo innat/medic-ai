@@ -14,8 +14,10 @@ import psutil
 from keras import ops
 
 from benchmarks.nnunet_spline_reference import _read_volume
-from medicai.trainers.nnunet.data.preprocessing.pipeline import resample_channels
-from medicai.trainers.nnunet.data.preprocessing.resampling import resize_spline_image
+from medicai.trainers.nnunet.transforms.spatial.resampling import (
+    resample_channels,
+    resize_spline_image,
+)
 from medicai.transforms import Resize
 
 

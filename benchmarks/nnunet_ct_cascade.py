@@ -17,8 +17,8 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
 from medicai.trainers.nnunet.planning.planners import patch_topology
+from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,

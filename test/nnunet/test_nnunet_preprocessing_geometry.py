@@ -1,10 +1,14 @@
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.preprocessing import pipeline as preprocessing
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
+from medicai.trainers.nnunet import preprocessing
+from medicai.trainers.nnunet.preprocessing import (
     collect_class_locations,
     load_labels,
+)
+from medicai.trainers.nnunet.transforms.spatial.resampling import (
+    resample_channels,
+    resample_label_map,
 )
 
 
@@ -17,10 +21,10 @@ def test_thick_slice_preprocessing_keeps_planes_separate(source_spacing, target_
     values = np.asarray([0, 2, 4, 7], dtype=np.float32)
     source = np.moveaxis(np.broadcast_to(values[:, None, None], (4, 2, 3)), 0, axis)
     labels = source.astype(np.int64)
-    (image,) = preprocessing.resample_channels(
+    (image,) = resample_channels(
         [source], source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
     )
-    label = preprocessing.resample_label_map(
+    label = resample_label_map(
         labels, source_spacing, target_spacing, "3d_fullres", separate_coarse_axis=True
     )
     expected = np.repeat(values, 2) if axis != 2 else values[1::2]
@@ -34,8 +38,8 @@ def test_thick_slice_preprocessing_keeps_planes_separate(source_spacing, target_
 def test_thick_slice_preprocessing_does_not_choose_an_arbitrary_tied_axis():
     image = np.arange(12, dtype=np.float32).reshape(3, 2, 2)
     source, target = (4, 4, 1), (2, 2, 1)
-    (ordinary,) = preprocessing.resample_channels([image], source, target, "3d_fullres")
-    (tied,) = preprocessing.resample_channels(
+    (ordinary,) = resample_channels([image], source, target, "3d_fullres")
+    (tied,) = resample_channels(
         [image], source, target, "3d_fullres", separate_coarse_axis=True
     )
     np.testing.assert_array_equal(tied, ordinary)
@@ -159,7 +163,7 @@ def test_image_loader_returns_source_nifti_affine(monkeypatch):
 def test_preprocessing_preserves_configured_ignore_label_id(monkeypatch, task_type, expected):
     labels = np.asarray([0, 1, 2, 0, 1, 2, 0, 1], dtype=np.int16).reshape(2, 2, 2)
     monkeypatch.setattr(
-        "medicai.trainers.nnunet.data.preprocessing.pipeline.load_medical_image",
+        "medicai.trainers.nnunet.preprocessing.load_medical_image",
         lambda _: _loaded(labels),
     )
 
@@ -242,10 +246,10 @@ def test_2d_configuration_resamples_3d_volumes_slice_wise():
     label = np.zeros((3, 8, 10), dtype=np.int64)
     label[:, 2:6, 3:7] = 2
 
-    resampled_image = preprocessing.resample_channels(
+    resampled_image = resample_channels(
         [image], original_spacing=[4.0, 1.0, 1.0], target_spacing=[0.5, 0.5], configuration="2d"
     )[0]
-    resampled_label = preprocessing.resample_label_map(
+    resampled_label = resample_label_map(
         label,
         original_spacing=[4.0, 1.0, 1.0],
         target_spacing=[0.5, 0.5],

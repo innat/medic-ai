@@ -5,16 +5,16 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.normalization import (
-    compute_intensity_stats,
-    is_ct_modality,
-)
-from medicai.trainers.nnunet.data.preprocessing.pipeline import (
-    compute_nonzero_bbox,
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.preprocessing import (
     hash_source_file,
     load_image_channels,
 )
+from medicai.trainers.nnunet.transforms.intensity.normalization import (
+    compute_intensity_stats,
+    is_ct_modality,
+)
+from medicai.trainers.nnunet.transforms.spatial.crop_foreground import compute_nonzero_bbox
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,

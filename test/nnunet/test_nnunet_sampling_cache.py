@@ -6,8 +6,8 @@ from threading import Event
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.sampling import dataset as sampling
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.sampling import dataset as sampling
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
 

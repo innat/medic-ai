@@ -9,13 +9,13 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
-from medicai.trainers.nnunet.data.cascade import append_previous_stage, load_previous_stage
-from medicai.trainers.nnunet.data.metadata.labels import (
+from medicai.trainers.nnunet.cascade_priors import append_previous_stage, load_previous_stage
+from medicai.trainers.nnunet.metadata.labels import (
     collect_annotated_locations,
     encode_regions,
     padding_label_id,
 )
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 
 _CASE_CACHE_MAX_BYTES = 256 * 1024**2
 _LoadedCase = tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]

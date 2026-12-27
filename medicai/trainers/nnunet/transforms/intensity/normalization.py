@@ -1,3 +1,5 @@
+"""Modality-specific intensity normalization for nnU-Net cases."""
+
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Any

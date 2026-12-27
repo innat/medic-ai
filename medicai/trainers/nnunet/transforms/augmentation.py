@@ -1,8 +1,9 @@
+"""Compose the nnU-Net training augmentation recipe."""
+
 import math
 import random
 from contextlib import nullcontext
 from dataclasses import dataclass
-from numbers import Integral
 
 import keras
 from keras import ops
@@ -11,28 +12,11 @@ from medicai.transforms import Compose, RandomChoice, RandomFlip
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
-from .cascade import RandomCascadeMorphology
-from .cascade_components import RandomCascadeComponentRemoval
-from .intensity import image_transforms
-from .spatial import (
-    CenterAffineChoice,
-    LabelAwareAffine,
-    SynchronizedScaleAffine,
-    dummy_2d_axes,
-)
-
-
-def validate_mirror_axes(axes, spatial_rank: int) -> tuple[int, ...]:
-    if (
-        not isinstance(axes, (tuple, list))
-        or any(
-            isinstance(axis, bool) or not isinstance(axis, Integral) or not 0 <= axis < spatial_rank
-            for axis in axes
-        )
-        or len(set(axes)) != len(axes)
-    ):
-        raise ValueError(f"Expected distinct mirror axes in [0, {spatial_rank - 1}], got {axes!r}.")
-    return tuple(int(axis) for axis in axes)
+from .random.random_affine import CenterAffineChoice, LabelAwareAffine, SynchronizedScaleAffine
+from .random.random_cascade_components import RandomCascadeComponentRemoval
+from .random.random_cascade_morphology import RandomCascadeMorphology
+from .random.random_intensity import image_transforms
+from .spatial.axes import dummy_2d_axes, validate_mirror_axes
 
 
 @dataclass

@@ -6,15 +6,15 @@ from benchmarks.nnunet_categorical_vote import (
     profile_vote_kernels,
     vote_kernels,
 )
-from medicai.trainers.nnunet.data.augmentation.jax_spatial import shared_neighbor_vote
-from medicai.trainers.nnunet.data.augmentation.spatial import (
-    center_window,
-    warp_categorical_patch,
-)
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
+from medicai.trainers.nnunet.transforms.spatial.affine import (
+    center_window,
+    warp_categorical_patch,
+)
+from medicai.trainers.nnunet.transforms.spatial.jax_spatial import shared_neighbor_vote
 
 pytestmark = pytest.mark.unit
 

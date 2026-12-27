@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.splits.cross_validation import (
+from medicai.trainers.nnunet.splits import (
     CrossValidationConfig,
     generate_custom_splits,
     generate_splits,

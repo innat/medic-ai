@@ -5,8 +5,8 @@ import pytest
 
 from medicai.trainers.nnunet import AnalysisReport, nnUNetPipeline
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.metadata import fingerprint as fingerprint_module
-from medicai.trainers.nnunet.data.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
+from medicai.trainers.nnunet.metadata import fingerprint as fingerprint_module
+from medicai.trainers.nnunet.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint, PreprocessedCaseProperties
 
 

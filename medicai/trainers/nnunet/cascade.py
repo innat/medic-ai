@@ -7,11 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from medicai.trainers.nnunet.data.cascade import append_previous_stage
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
-from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
-from medicai.trainers.nnunet.data.splits.cross_validation import normalize_case_id, validate_splits
+from medicai.trainers.nnunet.cascade_priors import append_previous_stage
 from medicai.trainers.nnunet.inference import (
     _CHECKPOINT_FILES,
     _LEGACY_WINDOW_POLICY,
@@ -24,6 +20,10 @@ from medicai.trainers.nnunet.inference import (
     resolve_predict_folds,
     restore_probabilities,
 )
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.preprocessing import hash_source_file
+from medicai.trainers.nnunet.splits import normalize_case_id, validate_splits
+from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     PreprocessedCaseProperties,

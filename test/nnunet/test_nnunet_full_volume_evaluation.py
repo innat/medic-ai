@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
+from medicai.trainers.nnunet.preprocessing import hash_source_file
 
 
 @pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based"])

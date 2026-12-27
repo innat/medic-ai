@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest
-from medicai.trainers.nnunet.data.preprocessing.pipeline import hash_source_file
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
+from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 

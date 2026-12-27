@@ -13,7 +13,7 @@ from benchmarks.nnunet_spatial_warp import (
     _verify_center,
     center_window,
 )
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )

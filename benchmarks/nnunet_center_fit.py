@@ -9,7 +9,7 @@ import numpy as np
 
 def full_grid_augmentor(*args, **kwargs):
     """Keep the original grid for the reference benchmark arm."""
-    from medicai.trainers.nnunet.data.augmentation.transforms import AugmentationPipeline
+    from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 
     return AugmentationPipeline(*args, **{**kwargs, "center_output": False})
 

@@ -12,13 +12,13 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.inference import ensemble_contract
+from medicai.trainers.nnunet.planning import planners
+from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.trainers.nnunet.data.sampling.dataset import nnUNetDataset
-from medicai.trainers.nnunet.inference import ensemble_contract
-from medicai.trainers.nnunet.planning import planners
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
     NetworkConfig,

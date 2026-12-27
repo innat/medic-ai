@@ -1,3 +1,5 @@
+"""Read and preprocess whole cases and maintain reusable nnU-Net caches."""
+
 import concurrent.futures
 import hashlib
 import json
@@ -6,32 +8,29 @@ from collections.abc import Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
-import keras
 import numpy as np
-from keras import ops
 from tqdm import tqdm
 
-from medicai.trainers.nnunet.data.metadata.labels import (
+from medicai.trainers.nnunet.metadata.labels import (
     collect_annotated_locations,
     sample_voxel_locations,
 )
-from medicai.trainers.nnunet.data.metadata.manifest import DatasetManifest, layout_spatial_dims
-from medicai.trainers.nnunet.data.preprocessing.normalization import (
+from medicai.trainers.nnunet.metadata.manifest import DatasetManifest, layout_spatial_dims
+from medicai.trainers.nnunet.transforms.intensity.normalization import (
     compute_normalization_mask,
     get_normalizer,
 )
-from medicai.trainers.nnunet.data.preprocessing.resampling import (
-    compute_zoom_factors,
-    resize_label_memberships,
+from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
+from medicai.trainers.nnunet.transforms.spatial.resampling import (
+    resample_channels,
+    resample_label_map,
     resize_spatial,
-    resize_spline_image,
     select_coarse_axis,
 )
 from medicai.trainers.nnunet.utils.config import (
     _LEGACY_NORMALIZATION_VERSION,
     PreprocessedCaseProperties,
     spatial_permutation,
-    validate_image_resampling,
 )
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
@@ -45,28 +44,6 @@ from medicai.trainers.nnunet.utils.io import (
 )
 
 _FOREGROUND_SAMPLING_VERSION = 1
-
-
-def compute_nonzero_bbox(
-    image: np.ndarray, *, spatial_dims: int | None = None
-) -> tuple[slice, ...]:
-    """Compute a bounding box around the nonzero region of an image.
-
-    Pass ``spatial_dims=2`` for an ``HWC`` image to distinguish it from
-    a channel-free ``DHW`` volume. ``DHWC`` is inferred as 3D by default.
-    """
-    rank = min(image.ndim, 3) if spatial_dims is None else spatial_dims
-    if rank not in (2, 3) or image.ndim not in (rank, rank + 1):
-        raise ValueError(f"Expected {rank} spatial axes with optional channels, got {image.shape}.")
-    mask = np.any(image != 0, axis=-1) if image.ndim > rank else image != 0
-
-    nonzero = np.nonzero(mask)
-    if len(nonzero[0]) == 0:
-        return tuple(slice(0, s) for s in mask.shape)
-
-    return tuple(
-        slice(int(nonzero[ax].min()), int(nonzero[ax].max()) + 1) for ax in range(mask.ndim)
-    )
 
 
 def bbox_to_list(bbox: tuple[slice, ...]) -> list[list[int]]:
@@ -120,88 +97,6 @@ def collect_class_locations(
     return class_locations
 
 
-def crop_to_nonzero(
-    image: np.ndarray,
-    label: np.ndarray | None = None,
-    pad: int = 0,
-    *,
-    spatial_dims: int | None = None,
-) -> tuple[np.ndarray, np.ndarray | None, tuple[slice, ...]]:
-    bbox = compute_nonzero_bbox(image, spatial_dims=spatial_dims)
-    shape = image.shape[: len(bbox)]
-
-    padded_bbox = tuple(
-        slice(max(0, s.start - pad), min(sh, s.stop + pad))
-        for s, sh in zip(bbox, shape, strict=True)
-    )
-
-    if image.ndim == len(shape):
-        cropped_image = image[padded_bbox]
-    else:
-        cropped_image = image[padded_bbox + (slice(None),)]
-
-    if label is None:
-        cropped_label = None
-    elif label.ndim == len(shape):
-        cropped_label = label[padded_bbox]
-    else:
-        cropped_label = label[padded_bbox + (slice(None),)]
-
-    return cropped_image, cropped_label, padded_bbox
-
-
-def resampled_shape(spatial_shape, original_spacing, target_spacing, configuration):
-    rank = len(spatial_shape)
-    sliced_volume = configuration == "2d" and rank == 3
-    target_ranks = (2, 3) if sliced_volume else (rank,)
-    if (
-        rank not in (2, 3)
-        or len(original_spacing) != rank
-        or len(target_spacing) not in target_ranks
-    ):
-        raise ValueError("Expected matching 2D or 3D spatial shape and spacing.")
-    if sliced_volume:
-        zoom = compute_zoom_factors(original_spacing[-2:], target_spacing[-2:])
-        zoom = (1, *zoom)
-    else:
-        zoom = compute_zoom_factors(original_spacing, target_spacing)
-    return tuple(
-        max(1, int(round(size * factor))) for size, factor in zip(spatial_shape, zoom, strict=True)
-    )
-
-
-def resample_channels(
-    images,
-    original_spacing,
-    target_spacing,
-    configuration,
-    *,
-    separate_coarse_axis=False,
-    image_resampling: str = "linear",
-):
-    validate_image_resampling(image_resampling)
-    target_shape = resampled_shape(
-        images[0].shape, original_spacing, target_spacing, configuration
-    )
-    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
-    if image_resampling == "cubic_spline":
-        if configuration == "2d" and len(target_shape) == 3:
-            axis = 0
-        with keras.device("cpu"):
-            return [
-                ops.convert_to_numpy(
-                    resize_spline_image(
-                        ops.convert_to_tensor(image[..., None]), target_shape, coarse_axis=axis
-                    )
-                )[..., 0]
-                for image in images
-            ]
-    return [
-        resize_spatial(image[..., None], target_shape, coarse_axis=axis)[..., 0]
-        for image in images
-    ]
-
-
 def normalize_and_resample_images(
     image_stack,
     original_spacing,
@@ -242,31 +137,6 @@ def normalize_and_resample_images(
         image_resampling=image_resampling,
     )
     return np.stack(resampled, axis=-1).astype(np.float32)
-
-
-def resample_label_map(
-    label,
-    original_spacing,
-    target_spacing,
-    configuration,
-    *,
-    separate_coarse_axis=False,
-    class_ids: tuple[int, ...] | None = None,
-):
-    target_shape = resampled_shape(label.shape, original_spacing, target_spacing, configuration)
-
-    axis = select_coarse_axis(original_spacing, target_spacing) if separate_coarse_axis else None
-    if class_ids is not None:
-        if configuration == "2d" and label.ndim == 3:
-            axis = 0  # Resize within each slice, not between slices.
-        # Cache preparation runs on CPU; the tensor resampler does not select a device.
-        with keras.device("cpu"):
-            result = resize_label_memberships(
-                ops.convert_to_tensor(label, dtype="int32"), target_shape, class_ids, coarse_axis=axis
-            )
-            return ops.convert_to_numpy(result).astype(np.int64)
-    result = resize_spatial(label[..., None], target_shape, nearest=True, coarse_axis=axis)
-    return result[..., 0].astype(np.int64)
 
 
 def load_image_channels(

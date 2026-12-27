@@ -10,9 +10,16 @@ See the [readiness checklist](READINESS.md) for verified milestones and
 remaining release checks.
 
 The public entry point is `nnUNetPipeline`. Analysis, planning, preprocessing,
-training, prediction, and nnU-Net-specific data support live under
-`medicai.trainers.nnunet`; reusable generic data-loading code remains in
-`medicai.dataloader`.
+training, and prediction all live under `medicai.trainers.nnunet`. Manifest
+handling, cross-validation, and PyGrain patch sampling are in `metadata/`,
+`splits.py`, and `sampling/` respectively.
+
+The nnU-Net-specific `transforms/` package mirrors `medicai.transforms`:
+`spatial/` contains crop and resampling logic, `intensity/` contains
+normalization, and `random/` contains stochastic training transforms. The
+augmentation recipe composes those transforms, while `preprocessing.py` owns
+whole-case reading and cache creation. These internal paths do not change
+the public workflow imports.
 
 Install MedicAI and the optional PyGrain dependency used by the training input
 pipeline:

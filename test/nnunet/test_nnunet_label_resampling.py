@@ -7,7 +7,7 @@ from keras import ops
 from scipy.ndimage import zoom
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
-from medicai.trainers.nnunet.data.preprocessing import resampling
+from medicai.trainers.nnunet.transforms.spatial import resampling
 from medicai.trainers.nnunet.utils.config import PreprocessedCaseProperties
 
 

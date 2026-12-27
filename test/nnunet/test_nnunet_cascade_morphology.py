@@ -4,7 +4,12 @@ import pytest
 from keras import ops
 from scipy.signal import correlate
 
-from medicai.trainers.nnunet.data.augmentation.cascade import (
+from medicai.trainers.nnunet.sampling.dataset import build_pygrain_dataset, nnUNetDataset
+from medicai.trainers.nnunet.transforms.augmentation import (
+    AugmentationConfig,
+    AugmentationPipeline,
+)
+from medicai.trainers.nnunet.transforms.random.random_cascade_morphology import (
     _CLOSE,
     _DILATE,
     _ERODE,
@@ -12,11 +17,6 @@ from medicai.trainers.nnunet.data.augmentation.cascade import (
     RandomCascadeMorphology,
     ball_morphology,
 )
-from medicai.trainers.nnunet.data.augmentation.transforms import (
-    AugmentationConfig,
-    AugmentationPipeline,
-)
-from medicai.trainers.nnunet.data.sampling.dataset import build_pygrain_dataset, nnUNetDataset
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig
 from medicai.transforms import Compose
 

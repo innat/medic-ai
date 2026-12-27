@@ -4,11 +4,11 @@ import random
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.augmentation.transforms import (
+from medicai.trainers.nnunet.sampling.dataset import build_pygrain_dataset, nnUNetDataset
+from medicai.trainers.nnunet.transforms.augmentation import (
     AugmentationConfig,
     AugmentationPipeline,
 )
-from medicai.trainers.nnunet.data.sampling.dataset import build_pygrain_dataset, nnUNetDataset
 from medicai.trainers.nnunet.utils.config import TrainingConfig
 
 pytestmark = pytest.mark.unit

@@ -27,9 +27,9 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
-from medicai.trainers.nnunet.data.preprocessing.resampling import select_coarse_axis
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
+from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
 
 _EPOCHS = 2
 _UPDATES_PER_EPOCH = 2

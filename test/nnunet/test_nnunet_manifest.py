@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.data.metadata.manifest import (
+from medicai.trainers.nnunet.metadata.manifest import (
     CaseRecord,
     DatasetManifest,
     TaskSpec,
