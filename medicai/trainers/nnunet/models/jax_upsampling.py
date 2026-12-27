@@ -8,8 +8,8 @@ def _padded_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     from jax import lax
     from jax import numpy as jnp
 
-    # Work around jax-ml/jax#31662. Remove this path once an upstream fix is
-    # verified on our 3D decoder shapes; explicit padding can otherwise cost memory.
+    # TODO(release-cleanup): Remove the padded benchmark path after comparing with
+    # native JAX (jax-ml/jax#31662); explicit padding can cost memory.
     kernel, bias = kernel.astype(image.dtype), bias.astype(image.dtype)
     interior = ((0, 0, 1),) * 3
     expanded = lax.pad(image, jnp.zeros((), image.dtype), ((0, 0, 0), *interior, (0, 0, 0)))
@@ -27,7 +27,8 @@ def _shuffle_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     """Project eight disjoint output voxels per input voxel, then interleave them."""
     from jax import numpy as jnp
 
-    # Avoid the slow JAX transpose-convolution backward path (jax-ml/jax#31662).
+    # TODO(release-cleanup): Recheck the native backward path (jax-ml/jax#31662)
+    # on our decoder shapes before keeping this as an internal optimization.
     batch, depth, height, width, in_channels = image.shape
     out_channels = bias.shape[0]
     # Keras stores transpose kernels as (kd, kh, kw, out, in).

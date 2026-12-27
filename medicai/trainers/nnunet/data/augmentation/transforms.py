@@ -43,6 +43,8 @@ class AugmentationConfig:
     p_scale: float = 0.2
     # RandomElasticTransform exists, but official nnU-Net v2 disables it by default.
     p_elastic: float = 0.0
+    # TODO(release-cleanup): Retire the spatial-only A/B gate from the built-in
+    # recipe when the pipeline enables intensity augmentation by default.
     intensity_augmentation: bool = False
     p_gamma: float = 0.3
     p_inverted_gamma: float = 0.1
@@ -97,6 +99,8 @@ class AugmentationPipeline:
         previous_stage_ids: tuple[int, ...] | None = None,
         *,
         center_output: bool = False,
+        # TODO(release-cleanup): Fold this experimental vote gate into the JAX
+        # fast-path decision or remove it if the native path wins.
         shared_neighbor_vote: bool = False,
     ):
         if config is None:
@@ -123,6 +127,8 @@ class AugmentationPipeline:
             categorical_ids["previous_stage"] = previous_stage_ids
         backend = keras.config.backend()
         if jit_compile is None:
+            # TODO(release-cleanup): Revisit the JAX-only default when the shipped
+            # TensorFlow and Torch versions pass affine JIT correctness and timing.
             jit_compile = backend == "jax"
         if seed is None:
             seed = random.randrange(1 << 30)

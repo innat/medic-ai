@@ -35,6 +35,8 @@ from medicai.utils.inference import (
 
 _NIFTI_EXTENSIONS = (".nii", ".nii.gz")
 _SLICES_PER_BATCH = 8
+# TODO(release-cleanup): Remove fixed-stride compatibility after regenerating
+# pre-release validation reports and cascade priors on the nnU-Net grid.
 _LEGACY_WINDOW_POLICY = "fixed_stride"
 _NNUNET_WINDOW_POLICY = "nnunet"
 _CHECKPOINT_FILES = {

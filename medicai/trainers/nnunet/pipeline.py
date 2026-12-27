@@ -115,7 +115,11 @@ class nnUNetPipeline:
         manifest_file: str | Path | None = None,
         trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
         *,
+        # TODO(release-cleanup): Make the full intensity recipe the default after
+        # native 2D, 3D, and cascade validation, then drop this rollout switch.
         intensity_augmentation: bool = False,
+        # TODO(release-cleanup): Drop the public benchmark switch after deciding
+        # whether to select the fast path internally or keep the native path alone.
         jax_fast_training: bool = False,
     ) -> None:
         """Set up dataset paths and the built-in training recipe.
@@ -492,6 +496,8 @@ class nnUNetPipeline:
         self,
         planner: str | None = None,
         *,
+        # TODO(release-cleanup): Remove the public linear comparison override once
+        # cubic is signed off; preserve the stored recipe for artifact validation.
         image_resampling: str = _DEFAULT_IMAGE_RESAMPLING,
     ) -> nnUNetPlan:
         """Derive and save every suitable configuration for this dataset.

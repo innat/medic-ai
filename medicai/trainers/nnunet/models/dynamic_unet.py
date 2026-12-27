@@ -25,6 +25,8 @@ def build_unet_from_plan(
 def build_unet_from_config(
     cfg: NetworkConfig,
     *,
+    # TODO(release-cleanup): Drop the padded decoder experiment and route any
+    # retained shuffle optimization internally rather than as a builder option.
     jax_padded_upsampling: bool = False,
     jax_shuffle_upsampling: bool = False,
 ) -> UNet:

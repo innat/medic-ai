@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 
 _DEFAULT_IMAGE_RESAMPLING = "cubic_spline"
+# TODO(release-cleanup): Retire the v1 normalization reader and missing-version
+# defaults after regenerating pre-release fingerprints, caches, and checkpoints.
 _LEGACY_NORMALIZATION_VERSION = 1
 _NORMALIZATION_VERSION = 2
 
@@ -474,6 +476,8 @@ class TrainingConfig:
         use_fg_oversampling=True,
         checkpoint_dir="outputs",
         save_every_n_epochs=50,
+        # TODO(release-cleanup): Drop the unused do_* and val_every_n_epochs
+        # fields once old training configs are no longer replayed.
         do_rotation=True,
         do_scaling=True,
         do_elastic=True,
@@ -524,6 +528,8 @@ class TrainingConfig:
     @classmethod
     def from_json(cls, path):
         data = load_json(path)
+        # TODO(release-cleanup): Remove the obsolete-key shim once training
+        # configs from pre-release runs are no longer replayed.
         for legacy_key in (
             "use_mixed_precision",
             "use_wandb",
