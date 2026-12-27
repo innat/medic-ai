@@ -3175,3 +3175,22 @@ updates rather than 256 scheduled batches. Keras dynamic loss scaling can
 skip an update without skipping the batch. The audit now checks consumed
 batches separately and records applied and skipped updates per epoch. V1
 did not produce a paired GPU comparison.
+
+[Kaggle T4 v2](https://www.kaggle.com/code/ipythonx/medicai-native-2d-batch-augmentation/versions/2)
+completed all four synthetic fits on one T4 with JAX and mixed float16.
+Each fit used batch size 8, two Grain readers with prefetch 2, and four
+epochs of 64 batches. The table compares per-patch to batched CPU augmentation;
+warm fit timings exclude epoch 1.
+
+| Patch and recipe | Warm loader ms/batch | Median warm fit s/epoch | Peak warm loader RSS |
+| --- | ---: | ---: | ---: |
+| 128 x 128 spatial | 34.5 to 14.4 | 2.26 to 0.97 | 1504 to 1546 MiB |
+| 256 x 256 full intensity | 100.2 to 66.1 | 6.36 to 4.51 | 1661 to 1861 MiB |
+
+Both pairs matched the sampled target checksums and processed all 256
+batches per arm. Applied updates matched by epoch: `[61, 63, 64, 64]`
+for spatial and `[62, 64, 64, 64]` for full intensity. Losses were close,
+not bit-identical. Warm fit time fell by 57% and 29%, with roughly 43 and
+200 MiB more peak loader RSS. Keep the experiment opt-in until representative
+native 2D data confirm the speed and host memory tradeoff. This run says
+nothing about volumetric or slice-from-volume augmentation.
