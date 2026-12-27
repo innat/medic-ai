@@ -257,9 +257,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     reopened.preprocessed_dir.rename(tmp_path / "saved_cache")
     new_case = tmp_path / "unseen.nii.gz"
     nib.save(nib.Nifti1Image(image * 2, affine), new_case)
-    prediction = nib.load(
-        reopened.predict(new_case, tmp_path / "unseen_seg.nii.gz")
-    )
+    prediction = nib.load(reopened.predict(new_case, tmp_path / "unseen_seg.nii.gz"))
     assert prediction.shape == (16, 16, 16)
     np.testing.assert_array_equal(prediction.affine, affine)
     assert set(np.unique(np.asanyarray(prediction.dataobj))) <= {0, 1}
@@ -280,20 +278,20 @@ def test_cascade_masks_share_spatial_augmentation_and_keep_separate_channels(tmp
     np.savez(path, image=image, label=prior, **payload)
     np.savez(prior_path, segmentation=prior)
     config = AugmentationConfig(
-        p_rotation=0,
-        p_scale=0,
-        p_mirror=1,
-        p_cascade_morphology=0,
-        p_cascade_component_removal=0,
+        prob_rotation=0,
+        prob_scale=0,
+        prob_mirror=1,
+        prob_cascade_morphology=0,
+        prob_cascade_component_removal=0,
         mirror_axes=(2,),
         intensity_augmentation=masked,
-        p_noise=0,
-        p_blur=0,
-        p_brightness=0,
-        p_contrast=0,
-        p_low_resolution=0,
-        p_inverted_gamma=0,
-        p_gamma=0,
+        prob_noise=0,
+        prob_blur=0,
+        prob_brightness=0,
+        prob_contrast=0,
+        prob_low_resolution=0,
+        prob_inverted_gamma=0,
+        prob_gamma=0,
     )
     dataset = nnUNetDataset(
         [path],

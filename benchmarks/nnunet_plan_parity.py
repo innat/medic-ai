@@ -286,7 +286,7 @@ def _medicai(
             "default_intensity_augmentation": AugmentationConfig().intensity_augmentation,
             "intensity_recipe": sampled.intensity_recipe["stages"],
             "probability_gates": {
-                key: value for key, value in asdict(config).items() if key.startswith("p_")
+                key: value for key, value in asdict(config).items() if key.startswith("prob_")
             },
             "scale_range": config.scale_range,
         }

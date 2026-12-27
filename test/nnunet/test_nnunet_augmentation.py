@@ -35,7 +35,9 @@ def test_nnunet_augmentation_defaults_to_jit_only_on_jax(monkeypatch, backend, e
 def test_independent_affine_outcomes_warp_each_input_at_most_once(
     monkeypatch, patch, choice, rotates, scales
 ):
-    config = AugmentationConfig(p_rotation=0.2, p_scale=0.4, p_mirror=0, label_fill_value=7)
+    config = AugmentationConfig(
+        prob_rotation=0.2, prob_scale=0.4, prob_mirror=0, label_fill_value=7
+    )
     cascade = len(patch) == 3
     augment = AugmentationPipeline(
         config, patch_size=patch, seed=12, jit_compile=False, cascade=cascade
@@ -98,7 +100,7 @@ def test_independent_affine_outcomes_warp_each_input_at_most_once(
 )
 def test_nnunet_scale_is_one_output_to_input_draw_per_patch(patch, spacing, ignored_axis):
     augment = AugmentationPipeline(
-        AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0),
+        AugmentationConfig(prob_rotation=0, prob_scale=1, prob_mirror=0),
         patch_size=patch,
         spacing=spacing,
         seed=5,
@@ -123,7 +125,7 @@ def test_dummy_2d_combined_warp_never_changes_the_coarse_coordinate(coarse_axis)
     patch[coarse_axis] = 3
     spacing[coarse_axis] = 5
     augment = AugmentationPipeline(
-        AugmentationConfig(p_rotation=1, p_scale=1, p_mirror=0, scale_range=(1.4, 1.4)),
+        AugmentationConfig(prob_rotation=1, prob_scale=1, prob_mirror=0, scale_range=(1.4, 1.4)),
         patch_size=patch,
         spacing=spacing,
         seed=5,
@@ -156,7 +158,9 @@ def test_fixed_scale_samples_the_expected_centered_coordinate_grid(
     patch, spacing, ignored_axis, scale
 ):
     augment = AugmentationPipeline(
-        AugmentationConfig(p_rotation=0, p_scale=1, p_mirror=0, scale_range=(scale, scale)),
+        AugmentationConfig(
+            prob_rotation=0, prob_scale=1, prob_mirror=0, scale_range=(scale, scale)
+        ),
         patch_size=patch,
         spacing=spacing,
         seed=5,
@@ -186,12 +190,12 @@ def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape)
     label = np.full(shape, 1, dtype=np.int32)
     label[(1,) * rank] = 4
     config = AugmentationConfig(
-        p_rotation=0,
-        p_scale=1,
-        p_mirror=0,
+        prob_rotation=0,
+        prob_scale=1,
+        prob_mirror=0,
         scale_range=(0.6, 0.6),
-        p_cascade_morphology=0,
-        p_cascade_component_removal=0,
+        prob_cascade_morphology=0,
+        prob_cascade_component_removal=0,
     )
     augment = AugmentationPipeline(
         config,
@@ -221,7 +225,7 @@ def test_label_warp_chooses_the_largest_membership_not_the_closest_corner(shape)
 def test_label_warp_counts_padding_as_a_membership(shape, label_ids, padding):
     rank = len(shape)
     augment = AugmentationPipeline(
-        AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=padding),
+        AugmentationConfig(prob_rotation=1, prob_scale=0, prob_mirror=0, label_fill_value=padding),
         patch_size=shape,
         seed=12,
         jit_compile=False,
@@ -248,7 +252,7 @@ def test_label_warp_does_not_combine_padding_with_annotated_background(shape):
 
     for fill, expected in ((-1, 1), (0, 0)):
         augment = AugmentationPipeline(
-            AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0, label_fill_value=fill),
+            AugmentationConfig(prob_rotation=1, prob_scale=0, prob_mirror=0, label_fill_value=fill),
             patch_size=shape,
             cascade=True,
             label_ids=(0, 1),
@@ -280,7 +284,7 @@ def test_default_jax_augmentation_compiles_with_implicit_seed(patch):
 
 
 def test_patch_key_changes_draws_without_advancing_the_unkeyed_stream():
-    config = AugmentationConfig(p_rotation=1, p_scale=0, p_mirror=0)
+    config = AugmentationConfig(prob_rotation=1, prob_scale=0, prob_mirror=0)
     augment, reference = [
         AugmentationPipeline(config, patch_size=(8, 10), seed=12) for _ in range(2)
     ]
@@ -470,17 +474,17 @@ def test_patch_intensity_only_corrects_active_patches(
 def test_final_patch_intensity_only_then_joint_mirror(cascade):
     config = AugmentationConfig(
         intensity_augmentation=True,
-        p_rotation=0,
-        p_scale=0,
-        p_mirror=1,
+        prob_rotation=0,
+        prob_scale=0,
+        prob_mirror=1,
         mirror_axes=(2,),
-        p_noise=0,
-        p_blur=0,
-        p_brightness=0,
-        p_contrast=1,
-        p_low_resolution=0,
-        p_inverted_gamma=0,
-        p_gamma=0,
+        prob_noise=0,
+        prob_blur=0,
+        prob_brightness=0,
+        prob_contrast=1,
+        prob_low_resolution=0,
+        prob_inverted_gamma=0,
+        prob_gamma=0,
     )
     augment = AugmentationPipeline(
         config, patch_size=(2, 4, 5), seed=7, jit_compile=False, cascade=cascade
@@ -507,16 +511,16 @@ def test_final_patch_intensity_only_then_joint_mirror(cascade):
 def test_full_intensity_recipe_replays_on_selected_backend(patch):
     config = AugmentationConfig(
         intensity_augmentation=True,
-        p_rotation=0,
-        p_scale=0,
-        p_mirror=0,
-        p_noise=1,
-        p_blur=1,
-        p_brightness=1,
-        p_contrast=1,
-        p_low_resolution=1,
-        p_inverted_gamma=1,
-        p_gamma=1,
+        prob_rotation=0,
+        prob_scale=0,
+        prob_mirror=0,
+        prob_noise=1,
+        prob_blur=1,
+        prob_brightness=1,
+        prob_contrast=1,
+        prob_low_resolution=1,
+        prob_inverted_gamma=1,
+        prob_gamma=1,
     )
     first, second = [AugmentationPipeline(config, patch_size=patch, seed=5) for _ in range(2)]
     assert first.patch_transform.jit_compile == (keras.config.backend() == "jax")
@@ -536,17 +540,17 @@ def test_full_intensity_recipe_replays_on_selected_backend(patch):
 def test_mask_is_mirrored_and_applied_only_to_selected_modalities_and_not_targets():
     config = AugmentationConfig(
         intensity_augmentation=True,
-        p_rotation=0,
-        p_scale=0,
-        p_mirror=1,
+        prob_rotation=0,
+        prob_scale=0,
+        prob_mirror=1,
         mirror_axes=(1,),
-        p_noise=0,
-        p_blur=0,
-        p_brightness=0,
-        p_contrast=0,
-        p_low_resolution=0,
-        p_inverted_gamma=0,
-        p_gamma=0,
+        prob_noise=0,
+        prob_blur=0,
+        prob_brightness=0,
+        prob_contrast=0,
+        prob_low_resolution=0,
+        prob_inverted_gamma=0,
+        prob_gamma=0,
     )
     augment = AugmentationPipeline(
         config,

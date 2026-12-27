@@ -75,7 +75,7 @@ def test_mirroring_is_opt_in_and_requires_recorded_training_axes():
 
 
 def test_augmentation_uses_its_declared_mirror_axes():
-    config = AugmentationConfig(p_rotation=0, p_scale=0, p_mirror=1, mirror_axes=(1,))
+    config = AugmentationConfig(prob_rotation=0, prob_scale=0, prob_mirror=1, mirror_axes=(1,))
     augmentor = AugmentationPipeline(config, patch_size=(4, 5))
     image = np.arange(20, dtype=np.float32).reshape(4, 5, 1)
     label = image.astype(np.int32)[..., 0]

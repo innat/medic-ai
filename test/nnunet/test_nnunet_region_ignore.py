@@ -162,7 +162,11 @@ def test_region_memberships_are_encoded_after_categorical_warp(tmp_path, monkeyp
     )
     augmentor = AugmentationPipeline(
         AugmentationConfig(
-            p_rotation=0, p_scale=1, p_mirror=0, scale_range=(0.6, 0.6), label_fill_value=-1
+            prob_rotation=0,
+            prob_scale=1,
+            prob_mirror=0,
+            scale_range=(0.6, 0.6),
+            label_fill_value=-1,
         ),
         patch_size=shape,
         label_ids=(0, 1, 4, 9),

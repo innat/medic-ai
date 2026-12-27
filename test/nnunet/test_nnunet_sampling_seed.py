@@ -149,7 +149,7 @@ def test_grain_prefetch_rejects_nonpositive_or_noninteger_size(size):
 def test_seeded_augmentation_survives_probes_and_reader_changes(tmp_path, patch_size, intensity):
     pytest.importorskip("grain")
     augmentor = AugmentationPipeline(
-        AugmentationConfig(p_rotation=1, p_scale=0.5, intensity_augmentation=intensity),
+        AugmentationConfig(prob_rotation=1, prob_scale=0.5, intensity_augmentation=intensity),
         patch_size=patch_size,
         seed=27,
         normalization_mask_channels=(0,) if intensity else (),

@@ -18,7 +18,9 @@ from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
 
 
 def _crop_only(config, **kwargs):
-    return AugmentationPipeline(replace(config, p_rotation=0, p_scale=0, p_mirror=0), **kwargs)
+    return AugmentationPipeline(
+        replace(config, prob_rotation=0, prob_scale=0, prob_mirror=0), **kwargs
+    )
 
 
 def _read(

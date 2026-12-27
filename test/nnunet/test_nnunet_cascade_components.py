@@ -75,7 +75,9 @@ def test_component_removal_runs_after_morphology_and_replays_by_patch_key():
     prior = np.zeros(shape, dtype=np.int32)
     prior[1:3, 1:3, 1:3] = prior[7:9, 7:9, 7:9] = 1
     augmentor = AugmentationPipeline(
-        AugmentationConfig(p_rotation=0, p_scale=0, p_mirror=0, p_cascade_component_removal=1),
+        AugmentationConfig(
+            prob_rotation=0, prob_scale=0, prob_mirror=0, prob_cascade_component_removal=1
+        ),
         patch_size=shape,
         seed=7,
         cascade=True,

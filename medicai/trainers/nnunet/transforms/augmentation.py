@@ -21,25 +21,25 @@ from .spatial.axes import dummy_2d_axes, validate_mirror_axes
 
 @dataclass
 class AugmentationConfig:
-    """Probability gates and parameters for nnU-Net-style transforms."""
+    """Configure nnU-Net transforms using ``prob_*`` gates between 0 and 1."""
 
-    p_rotation: float = 0.2
-    p_scale: float = 0.2
+    prob_rotation: float = 0.2
+    prob_scale: float = 0.2
     # RandomElasticTransform exists, but official nnU-Net v2 disables it by default.
-    p_elastic: float = 0.0
+    prob_elastic: float = 0.0
     # TODO(release-cleanup): Retire the spatial-only A/B gate from the built-in
     # recipe when the pipeline enables intensity augmentation by default.
     intensity_augmentation: bool = False
-    p_gamma: float = 0.3
-    p_inverted_gamma: float = 0.1
-    p_noise: float = 0.1
-    p_blur: float = 0.2
-    p_brightness: float = 0.15
-    p_contrast: float = 0.15
-    p_low_resolution: float = 0.25
-    p_mirror: float = 0.5
-    p_cascade_morphology: float = 0.4
-    p_cascade_component_removal: float = 0.2
+    prob_gamma: float = 0.3
+    prob_inverted_gamma: float = 0.1
+    prob_noise: float = 0.1
+    prob_blur: float = 0.2
+    prob_brightness: float = 0.15
+    prob_contrast: float = 0.15
+    prob_low_resolution: float = 0.25
+    prob_mirror: float = 0.5
+    prob_cascade_morphology: float = 0.4
+    prob_cascade_component_removal: float = 0.2
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
     scale_range: tuple[float, float] = (0.7, 1.4)  # Output-to-input sampling grid factors.
     elastic_alpha: float = 300.0
@@ -94,8 +94,8 @@ class AugmentationPipeline:
         self.spacing = tuple(float(value) for value in spacing) if spacing is not None else None
 
         c = self.config
-        if not (0.0 <= c.p_rotation <= 1.0 and 0.0 <= c.p_scale <= 1.0):
-            raise ValueError("p_rotation and p_scale must be in [0, 1].")
+        if not (0.0 <= c.prob_rotation <= 1.0 and 0.0 <= c.prob_scale <= 1.0):
+            raise ValueError("prob_rotation and prob_scale must be in [0, 1].")
         keys = ["image", "label"]
         if cascade:
             keys.append("previous_stage")
@@ -124,7 +124,7 @@ class AugmentationPipeline:
             raise ValueError("spacing must have one value per spatial patch axis.")
         self.input_layout = "HWC" if spatial_rank == 2 else "DHWC"
         axes = tuple(range(spatial_rank)) if c.mirror_axes is None else c.mirror_axes
-        self.mirror_axes = validate_mirror_axes(axes, spatial_rank) if c.p_mirror > 0 else ()
+        self.mirror_axes = validate_mirror_axes(axes, spatial_rank) if c.prob_mirror > 0 else ()
 
         self.scale_range = _validate_nonnegative_range(c.scale_range, "scale_range", positive=True)
         axis_names = ("y", "x") if spatial_rank == 2 else ("z", "y", "x")
@@ -136,7 +136,7 @@ class AugmentationPipeline:
         self.initial_patch_size = self._compute_initial_patch_size(c)
         foreground_ids = tuple(label for label in (previous_stage_ids or ()) if label > 0)
 
-        rotate, scale = c.p_rotation, c.p_scale
+        rotate, scale = c.prob_rotation, c.prob_scale
         # Select at most one affine using the joint distribution of two independent gates.
         affine_prob = rotate + (1.0 - rotate) * scale
         affine_choices = (
@@ -210,7 +210,7 @@ class AugmentationPipeline:
             flips = [
                 RandomFlip(
                     keys=keys,
-                    prob=c.p_mirror,
+                    prob=c.prob_mirror,
                     spatial_axis=axis,
                     input_layout=self.input_layout,
                     seed=None if seed is None else seed + axis + 1,
@@ -226,19 +226,24 @@ class AugmentationPipeline:
                     None if seed is None else seed + 2 * spatial_rank + 8,
                 )
             cascade_ops = []
-            if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_morphology:
+            if cascade and spatial_rank == 3 and foreground_ids and c.prob_cascade_morphology:
                 cascade_ops.append(
                     RandomCascadeMorphology(
                         foreground_ids,
-                        prob=c.p_cascade_morphology,
+                        prob=c.prob_cascade_morphology,
                         seed=seed + 3 * spatial_rank + 16,
                     )
                 )
-            if cascade and spatial_rank == 3 and foreground_ids and c.p_cascade_component_removal:
+            if (
+                cascade
+                and spatial_rank == 3
+                and foreground_ids
+                and c.prob_cascade_component_removal
+            ):
                 cascade_ops.append(
                     RandomCascadeComponentRemoval(
                         foreground_ids,
-                        prob=c.p_cascade_component_removal,
+                        prob=c.prob_cascade_component_removal,
                         seed=seed + 3 * spatial_rank + 17,
                     )
                 )
@@ -304,14 +309,14 @@ class AugmentationPipeline:
     def _compute_initial_patch_size(self, config):
         """Conservatively enlarge the sampled patch for spatial resampling."""
         patch = self.patch_size
-        grid_scale = max(1.0, self.scale_range[1]) if config.p_scale > 0 else 1.0
+        grid_scale = max(1.0, self.scale_range[1]) if config.prob_scale > 0 else 1.0
 
         angles = {
             "z": max(abs(value) for value in self.rotation_factor.get("z", (0.0, 0.0))),
             "y": max(abs(value) for value in self.rotation_factor.get("y", (0.0, 0.0))),
             "x": max(abs(value) for value in self.rotation_factor.get("x", (0.0, 0.0))),
         }
-        if config.p_rotation <= 0:
+        if config.prob_rotation <= 0:
             angles = {axis: 0.0 for axis in angles}
         half = [size / 2.0 for size in patch]
         if len(patch) == 2:

@@ -89,11 +89,11 @@ def test_cascade_training_priors_replay_but_validation_does_not_perturb(tmp_path
     np.savez(prior_path, segmentation=prior)
     augmentor = AugmentationPipeline(
         AugmentationConfig(
-            p_rotation=0,
-            p_scale=0,
-            p_mirror=0,
-            p_cascade_morphology=1,
-            p_cascade_component_removal=0,
+            prob_rotation=0,
+            prob_scale=0,
+            prob_mirror=0,
+            prob_cascade_morphology=1,
+            prob_cascade_component_removal=0,
         ),
         patch_size=shape,
         seed=11,

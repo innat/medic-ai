@@ -138,13 +138,13 @@ def image_transforms(
         (
             "gaussian_noise",
             RandomPatchGaussianNoise,
-            config.p_noise,
+            config.prob_noise,
             {"stddev_range": config.noise_stddev_range},
         ),
         (
             "gaussian_blur",
             RandomGaussianBlur,
-            config.p_blur,
+            config.prob_blur,
             {
                 "sigma_range": (0.5, 1.0),
                 "channel_wise": True,
@@ -152,12 +152,17 @@ def image_transforms(
                 "channel_prob": 0.5,
             },
         ),
-        ("brightness", RandomScaleIntensity, config.p_brightness, contrast),
-        ("contrast", RandomPatchContrast, config.p_contrast, {**contrast, "preserve_range": True}),
+        ("brightness", RandomScaleIntensity, config.prob_brightness, contrast),
+        (
+            "contrast",
+            RandomPatchContrast,
+            config.prob_contrast,
+            {**contrast, "preserve_range": True},
+        ),
         (
             "low_resolution",
             RandomSimulateLowResolution,
-            config.p_low_resolution,
+            config.prob_low_resolution,
             {
                 "scale_range": (0.5, 1.0),
                 "channel_wise": True,
@@ -169,10 +174,10 @@ def image_transforms(
         (
             "inverted_gamma",
             RandomPatchGamma,
-            config.p_inverted_gamma,
+            config.prob_inverted_gamma,
             {**gamma, "invert_image": True},
         ),
-        ("gamma", RandomPatchGamma, config.p_gamma, {**gamma, "invert_image": False}),
+        ("gamma", RandomPatchGamma, config.prob_gamma, {**gamma, "invert_image": False}),
     )
     transforms, stages = [], []
     for index, (name, transform, prob, options) in enumerate(specs):

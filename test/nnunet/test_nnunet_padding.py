@@ -70,9 +70,9 @@ def test_padding_becomes_background_without_removing_annotated_ignore_ids(
     def fixed_augmentor(config, **kwargs):
         config = replace(
             config,
-            p_mirror=0.0,
-            p_rotation=0.0,
-            p_scale=float(padding == "affine"),
+            prob_mirror=0.0,
+            prob_rotation=0.0,
+            prob_scale=float(padding == "affine"),
             scale_range=(2.0, 2.0),
         )
         augmentor = AugmentationPipeline(config, **kwargs)

@@ -83,13 +83,13 @@ def _matched_augmentor(enabled: bool):
             config = replace(
                 config,
                 intensity_augmentation=True,
-                p_noise=0,
-                p_blur=0,
-                p_brightness=0,
-                p_contrast=0,
-                p_low_resolution=0,
-                p_inverted_gamma=0,
-                p_gamma=0,
+                prob_noise=0,
+                prob_blur=0,
+                prob_brightness=0,
+                prob_contrast=0,
+                prob_low_resolution=0,
+                prob_inverted_gamma=0,
+                prob_gamma=0,
             )
             kwargs["seed"] = _SEED
         return AugmentationPipeline(config, **kwargs)
