@@ -47,6 +47,34 @@ def _canonical_rule(selection: int | list | tuple) -> list[int]:
     return [int(selection)]
 
 
+def _task_from_upstream(dataset: dict, label_manager):
+    from medicai.trainers.nnunet import TaskSpec
+
+    tags = {int(value): name for name, value in dataset["labels"].items() if isinstance(value, int)}
+    labels = {
+        tags.get(int(value), f"label_{value}"): int(value) for value in label_manager.all_labels
+    }
+    regions = {}
+    if label_manager.has_regions:
+        regions = {
+            name: _canonical_rule(ids)
+            for name, ids in dataset["labels"].items()
+            if name not in {"background", "ignore"}
+        }
+    return TaskSpec(
+        (
+            "region_based"
+            if regions
+            else "binary" if list(labels.values()) == [0, 1] else "multi_class"
+        ),
+        ["segmentation"],
+        labels,
+        regions=regions,
+        regions_class_order=dataset.get("regions_class_order") if regions else None,
+        ignore_class_ids=[label_manager.ignore_label] if label_manager.has_ignore_label else [],
+    )
+
+
 def _same_scores(reference: dict, candidate: dict) -> bool:
     def equal(left, right):
         left = np.nan if left is None else left
@@ -90,7 +118,7 @@ def compare_postprocessing(
     )
     from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
 
-    from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec
+    from medicai.trainers.nnunet import CaseRecord, DatasetManifest
     from medicai.trainers.nnunet.postprocessing import fit_component_rules, replay_recipe
     from medicai.trainers.nnunet.preprocessing import hash_source_file
     from medicai.trainers.nnunet.splits import normalize_case_id
@@ -113,33 +141,11 @@ def compare_postprocessing(
             raise ValueError(f"Fit prediction and ground-truth geometry differ for {name}.")
 
     label_manager = PlansManager(plans).get_label_manager(dataset)
-    tags = {int(value): name for name, value in dataset["labels"].items() if isinstance(value, int)}
-    labels = {
-        tags.get(int(value), f"label_{value}"): int(value) for value in label_manager.all_labels
-    }
-    regions = {}
-    if label_manager.has_regions:
-        regions = {
-            name: _canonical_rule(ids)
-            for name, ids in dataset["labels"].items()
-            if name not in {"background", "ignore"}
-        }
-    task = TaskSpec(
-        (
-            "region_based"
-            if regions
-            else "binary" if list(labels.values()) == [0, 1] else "multi_class"
-        ),
-        ["segmentation"],
-        labels,
-        regions=regions,
-        regions_class_order=dataset.get("regions_class_order") if regions else None,
-        ignore_class_ids=[label_manager.ignore_label] if label_manager.has_ignore_label else [],
-    )
+    task = _task_from_upstream(dataset, label_manager)
     target_keys = (
-        dict(zip(regions, label_manager.foreground_regions, strict=True))
-        if regions
-        else {name: value for name, value in labels.items() if value != 0}
+        dict(zip(task.regions, label_manager.foreground_regions, strict=True))
+        if task.regions
+        else {name: value for name, value in task.labels.items() if value != 0}
     )
 
     output.mkdir(parents=True, exist_ok=True)

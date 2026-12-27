@@ -32,6 +32,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
 - [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
 - [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
+- [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [ ] Compare learned postprocessing on shared real upstream out-of-fold masks and export on shared pre-resampling logits and source geometry.
 - [ ] Compare sliding-window inference on the same preprocessed inputs and upstream patch model through a benchmark-only adapter; verify mirroring and fold aggregation separately.
 

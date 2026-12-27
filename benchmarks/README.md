@@ -175,6 +175,21 @@ upstream plans and dataset JSON, and the final checkpoint. It also saves the
 channel-first logits and upstream case properties as `pre_export/*.npz` for
 the subsequent export audit, without rerunning the network.
 
+To replay those artifacts through both source-space exporters:
+
+```bash
+KERAS_BACKEND=torch python -m benchmarks.nnunet_export_parity \
+  --artifacts /path/to/shared_artifacts --output-dir /tmp/nnunet-export-parity
+```
+
+The export audit casts the captured logits to float32 before activation or
+resampling. It checks the source shape and affine, exact hard masks, and
+probability error. It does not test preprocessing or sliding-window inference.
+Local fixtures passed against upstream 2.8.1 for binary, multiclass,
+overlapping regions, and anisotropic binary export. All restored the original
+shape and affine after resampling, cropping, and axis permutation, with zero
+hard-mask differences and absolute probability error at most `1e-5`.
+
 ## How to run
 
 **Option 1**: `cli`
