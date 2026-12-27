@@ -125,7 +125,7 @@ host container. The loader-only processes peaked at 6.87 GiB RSS for low
 resolution and 8.83 GiB for the cascade. The fit processes peaked at 14.46
 and 14.65 GiB RSS respectively, with about 9.14 GiB sampled total GPU memory
 use in both. Cache-free prediction restored the source NIfTI shape and affine.
-Full-intensity augmentation and the local CPU OOM remain separate checks.
+The local CPU OOM remains separate from Kaggle capacity.
 
 To test full-intensity capacity on the same plan, add
 `--intensity-augmentation` to `prepare --planned`. The loader probes and both
@@ -133,6 +133,39 @@ fits use the saved setting. Each fit checks that its training provenance
 contains all seven image-only stages in order before reporting success. The
 Kaggle entry point accepts the corresponding `intensity_augmentation=True`
 keyword; changing this option does not change preprocessing or inference.
+
+[Kaggle v3](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)
+passed all seven stages with the full recipe on the same native plan. Loader-only
+RSS peaked at 7.13 GiB for low resolution and 9.11 GiB for the cascade. Fit peak
+RSS was 14.72 GiB, and sampled total GPU memory peaked at 9.12 GiB. All three
+fits recorded the intended recipe and cache-free export restored the source
+geometry. This confirms capacity for the short protocol, not throughput parity
+or a fix for the local OOM.
+
+### Shared-Mask Postprocessing Parity
+
+Install MedicAI and the upstream nnU-Net source in the same benchmark
+environment. Run deterministic NIfTI masks through both packages on CPU:
+
+```bash
+KERAS_BACKEND=torch python -m benchmarks.nnunet_postprocessing_parity \
+  --output-dir /tmp/nnunet-postprocessing-parity
+```
+
+The synthetic binary, multiclass, and overlapping-region fixtures use disjoint
+fit and replay cases. To compare artifacts from a real upstream run, pass
+`--predictions` (raw out-of-fold masks before cleanup), `--references` (matching
+ground truth), `--held-out` (raw prediction masks with disjoint case IDs), and
+`--dataset-json`. Pass `--plans-json` to use the reader from the upstream plan;
+without it, the benchmark uses `NibabelIO`. The report compares ordered rules,
+before/after Dice and IoU, voxel differences, and source geometry. The runner
+copies predictions to a scratch directory before upstream writes its fit
+artifacts. This does not load either model or compare inference.
+
+The local upstream 2.8.1 run matched binary, multiclass, and overlapping-region
+fixtures on ordered rules, Dice, IoU, and source geometry, with zero voxel
+differences across all six fit masks and three held-out replay masks. This is
+synthetic method coverage; a real upstream out-of-fold artifact run is still open.
 
 ## How to run
 

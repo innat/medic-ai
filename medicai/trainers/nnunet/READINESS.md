@@ -31,13 +31,14 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify the bounded real Lung CT cascade: low-resolution folds, out-of-fold priors, cascade fit, and cache-free prediction on the original NIfTI grid.
 - [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
 - [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
-- [ ] Compare learned postprocessing on shared unprocessed out-of-fold masks and export on shared pre-resampling logits and source geometry.
+- [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
+- [ ] Compare learned postprocessing on shared real upstream out-of-fold masks and export on shared pre-resampling logits and source geometry.
 - [ ] Compare sliding-window inference on the same preprocessed inputs and upstream patch model through a benchmark-only adapter; verify mirroring and fold aggregation separately.
 
 ### Release Gates And Follow-Ups
 
 - [x] Verify the unmodified Lung CT plan with spatial-only augmentation at batch size 2 and the planned network width on one Kaggle T4 (v2). Measure loader host RAM separately from model VRAM.
-- [ ] Repeat native-plan capacity checks with the full intensity augmentation recipe.
+- [x] Verify native-plan Lung CT capacity with all seven intensity stages recorded, separate loader and fit memory probes, and cache-free export on one T4 (v3).
 - [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
@@ -53,3 +54,4 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 - [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
 - [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
+- [Full-intensity Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)
