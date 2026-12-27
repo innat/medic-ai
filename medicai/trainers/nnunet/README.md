@@ -336,6 +336,11 @@ resampled. If you switch recipes, run `preprocess()` again before training and
 use the matching plan for prediction or resume. Older saved plans without this
 setting still use linear interpolation.
 
+If you have an older pre-release plan containing `kernel_size` or
+`conv_per_stage`, rerun `pipeline.plan()` and `pipeline.preprocess(incremental=True)`
+before starting a new run. Use the original MedicAI revision to resume or
+load checkpoints from that older plan.
+
 ## 5. Preprocess And Cache Full Cases
 
 Fingerprinting and preprocessing use the same union-of-modalities nonzero

@@ -59,6 +59,18 @@ def test_analyze_returns_fingerprint_without_writing_pipeline_artifacts(tmp_path
 
 
 @pytest.mark.unit
+def test_fingerprint_persists_manifest_derived_metadata(tmp_path):
+    pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
+
+    with pytest.raises(TypeError, match="modalities"):
+        pipeline.fingerprint(modalities=["MR"])
+
+    computed = pipeline.fingerprint()
+    assert computed.modalities == ["CT"]
+    assert DatasetFingerprint.from_json(pipeline.fingerprint_path).to_dict() == computed.to_dict()
+
+
+@pytest.mark.unit
 def test_plan_reuses_read_only_analysis_and_reopened_fingerprint(tmp_path, monkeypatch):
     labels = np.zeros(8 * 8 * 8, dtype=np.int16)
     labels[100:140] = 1

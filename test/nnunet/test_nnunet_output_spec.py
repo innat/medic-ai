@@ -70,7 +70,6 @@ def test_builtin_output_spec_builds_from_symbolic_inputs(
         config.pool_op_kernel_sizes = [[1, 2, 2], [2, 2, 2]]
     if residual:
         config.encoder_blocks_per_stage = [1, 1, 1]
-        config.conv_per_stage = 1
     trainer = _trainer(plan, config, tmp_path)
     model = trainer.model
     sample = keras.ops.ones((1, *config.patch_size, config.input_channels))

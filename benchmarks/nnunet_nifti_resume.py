@@ -147,7 +147,6 @@ def _start(dataset_root: Path, work_dir: Path, dataset: str) -> dict:
         cfg.patch_size, cfg.target_spacing
     )
     cfg.n_pooling = len(cfg.pool_op_kernel_sizes)
-    cfg.kernel_size = cfg.conv_kernel_sizes[0]
     cfg.base_filters, cfg.max_filters, cfg.batch_size = 2, 8, 1
     plan.selected_configuration = _CONFIGURATION
     plan.to_json(pipeline.plan_path)

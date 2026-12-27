@@ -98,7 +98,6 @@ def _configure_plan(plan: nnUNetPlan, *, native_patch: bool, planned: bool) -> d
                 network.patch_size, network.target_spacing
             )
             network.n_pooling = len(network.pool_op_kernel_sizes)
-            network.kernel_size = network.conv_kernel_sizes[0]
         if not planned:
             network.base_filters, network.max_filters, network.batch_size = 2, 8, 1
     return native_patches

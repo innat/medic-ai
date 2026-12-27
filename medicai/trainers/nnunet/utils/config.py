@@ -154,9 +154,7 @@ class NetworkConfig:
         n_pooling=5,
         base_filters=32,
         max_filters=320,
-        kernel_size=None,
         pool_op_kernel_sizes=None,
-        conv_per_stage=2,
         deep_supervision=True,
         n_classes=2,
         n_modalities=1,
@@ -172,9 +170,7 @@ class NetworkConfig:
         self.n_pooling = n_pooling
         self.base_filters = base_filters
         self.max_filters = max_filters
-        self.kernel_size = kernel_size if kernel_size is not None else [3, 3, 3]
         self.pool_op_kernel_sizes = pool_op_kernel_sizes if pool_op_kernel_sizes is not None else []
-        self.conv_per_stage = conv_per_stage
         self.deep_supervision = deep_supervision
         self.n_classes = n_classes
         self.n_modalities = n_modalities
@@ -188,12 +184,8 @@ class NetworkConfig:
         if self.encoder_blocks_per_stage is not None and (
             len(self.encoder_blocks_per_stage) != n_pooling + 1
             or any(type(count) is not int or count < 1 for count in self.encoder_blocks_per_stage)
-            or conv_per_stage != 1
         ):
-            raise ValueError(
-                "A residual encoder requires one positive block count per stage and "
-                "conv_per_stage=1 for the decoder."
-            )
+            raise ValueError("A residual encoder requires one positive block count per stage.")
 
     @property
     def input_channels(self) -> int:
@@ -453,7 +445,6 @@ class TrainingConfig:
 
     def __init__(
         self,
-        optimizer="sgd",
         lr=1e-2,
         weight_decay=3e-5,
         momentum=0.99,
@@ -464,23 +455,12 @@ class TrainingConfig:
         iters_per_epoch=250,
         gradient_accumulation_steps=1,
         deep_supervision=True,
-        ds_loss_weights=None,
         use_ema=False,
         ema_momentum=0.9999,
         use_fg_oversampling=True,
         checkpoint_dir="outputs",
         save_every_n_epochs=50,
-        # TODO(release-cleanup): Drop the unused do_* and val_every_n_epochs
-        # fields once old training configs are no longer replayed.
-        do_rotation=True,
-        do_scaling=True,
-        do_elastic=True,
-        do_mirror=True,
-        do_gamma=True,
-        do_gaussian_noise=True,
-        val_every_n_epochs=1,
     ):
-        self.optimizer = optimizer
         self.lr = lr
         self.weight_decay = weight_decay
         self.momentum = momentum
@@ -494,7 +474,6 @@ class TrainingConfig:
         self.gradient_accumulation_steps = gradient_accumulation_steps
 
         self.deep_supervision = deep_supervision
-        self.ds_loss_weights = ds_loss_weights if ds_loss_weights is not None else []
 
         self.use_ema = use_ema
         self.ema_momentum = ema_momentum
@@ -503,15 +482,6 @@ class TrainingConfig:
 
         self.checkpoint_dir = checkpoint_dir
         self.save_every_n_epochs = save_every_n_epochs
-
-        self.do_rotation = do_rotation
-        self.do_scaling = do_scaling
-        self.do_elastic = do_elastic
-        self.do_mirror = do_mirror
-        self.do_gamma = do_gamma
-        self.do_gaussian_noise = do_gaussian_noise
-
-        self.val_every_n_epochs = val_every_n_epochs
 
     def to_dict(self):
         return vars(self)

@@ -83,7 +83,6 @@ def test_residual_model_preserves_output_contract_and_round_trips(tmp_path, rank
         max_filters=8,
         n_classes=2,
         pool_op_kernel_sizes=[[2] * rank] * 2,
-        conv_per_stage=1,
         encoder_blocks_per_stage=[1, 3, 4],
     )
     model = build_unet_from_config(config)

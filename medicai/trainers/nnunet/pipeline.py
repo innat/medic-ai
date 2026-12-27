@@ -445,13 +445,16 @@ class nnUNetPipeline:
             },
         )
 
-    def fingerprint(
-        self,
-        modalities=None,
-        class_names=None,
-        image_type=None,
-    ) -> DatasetFingerprint:
-        """Revalidate raw cases and save their dataset fingerprint."""
+    def fingerprint(self) -> DatasetFingerprint:
+        """Revalidate the manifest's raw cases and save their dataset fingerprint.
+
+        Returns:
+            Fingerprint computed from the task and cases in the manifest.
+
+        Raises:
+            ValueError: If dataset validation fails.
+            RuntimeError: If analysis does not produce a fingerprint.
+        """
         report = self.analyze()
         report.raise_if_errors()
         fingerprint = report.fingerprint

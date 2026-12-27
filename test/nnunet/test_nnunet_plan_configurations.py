@@ -8,7 +8,13 @@ from medicai.trainers.nnunet.planning.activation_budget import (
     conv_activation_budget,
     count_conv_activations,
 )
-from medicai.trainers.nnunet.utils.config import DatasetFingerprint, NetworkConfig, nnUNetPlan
+from medicai.trainers.nnunet.transforms.augmentation import AugmentationConfig
+from medicai.trainers.nnunet.utils.config import (
+    DatasetFingerprint,
+    NetworkConfig,
+    TrainingConfig,
+    nnUNetPlan,
+)
 
 
 def _plan(selected_configuration="2d"):
@@ -31,6 +37,42 @@ def test_plan_rejects_unknown_configuration_with_available_choices():
 
     with pytest.raises(ValueError, match="available configurations: 2d"):
         plan.get_configuration("3d_fullres")
+
+
+@pytest.mark.unit
+def test_plan_round_trip_omits_inert_network_fields(tmp_path):
+    plan = _plan()
+    plan.plan_2d = NetworkConfig(
+        spatial_dims=2,
+        patch_size=[16, 16],
+        n_pooling=1,
+        pool_op_kernel_sizes=[[2, 2]],
+        conv_kernel_sizes=[[1, 3], [3, 3]],
+    )
+    path = tmp_path / "nnunet_plans.json"
+    plan.to_json(path)
+
+    config = nnUNetPlan.from_json(path).get_configuration("2d").to_dict()
+    assert {"kernel_size", "conv_per_stage"}.isdisjoint(config)
+    assert config["conv_kernel_sizes"] == [[1, 3], [3, 3]]
+
+
+@pytest.mark.unit
+def test_training_config_round_trip_omits_inert_training_fields(tmp_path):
+    config = TrainingConfig(lr=0.002, iters_per_epoch=5)
+    path = tmp_path / "training_config.json"
+    config.to_json(path)
+
+    saved = TrainingConfig.from_json(path).to_dict()
+    assert {"optimizer", "ds_loss_weights", "val_every_n_epochs"}.isdisjoint(saved)
+    assert not any(key.startswith("do_") for key in saved)
+    assert saved["lr"] == 0.002
+    assert saved["iters_per_epoch"] == 5
+
+
+@pytest.mark.unit
+def test_augmentation_config_does_not_offer_elastic_controls():
+    assert {"prob_elastic", "elastic_alpha", "elastic_sigma"}.isdisjoint(vars(AugmentationConfig()))
 
 
 @pytest.mark.unit

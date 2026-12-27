@@ -123,9 +123,8 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
     strides, kernels = patch_topology(network.patch_size, network.target_spacing)
     network.pool_op_kernel_sizes = strides
     network.conv_kernel_sizes = kernels
-    network.kernel_size = kernels[0]
     network.n_pooling = len(strides)
-    network.base_filters, network.max_filters, network.conv_per_stage = 4, 16, 1
+    network.base_filters, network.max_filters = 4, 16
     network.batch_size = 2
     plan.to_json(pipeline.plan_path)
     preprocessing = pipeline.preprocess(configurations=_CONFIGURATION, num_workers=1)

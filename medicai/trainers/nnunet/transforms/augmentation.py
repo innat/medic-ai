@@ -21,12 +21,13 @@ from .spatial.axes import dummy_2d_axes, validate_mirror_axes
 
 @dataclass
 class AugmentationConfig:
-    """Configure nnU-Net transforms using ``prob_*`` gates between 0 and 1."""
+    """Configure nnU-Net transforms using ``prob_*`` gates between 0 and 1.
+
+    Like the upstream default recipe, this recipe does not use elastic deformation.
+    """
 
     prob_rotation: float = 0.2
     prob_scale: float = 0.2
-    # RandomElasticTransform exists, but official nnU-Net v2 disables it by default.
-    prob_elastic: float = 0.0
     # TODO(release-cleanup): Retire the spatial-only A/B gate from the built-in
     # recipe when the pipeline enables intensity augmentation by default.
     intensity_augmentation: bool = False
@@ -42,8 +43,6 @@ class AugmentationConfig:
     prob_cascade_component_removal: float = 0.2
     rotation_angle_range: float = math.pi / 6  # Official isotropic 3D default: +/-30 degrees.
     scale_range: tuple[float, float] = (0.7, 1.4)  # Output-to-input sampling grid factors.
-    elastic_alpha: float = 300.0
-    elastic_sigma: float = 14.0
     gamma_range: tuple[float, float] = (0.7, 1.5)
     noise_stddev_range: tuple[float, float] = (0.0, 0.1)
     label_fill_value: int = 0
