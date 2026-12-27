@@ -165,7 +165,7 @@ artifacts. This does not load either model or compare inference.
 The local upstream 2.8.1 run matched binary, multiclass, and overlapping-region
 fixtures on ordered rules, Dice, IoU, and source geometry, with zero voxel
 differences across all six fit masks and three held-out replay masks. This is
-synthetic method coverage; a real upstream out-of-fold artifact run is still open.
+synthetic method coverage for all three task types.
 
 `benchmarks.nnunet_shared_brats_artifacts` runs one bounded upstream 3D BraTS
 fold on one GPU. It fits cleanup on two held-out-from-training masks and
@@ -174,6 +174,16 @@ output keeps the raw masks, both reference sets in separate directories,
 upstream plans and dataset JSON, and the final checkpoint. It also saves the
 channel-first logits and upstream case properties as `pre_export/*.npz` for
 the subsequent export audit, without rerunning the network.
+
+[Kaggle BraTS shared-artifact v1](https://www.kaggle.com/code/ipythonx/medicai-brats-shared-artifact-parity/versions/1)
+completed one fold on a T4 with upstream 2.8.1 (nine training cases, three
+validation cases, 64 updates). On shared out-of-fold masks, both implementations
+selected the same largest-component rule for tumor core (label IDs 2 and 3)
+using cases 001 and 005. They matched before/after Dice and IoU and produced
+voxel-identical masks on both fit cases and on the separate replay case 009.
+Mean foreground Dice on the two rule-fitting cases was 0.3583 before and
+0.3746 after cleanup in both implementations. This is a parity check, not a
+model-quality comparison.
 
 To replay those artifacts through both source-space exporters:
 
@@ -189,6 +199,12 @@ Local fixtures passed against upstream 2.8.1 for binary, multiclass,
 overlapping regions, and anisotropic binary export. All restored the original
 shape and affine after resampling, cropping, and axis permutation, with zero
 hard-mask differences and absolute probability error at most `1e-5`.
+
+The local CPU replay of the three v1 BraTS cases used the same frozen logits in
+both exporters. All restored the `240 x 240 x 155` source grid and affine with
+zero differing mask voxels. Maximum absolute probability error was `1.2e-7`
+in every case. This verifies real isotropic region-based export separately
+from model execution, sliding-window blending, and anisotropic resampling.
 
 ## How to run
 

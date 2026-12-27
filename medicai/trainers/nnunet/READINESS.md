@@ -35,7 +35,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
 - [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
-- [ ] Compare learned postprocessing on shared real upstream out-of-fold masks and export on shared pre-resampling logits and source geometry.
+- [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
+- [ ] Extend real shared-artifact coverage to class-wise cleanup and export with anisotropic resampling.
 - [ ] Compare sliding-window inference on the same preprocessed inputs and upstream patch model through a benchmark-only adapter; verify mirroring and fold aggregation separately.
 
 ### Release Gates And Follow-Ups
@@ -56,6 +57,7 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 - [Native 2D batch augmentation benchmark](../../../benchmarks/README.md#native-2d-batch-augmentation)
 - [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
 - [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
+- [Real BraTS postprocessing and export comparison](../../../benchmarks/README.md#shared-mask-postprocessing-parity)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
 - [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
 - [Full-intensity Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)
