@@ -33,7 +33,8 @@ coverage does not constitute full upstream parity or release sign-off.
 
 ### Release Gates And Follow-Ups
 
-- [ ] Verify the unmodified Lung CT plan at its planned batch size and network width, measuring loader host RAM separately from model VRAM.
+- [x] Verify the unmodified Lung CT plan with spatial-only augmentation at batch size 2 and the planned network width on one Kaggle T4 (v2). Measure loader host RAM separately from model VRAM.
+- [ ] Repeat native-plan capacity checks with the full intensity augmentation recipe.
 - [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
@@ -48,3 +49,4 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 - [Real Lung CT cascade smoke test](../../../benchmarks/README.md#native-lung-ct-cascade)
 - [Interrupted NIfTI training checks](../../../benchmarks/README.md#interrupted-3d-nifti-training)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
+- [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)

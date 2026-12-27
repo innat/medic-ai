@@ -118,6 +118,15 @@ time separately from preparation. The Kaggle runner samples GPU 0 total memory
 usage and host RSS per stage. The run checks capacity, not peak allocator
 memory, production throughput, or segmentation quality.
 
+[Kaggle v2](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
+passed all seven stages with `80 x 192 x 160` patches, batch size 2,
+32-320 filters, and spatial-only augmentation. It used one T4 and a 30 GiB
+host container. The loader-only processes peaked at 6.87 GiB RSS for low
+resolution and 8.83 GiB for the cascade. The fit processes peaked at 14.46
+and 14.65 GiB RSS respectively, with about 9.14 GiB sampled total GPU memory
+use in both. Cache-free prediction restored the source NIfTI shape and affine.
+Full-intensity augmentation and the local CPU OOM remain separate checks.
+
 ## How to run
 
 **Option 1**: `cli`
