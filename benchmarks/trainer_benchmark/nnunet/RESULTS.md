@@ -575,6 +575,26 @@ forward time from device-side flip/inverse/accumulation or measure matched
 upstream mirror time. The isolated placement arms are not a substitute for
 the paired placement experiment above. Keep production inference unchanged.
 
+#### Mirror Scaling Against Upstream
+
+Run `nnunet_mirror_scaling.py upstream` with the frozen upstream artifacts,
+`--dataset-root`, `--shared`, and `--output`. Run `medicai` with the same
+`--shared` directory and the trained MedicAI checkpoint `--work` directory,
+once with Keras JAX and once with Keras Torch. Keep the GPU and CUDA float16
+compute matched, and use one isolated process per arm. Each arm warms both
+policies, then alternates no TTA and all eight mirror views. The report
+records the actual native window starts, input hash, architecture fields,
+weight identities, warm latency ratio, and repeat score differences.
+
+The two frameworks receive the same preprocessed voxels, but have different
+trained weights and native accumulation: upstream uses FP16 GPU stitching;
+MedicAI averages views and stitches in FP32. End-to-end window ratios are
+the primary comparisons, not logits or Dice. An additional upstream-only
+trace counts actual forwards and waits for one output value per tile; it is
+diagnostic and not included in the uninstrumented baseline. The two MedicAI
+arms use the same weights and score policy to help separate backend effects
+from pipeline differences. The benchmark does not retrain either network.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
