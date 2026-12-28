@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from functools import wraps
+from hashlib import sha256
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -55,6 +56,13 @@ KERAS_ARMS = {
     "keras_mirror_pairs": ("keras_mirror_pairs", ("mirror",), "keras_batch_mirror"),
 }
 LOOP_ARMS = {"tile_loop": (), "tile_loop_mirror": ("mirror",)}
+STAGING_ARMS = {
+    "tiles_host": ("host", ()),
+    "tiles_resident": ("resident", ()),
+    "tiles_host_mirror": ("host", ("mirror",)),
+    "tiles_resident_mirror": ("resident", ("mirror",)),
+    "tiles_paired_mirror": ("paired", ("mirror",)),
+}
 TILES_PER_CHUNK = 4
 
 
@@ -582,6 +590,136 @@ def run_tile_loop_arm(args, fixture, pipeline):
     }
 
 
+def staged_tile_pass(head, tiles, info, num_classes):
+    """Return a normal FP32 stitched volume and time the full-score Keras calls."""
+    calls = []
+
+    def predict_tiles():
+        for tile, window in zip(tiles, info["slices"], strict=True):
+            started = perf_counter()
+            scores = head.predict_on_batch(tile)
+            calls.append(perf_counter() - started)
+            yield scores, [window], info["importance_map"]
+
+    started = perf_counter()
+    scores = predictor_module.merge_patches(predict_tiles(), info, num_classes=num_classes)
+    return scores, {"window_s": perf_counter() - started, "keras_call_s": sum(calls)}
+
+
+def profile_staged_pair(head, host, resident, info, num_classes, repeats):
+    """Alternate input order in-process without changing the compiled tile predictor."""
+    inputs = {"host": host, "resident": resident}
+    samples = {name: [] for name in inputs}
+    for tiles in inputs.values():
+        staged_tile_pass(head, tiles, info, num_classes)
+    predict_function = head.predict_function
+    max_delta = 0.0
+    exact = True
+    close = True
+    paired_deltas = []
+    for index in range(repeats):
+        order = ("host", "resident") if index % 2 == 0 else ("resident", "host")
+        scores = {}
+        for name in order:
+            scores[name], sample = staged_tile_pass(head, inputs[name], info, num_classes)
+            samples[name].append(sample)
+        delta = np.abs(scores["host"] - scores["resident"])
+        if not np.isfinite(delta).all():
+            raise ValueError("Staging comparison produced nonfinite stitched scores.")
+        max_delta = max(max_delta, float(delta.max()))
+        exact &= bool(np.array_equal(scores["host"], scores["resident"]))
+        close &= bool(np.allclose(scores["host"], scores["resident"], atol=1e-6, rtol=1e-6))
+        paired_deltas.append(
+            samples["host"][-1]["keras_call_s"] - samples["resident"][-1]["keras_call_s"]
+        )
+    return {
+        "samples": samples,
+        "median_window_s": {
+            name: median(sample["window_s"] for sample in rows) for name, rows in samples.items()
+        },
+        "median_keras_call_s": {
+            name: median(sample["keras_call_s"] for sample in rows)
+            for name, rows in samples.items()
+        },
+        "paired_host_minus_resident_keras_s": paired_deltas,
+        "median_host_minus_resident_keras_s": median(paired_deltas),
+        "same_predict_function": predict_function is head.predict_function,
+        "same_process_max_score_error": max_delta,
+        "same_process_scores_exact": exact,
+        "same_process_scores_close": close,
+    }
+
+
+def run_staged_tile_arm(args, fixture, pipeline):
+    mode, tta_names = STAGING_ARMS[args.arm]
+    if args.device == "cuda" and not keras.distribution.list_devices("gpu"):
+        raise RuntimeError("No GPU is visible; cannot measure GPU tile staging.")
+    case, network, padded, info = prepare_first_case(fixture, pipeline)
+    model, _, provenance = pipeline._load_fold_model(0, "final")
+    tta = TTAConfig.resolve(tta_names, network, provenance)
+    head = FinalOutputPredictor(model, tta=tta, jit_compile=True)
+    host = tuple(
+        np.ascontiguousarray(padded[(slice(None), *window, slice(None))])
+        for window in info["slices"]
+    )
+    resident = ()
+    if mode != "host":
+        # Move only placement outside the timed window; both call predict_on_batch
+        # and return all scores to the same NumPy stitcher.
+        resident = tuple(keras.ops.convert_to_tensor(tile) for tile in host)
+    report = {
+        "case": case,
+        "keras": keras.__version__,
+        "checkpoint_ids": fixture["folds"],
+        "device": args.device,
+        "tile_count": len(host),
+        "view_count": len(tta.views),
+        "tile_dtype": str(host[0].dtype),
+        "tile_bytes_per_volume": sum(tile.nbytes for tile in host),
+        "resident_input_bytes": sum(tile.nbytes for tile in host) if resident else 0,
+        "placement": mode,
+    }
+    if mode == "paired":
+        report["paired"] = profile_staged_pair(
+            head, host, resident, info, network.n_classes, args.repeats
+        )
+        return report
+
+    samples = []
+    tiles = resident if mode == "resident" else host
+
+    def call():
+        scores, sample = staged_tile_pass(head, tiles, info, network.n_classes)
+        samples.append(sample)
+        return scores
+
+    scores, timings = timed_windows(call, args.repeats, args.device)
+    if not np.isfinite(scores).all():
+        raise ValueError("Staging comparison produced nonfinite stitched scores.")
+    reference_path = (
+        args.work
+        / "staging_scores"
+        / f"{args.device}_{keras.config.backend()}"
+        / case
+        / f"{len(tta.views)}_views.npy"
+    )
+    if mode == "host":
+        reference_path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(reference_path, scores, allow_pickle=False)
+    elif reference_path.is_file():
+        reference = np.load(reference_path, allow_pickle=False)
+        delta = np.abs(reference - scores)
+        report["cross_process_max_score_error"] = float(delta.max())
+        report["cross_process_mean_score_error"] = float(delta.mean())
+    report["windows"] = timings
+    report["warm_keras_call_s"] = [sample["keras_call_s"] for sample in samples[1:]]
+    report["median_warm_keras_call_s"] = median(report["warm_keras_call_s"])
+    report["stitched_score_sha256"] = sha256(
+        np.ascontiguousarray(scores).view(np.uint8)
+    ).hexdigest()
+    return report
+
+
 def run_arm(args):
     fixture = _read_json(args.work / "fixture.json")
     pipeline = nnUNetPipeline(args.work)
@@ -596,13 +734,23 @@ def run_arm(args):
         return run_stitch_replay_arm(args, fixture, pipeline)
     if args.arm in LOOP_ARMS:
         return run_tile_loop_arm(args, fixture, pipeline)
+    if args.arm in STAGING_ARMS:
+        return run_staged_tile_arm(args, fixture, pipeline)
     return run_keras_arm(args, fixture, pipeline)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "arm", choices=("prepare", "export_profile", "stitch_replay", *LOOP_ARMS, *KERAS_ARMS)
+        "arm",
+        choices=(
+            "prepare",
+            "export_profile",
+            "stitch_replay",
+            *LOOP_ARMS,
+            *STAGING_ARMS,
+            *KERAS_ARMS,
+        ),
     )
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

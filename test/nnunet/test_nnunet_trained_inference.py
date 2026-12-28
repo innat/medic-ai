@@ -5,9 +5,12 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_keras_stitching import prepare_windows
 from benchmarks.trainer_benchmark.nnunet.nnunet_trained_inference import (
     profile_source_export,
+    profile_staged_pair,
     profile_window_pass,
+    staged_tile_pass,
 )
 from medicai.trainers.nnunet import TaskSpec
 from medicai.trainers.nnunet.inference.predictor import (
@@ -78,3 +81,32 @@ def test_export_profile_times_both_policies_and_keeps_mask_identical(tmp_path):
     assert report["mask_only"]["warm_median"]["write_probability_archive_s"] == 0
     assert report["mask_and_probabilities"]["warm_median"]["write_probability_archive_s"] > 0
     assert report["archive_bytes"] > 0
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="Checks compiled Keras JAX prediction.")
+@pytest.mark.parametrize("tta", [(), ("mirror",)], ids=["no-tta", "mirror"])
+def test_staged_inputs_keep_full_scores_and_use_the_same_compiled_predictor(tta):
+    patch_size = (4, 5, 6)
+    windows = dict(overlap=0.5, mode="gaussian", padding_mode="constant", cval=0)
+    network = SimpleNamespace(patch_size=patch_size, spatial_dims=3, n_classes=2)
+    image = np.random.default_rng(33).standard_normal((3, 8, 9, 1), dtype=np.float32)
+    inputs = keras.Input((*patch_size, 1))
+    model = keras.Model(inputs, keras.layers.Conv3D(2, 3, padding="same")(inputs))
+    policy = TTAConfig.resolve(tta, network, {"run_metadata": {"inference_mirror_axes": [0, 1, 2]}})
+    head = FinalOutputPredictor(model, tta=policy, jit_compile=True)
+    expected = predict_volume(head, image, network, **windows).values
+    padded, info = prepare_windows(image, patch_size, **windows)
+    host = tuple(
+        np.ascontiguousarray(padded[(slice(None), *s, slice(None))]) for s in info["slices"]
+    )
+    resident = tuple(keras.ops.convert_to_tensor(tile) for tile in host)
+
+    scores, timing = staged_tile_pass(head, resident, info, network.n_classes)
+    np.testing.assert_array_equal(scores[0], expected)
+    assert timing["window_s"] >= timing["keras_call_s"]
+    report = profile_staged_pair(head, host, resident, info, network.n_classes, repeats=2)
+    assert report["same_predict_function"]
+    assert report["same_process_scores_exact"]
+    assert report["same_process_max_score_error"] == 0
+    assert len(report["paired_host_minus_resident_keras_s"]) == 2

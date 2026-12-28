@@ -492,6 +492,26 @@ source-space tolerance but changed 14 of 8,928,000 exported voxels
 (maximum probability error 2.31e-4; whole-tumor mask agreement Dice
 0.99996). Do not replace production mirroring for this measured difference.
 
+#### Host Vs. Resident Tile Inputs
+
+Run `tiles_host` / `tiles_resident` and `tiles_host_mirror` /
+`tiles_resident_mirror` in separate processes for comparable sampled memory.
+The host-backed path passes contiguous NumPy tiles to the production
+`FinalOutputPredictor.predict_on_batch()`. The resident path stages those
+same tiles with Keras on the model device before timing and uses the same
+prediction API. Both return full-resolution FP32 tile scores to NumPy,
+then blend them in the production window order. Time the full-score Keras
+calls and the complete window pass separately; neither includes input
+preprocessing, tile materialization, initial staging of resident tensors,
+or source-space export.
+
+`tiles_paired_mirror` alternates the order of inputs within one process
+with one compiled predictor, checks stitched-score parity, and reports
+paired warm time differences. Its memory is not compared with the isolated
+arms. A time difference estimates the cost of starting a prediction call
+from host tiles under the same Keras path; it is not a standalone DMA
+timing or the net gain of a new production staging policy.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
