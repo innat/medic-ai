@@ -69,7 +69,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Time initialized grouped prediction on T4 and compare mask-only and probability export. Grouped prediction did not improve warm throughput and increased host RSS; keep per-tile prediction.
 - [x] Compare Keras-native GPU and CPU stitching with matched FP32 accumulation and mirror views on trained BraTS checkpoints. Isolated GPU blending was faster, but the compiled volume loop slowed the warm pass; keep production CPU stitching.
 - [x] Compare batching two mirror views within each tile on trained BraTS weights. Warm timings and GPU use were similar, and 14 mask voxels changed within tolerance; keep sequential mirror views.
-- [ ] Compare host-backed and resident inputs through the same production tile predictor. The statistics-only resident loop changed the graph and did not reproduce production latency.
+- [x] Compare host-backed and resident inputs through the same production tile predictor. The paired mirror run matched scores exactly and saved only 75 ms in Keras before counting preload time; keep the existing path.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 

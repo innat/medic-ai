@@ -104,6 +104,13 @@ The resident-loop diagnostic showed little added cost from slicing or
 blending with mirrors, but its statistics-only graph did not reproduce
 production latency. Neither result supports a default change.
 
+Through the same production predictor, pre-staged GPU tiles reduced the
+warm window time from 1.16 to 1.14 s without TTA and 7.22 to 7.15 s with
+mirroring. The alternating same-process mirror passes saved about 75 ms
+inside Keras and returned identical stitched scores. Preloading cost was
+excluded, and sampled GPU peaks did not change. Input staging is a small
+part of the mirrored pass; the library keeps the existing path.
+
 On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
@@ -114,8 +121,8 @@ statistics were close, not exact; the native MRI sampling policies differ.
 
 ## What to measure next
 
-- Compare host-backed and resident inputs with the same compiled production
-  tile predictor and full-score output before attributing latency to transfers.
+- Isolate mirror forward execution and full-score readback under the
+  production predictor before making further staging changes.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

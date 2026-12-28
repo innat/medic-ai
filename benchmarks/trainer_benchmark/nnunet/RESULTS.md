@@ -512,6 +512,29 @@ arms. A time difference estimates the cost of starting a prediction call
 from host tiles under the same Keras path; it is not a standalone DMA
 timing or the net gain of a new production staging policy.
 
+All five arms completed on one T4 with Keras 3.16.0. This case used eight
+tiles with 256 MiB of input data. The isolated arms reported these warm
+medians across five passes:
+
+| TTA | Host-backed window | Resident window | Host / resident Keras calls | Peak sampled GPU use, either arm |
+| --- | ---: | ---: | ---: | ---: |
+| None | 1.161 s | 1.136 s | 0.905 s / 0.874 s | 4.56 GiB |
+| Eight mirror views | 7.219 s | 7.148 s | 6.955 s / 6.891 s | 4.57 GiB |
+
+The six alternating mirror pairs gave a median 0.075 s reduction inside
+the Keras calls, with resident inputs faster in every pair. The same
+compiled predictor returned exactly equal stitched scores for both input
+placements. Isolated processes showed maximum raw-score differences of
+0.00602 without TTA and 0.00161 with mirrors; those were not reproduced in
+the paired mirror comparison. There was no paired no-TTA arm.
+
+Preloading was outside timing and did not reduce the sampled device peak.
+This does not show that the resident buffers are free. Starting from host
+tiles accounts for only about 1% of the mirrored window time under this
+prediction API, not the multi-second cost of mirroring. Keep the production
+per-tile prediction and CPU stitch. Further investigation should measure
+mirror forward execution and full-score readback, not just input staging.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
