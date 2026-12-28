@@ -1,7 +1,10 @@
-"""Compare JAX inference policies on the same trained BraTS folds and exports."""
+"""Compare inference policies on the same trained BraTS folds and exports."""
 
 import argparse
+from collections import defaultdict
+from functools import wraps
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import patch
 
 import keras
@@ -29,11 +32,20 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.inference import predictor as predictor_module
 from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 
 ARMS = ("direct", "bare_jit", "mirror", "rot90", "ensemble")
+KERAS_ARMS = {
+    "keras_batch": ("keras", (), "keras_batch"),
+    "keras_predict": ("keras_predict", (), "keras_batch"),
+    "keras_grouped": ("keras_grouped", (), "keras_batch"),
+    "keras_batch_mirror": ("keras", ("mirror",), "keras_batch_mirror"),
+    "keras_grouped_mirror": ("keras_grouped", ("mirror",), "keras_batch_mirror"),
+}
+TILES_PER_CHUNK = 4
 
 
 class BareJaxTilePredictor(FinalOutputPredictor):
@@ -165,13 +177,93 @@ def compare_exports(reference, candidate, label_path):
     }
 
 
-def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0):
-    """Use production preprocessing, windows, aggregation and export; swap only the tile call."""
-    import jax
+def predict_patch_chunks(padded, info, model, sw_batch_size, *, keras_predict):
+    """Use bounded Keras predict calls without increasing the model batch size."""
+    if sw_batch_size != 1 or info["batch_size"] != 1:
+        raise ValueError("The Keras chunk probe expects one volumetric tile per model batch.")
+    windows = info["slices"]
+    for start in range(0, len(windows), TILES_PER_CHUNK):
+        group = windows[start : start + TILES_PER_CHUNK]
+        batches = (
+            (np.ascontiguousarray(padded[(slice(None), *window, slice(None))]),) for window in group
+        )
+        scores = keras_predict(model, batches, verbose=0, steps=len(group))
+        if scores.shape[0] != len(group) or scores.shape[1:-1] != tuple(info["roi_size"]):
+            raise ValueError("Keras chunk output does not match the requested windows.")
+        for index, window in enumerate(group):
+            yield scores[index : index + 1], [window], info["importance_map"]
 
+
+def profile_window_pass(adapter, mode, invoke):
+    """Time blocking Keras calls and separate lazy tile production from host blending."""
+    times = defaultdict(float)
+    calls = 0
+
+    def timed(fn, field):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            start = perf_counter()
+            result = fn(*args, **kwargs)
+            times[field] += perf_counter() - start
+            return result
+
+        return wrapped
+
+    def dispatch(run, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return timed(run, "keras_call_s")(*args, **kwargs)
+
+    def predict_patches(*args, **kwargs):
+        if mode == "keras":
+            return original_predict_patches(*args, **kwargs)
+        return predict_patch_chunks(
+            *args,
+            **kwargs,
+            keras_predict=lambda *a, **kw: dispatch(keras.Model.predict, *a, **kw),
+        )
+
+    original_predict_patches = predictor_module.predict_patches
+
+    def trace_generator(*args, **kwargs):
+        batches = iter(predict_patches(*args, **kwargs))
+        while True:
+            start = perf_counter()
+            batch = next(batches, None)
+            times["patch_iterator_s"] += perf_counter() - start
+            if batch is None:
+                return
+            yield batch
+
+    on_batch = adapter.predict_on_batch
+    with (
+        patch.object(adapter, "predict_on_batch", lambda *a, **kw: dispatch(on_batch, *a, **kw)),
+        patch.multiple(
+            predictor_module,
+            extract_patches=timed(predictor_module.extract_patches, "padding_metadata_s"),
+            predict_patches=trace_generator,
+            merge_patches=timed(predictor_module.merge_patches, "merge_inclusive_s"),
+        ),
+    ):
+        output = invoke()
+    return output, {
+        "predict_api_calls": calls,
+        "padding_metadata_s": times["padding_metadata_s"],
+        "keras_call_s": times["keras_call_s"],
+        "patch_iterator_outside_keras_s": times["patch_iterator_s"] - times["keras_call_s"],
+        "stitching_s": times["merge_inclusive_s"] - times["patch_iterator_s"],
+    }
+
+
+def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0, stages=None):
+    """Use production preprocessing, windows, aggregation and export; swap only the tile call."""
     predict_volume = pipeline_module.predict_volume
     export_prediction = pipeline_module.export_prediction
-    stats = jax.devices()[0].memory_stats if args.device == "cuda" else None
+    stats = None
+    if args.device == "cuda" and stages is None:
+        import jax
+
+        stats = jax.devices()[0].memory_stats
     timings, per_fold = [], []
 
     def predict(model, image, network, **kwargs):
@@ -181,10 +273,21 @@ def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0
             adapter = BareJaxTilePredictor(model, tta=tta_policy, score_space=score_space)
         else:
             adapter = FinalOutputPredictor(
-                model, tta=tta_policy, score_space=score_space, jit_compile=(mode == "keras")
+                model,
+                tta=tta_policy,
+                score_space=score_space,
+                jit_compile=mode in {"keras", "keras_predict", "keras_grouped"},
             )
+        if mode == "keras_grouped":
+            adapter.compile(optimizer=None, jit_compile=True, steps_per_execution=2)
 
         def call():
+            if stages is not None:
+                output, trace = profile_window_pass(
+                    adapter, mode, lambda: predict_volume(adapter, image, network, **kwargs)
+                )
+                stages.setdefault("windows", []).append(trace)
+                return output
             return predict_volume(adapter, image, network, **kwargs)
 
         if repeats:
@@ -203,9 +306,26 @@ def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0
             np.testing.assert_allclose(prediction.values, expected, rtol=0, atol=1e-6)
         folder.mkdir(parents=True, exist_ok=True)
         np.save(folder / "stitched_logits.npy", prediction.values, allow_pickle=False)
-        return export_prediction(volume, prediction, *params, **kwargs)
+        start = perf_counter()
+        result = export_prediction(volume, prediction, *params, **kwargs)
+        if stages is not None:
+            stages["source_export_s"] = perf_counter() - start
+        return result
 
-    with patch.multiple(pipeline_module, predict_volume=predict, export_prediction=export):
+    def profile_call(fn, field):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            start = perf_counter()
+            result = fn(*args, **kwargs)
+            stages[field] = stages.get(field, 0.0) + perf_counter() - start
+            return result
+
+        return wrapped
+
+    overrides = dict(predict_volume=predict, export_prediction=export)
+    if stages is not None:
+        overrides["prepare_volume"] = profile_call(pipeline_module.prepare_volume, "preprocess_s")
+    with patch.multiple(pipeline_module, **overrides):
         pipeline.predict(
             paths,
             folder / "mask.nii.gz",
@@ -217,6 +337,49 @@ def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0
     return timings
 
 
+def run_keras_arm(args, fixture, pipeline):
+    mode, tta, reference_arm = KERAS_ARMS[args.arm]
+    results = {}
+    for index, (case, inputs) in enumerate(fixture["evaluation"].items()):
+        if index and tta:
+            break
+        root = args.work / "keras_profiles" / case
+        folder = root / args.arm
+        stages = {}
+        timings = run_prediction(
+            args,
+            pipeline,
+            mode,
+            inputs["image"],
+            folder,
+            (0,),
+            tta,
+            repeats=args.repeats if index == 0 else 0,
+            stages=stages,
+        )
+        result = {"windows": timings[0] if timings else None, "stages": stages}
+        if args.arm != reference_arm:
+            prior = root / reference_arm
+            # Preserve the isolated timing above; replay the baseline in this
+            # process as well so cross-process drift is visible.
+            replay = root / (args.arm + "_reference")
+            run_prediction(args, pipeline, "keras", inputs["image"], replay, (0,), tta)
+            result["same_process"] = compare_exports(replay, folder, inputs["label"])
+            if all((prior / name).is_file() for name in ("mask.nii.gz", "probabilities.npz")):
+                result["reference_drift"] = compare_exports(prior, replay, inputs["label"])
+                result["cross_process"] = compare_exports(prior, folder, inputs["label"])
+            else:
+                result["cross_process_unavailable"] = f"{reference_arm} did not export this case"
+        results[case] = result
+    return {
+        "tta": tta,
+        "mode": mode,
+        "keras": keras.__version__,
+        "checkpoint_ids": fixture["folds"],
+        "cases": results,
+    }
+
+
 def run_arm(args):
     fixture = _read_json(args.work / "fixture.json")
     pipeline = nnUNetPipeline(args.work)
@@ -225,6 +388,8 @@ def run_arm(args):
         (weights,) = pipeline.output_path.rglob(f"fold_{fold['fold']}/final_model.weights.h5")
         if hash_source_file(weights) != fold["sha256"]:
             raise RuntimeError(f"Checkpoint changed: {weights}.")
+    if args.arm in KERAS_ARMS:
+        return run_keras_arm(args, fixture, pipeline)
     policies = {
         "direct": ((), (0,)),
         "bare_jit": ((), (0,)),
@@ -284,7 +449,7 @@ def main():
     import jax
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=("prepare", *ARMS))
+    parser.add_argument("arm", choices=("prepare", *ARMS, *KERAS_ARMS))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dataset-root", type=Path)

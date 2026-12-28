@@ -44,7 +44,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | --- | --- |
 | `nnunet_batched_sliding_window.py` | Compare eager/compiled tile calls and dedicated CPU stitching; isolate blending with frozen tile replay. |
 | `nnunet_inference_stages.py` | Run independent upstream, resident forward, transfer, full-window, and GPU TTA checks against a shared preprocessed case. |
-| `nnunet_trained_inference.py` | Reuse two short trained BraTS folds for direct/bare-JIT timing, source-space mirror and quarter-turn parity, and fold aggregation. |
+| `nnunet_trained_inference.py` | Reuse two short-trained BraTS folds for inference parity and stage profiling, including per-tile vs. bounded Keras prediction. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_resident_step.py` | Measure synchronized forward and update time with matched patches already on the accelerator. |

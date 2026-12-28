@@ -322,6 +322,24 @@ current Keras default; there is no isolated warm wrapper timing on these
 trained weights. Keep the bare JAX path as a diagnostic control and profile
 the Keras wrapper itself on representative checkpoints.
 
+#### Bounded Keras Prediction
+
+[Keras issue #21642](https://github.com/keras-team/keras/issues/21642) reported
+that `predict()` could outrun repeated `predict_on_batch()` calls in one
+workload while using too much RAM to collect every result. The follow-up
+reuses the trained BraTS fixture and compares `keras_batch`, `keras_predict`,
+and `keras_grouped` without TTA, plus `keras_batch_mirror` and
+`keras_grouped_mirror`. `predict()` collects up to four tile outputs per
+call, with the actual model batch size still one. The grouped arm uses
+`compile(jit_compile=True, steps_per_execution=2)`.
+
+Each arm is a fresh process before any parity replay. The report separates
+preprocessing, padding/grid setup, time inside the Keras API (including
+input/output transfers), host stitching, and source-space export. Candidate
+outputs are compared against both the fresh-process baseline and an
+in-process replay. GPU and host memory are sampled during the cold and warm
+window passes. No production execution path or backend import changes.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
