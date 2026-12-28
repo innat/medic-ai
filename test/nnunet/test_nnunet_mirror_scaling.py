@@ -7,6 +7,7 @@ import pytest
 from keras import ops
 
 from benchmarks.trainer_benchmark.nnunet import nnunet_mirror_scaling as benchmark
+from benchmarks.trainer_benchmark.nnunet.nnunet_upstream_stitch_profile import profile_stitch
 
 
 def test_mirror_scaling_alternates_warm_order_and_checks_score_replay():
@@ -56,3 +57,9 @@ def test_upstream_probe_runs_native_windows_and_counts_mirror_views(tmp_path, mo
     assert report["max_warm_score_error"] == {"no_tta": 0.0, "mirror": 0.0}
     assert report["tile_ready_trace"]["no_tta"]["samples"][0]["forward_counts"] == [1] * 8
     assert report["tile_ready_trace"]["mirror"]["samples"][0]["forward_counts"] == [8] * 8
+
+    source = ops.convert_to_tensor(image)
+    replay = profile_stitch(predictor, source, tiles=8, repeats=2)
+    assert replay["capture_score_error"] == replay["replay_max_score_error"] == 0
+    assert len(replay["samples_s"]["frozen_tile_replay"]) == 2
+    assert all(row["error"] == 0 for row in replay["synchronized_trace"])

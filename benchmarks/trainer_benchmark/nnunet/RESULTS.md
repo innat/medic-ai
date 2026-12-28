@@ -622,6 +622,31 @@ JAX was faster than eager Keras Torch in both modes. Keep the production
 inference path. Use matched topology and clearly separated accumulation
 policies before attributing the remaining difference to individual kernels.
 
+#### Inference Regression, ACDC Export, And No-TTA Replay
+
+The regression uses the same BraTS inputs and checkpoints with
+`nnunet_mirror_scaling.py --track-memory --skip-trace --repeats 12`. Run
+upstream first to stage the shared volume, then MedicAI on JAX. Each arm
+keeps both warm modes in one process and samples device-wide use after each
+synchronized volume, outside the timing interval. The first pass of each
+mode is separate from the warm latency and memory series. Retained allocator
+memory is not itself evidence of a leak; inspect the post-volume trend.
+
+`nnunet_acdc_export_replay.py freeze` takes the ACDC dataset root and writes
+one short upstream fold's held-out multiclass scores and geometry. Its
+`replay` stage compares the same scores through both exporters without a
+training model. Both cleanup learners use identical hard masks and the same
+reference labels. Their fit patients are disjoint from the replay patients.
+The report also compares explicit class-wise component rules, so a learner
+selecting no class-wise rule does not skip the replay check.
+
+`nnunet_upstream_stitch_profile.py` runs in another upstream process on the
+same BraTS input. It replays copies of frozen resident logits through native
+window handling and FP16 blending instead of evaluating the network again.
+Replay includes tile staging, score copies, stitching, and host output; it
+is not a pure blend-kernel timer. A separate trace fences on a single score
+per tile. These clocks do not add up to an uninstrumented native pass.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

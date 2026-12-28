@@ -50,7 +50,11 @@ def report_grid(image: np.ndarray, patch_size: tuple[int, ...]) -> tuple:
 
 
 def paired_windows(
-    run: Callable[[str], tuple[np.ndarray, dict]], repeats: int, device: str
+    run: Callable[[str], tuple[np.ndarray, dict]],
+    repeats: int,
+    device: str,
+    *,
+    track_device_memory: bool = False,
 ) -> dict:
     """Warm each policy, alternate timing order, and check repeat score parity."""
     reference = {}
@@ -69,12 +73,26 @@ def paired_windows(
             raise ValueError(f"Nonfinite warmup scores for {mode}.")
 
     memory = {}
+    post_volume = []
     monitor = _profile_fit(memory, monitor_host=True) if device == "cuda" else nullcontext()
     with monitor:
+        if track_device_memory and device == "cuda":
+            import pynvml
+
+            # The surrounding monitor owns NVML initialization and shutdown.
+            device_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
         for index in range(repeats):
             for mode in MODES if index % 2 == 0 else reversed(MODES):
                 scores, metrics = measure(mode)
                 rows[mode].append(metrics)
+                if track_device_memory and device == "cuda":
+                    post_volume.append(
+                        {
+                            "pair": index,
+                            "mode": mode,
+                            "device_used_bytes": pynvml.nvmlDeviceGetMemoryInfo(device_handle).used,
+                        }
+                    )
                 expected = reference[mode]
                 if scores.shape != expected.shape or not np.isfinite(scores).all():
                     raise ValueError(f"Unexpected warm scores for {mode}.")
@@ -95,11 +113,12 @@ def paired_windows(
         "max_warm_score_error": max_error,
         "volume_score_dtype": {mode: str(values.dtype) for mode, values in reference.items()},
         "warm_session_memory": memory,
+        "post_volume_device_memory": post_volume,
     }
 
 
-def upstream_arm(args: argparse.Namespace) -> dict:
-    """Run official CUDA autocast, window assembly, and zero/eight-view prediction."""
+def prepare_upstream_volume(args: argparse.Namespace) -> tuple:
+    """Check the frozen case and stage the exact image shared by both engines."""
     predictor, image, provenance = load_frozen_case(args.artifacts, args.dataset_root, args.device)
     if provenance["case_id"] != CASE or tuple(predictor.configuration_manager.patch_size) != PATCH:
         raise ValueError("Expected the frozen BraTS case and its 128-cubed upstream patch.")
@@ -132,12 +151,22 @@ def upstream_arm(args: argparse.Namespace) -> dict:
     _write_json(args.shared / "protocol.json", shared)
     with keras.device("cpu"):
         source = ops.convert_to_tensor(np.ascontiguousarray(np.moveaxis(image, -1, 0)))
+    return predictor, source, starts, {**shared, **provenance}
+
+
+def upstream_arm(args: argparse.Namespace) -> dict:
+    """Run official CUDA autocast, window assembly, and zero/eight-view prediction."""
+    predictor, source, starts, protocol = prepare_upstream_volume(args)
 
     def predict(mode):
         predictor.use_mirroring = mode == "mirror"
         return ops.convert_to_numpy(predictor.predict_sliding_window_return_logits(source)), {}
 
-    timings = paired_windows(predict, args.repeats, args.device)
+    timings = paired_windows(
+        predict, args.repeats, args.device, track_device_memory=getattr(args, "track_memory", False)
+    )
+    if getattr(args, "skip_trace", False):
+        return {**protocol, **timings}
 
     # A separate instrumented pass validates the forward count and measures
     # time through a one-score read. Do not use its wall time as the baseline.
@@ -181,7 +210,7 @@ def upstream_arm(args: argparse.Namespace) -> dict:
         trace(mode)  # Warm the scalar read and hook.
         samples = [trace(mode) for _ in range(args.repeats)]
         traces[mode] = {"samples": samples, "median_s": median(row["total_s"] for row in samples)}
-    return {**shared, **provenance, **timings, "tile_ready_trace": traces}
+    return {**protocol, **timings, "tile_ready_trace": traces}
 
 
 def medicai_arm(args: argparse.Namespace) -> dict:
@@ -240,7 +269,12 @@ def medicai_arm(args: argparse.Namespace) -> dict:
 
     return {
         **shared,
-        **paired_windows(predict, args.repeats, args.device),
+        **paired_windows(
+            predict,
+            args.repeats,
+            args.device,
+            track_device_memory=getattr(args, "track_memory", False),
+        ),
         "checkpoint_sha256": expected,
         "policy": keras.mixed_precision.global_policy().name,
         "compiled_predictor": heads["mirror"].compiled,
@@ -271,6 +305,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--track-memory", action="store_true")
+    parser.add_argument(
+        "--skip-trace", action="store_true", help="Time only uninstrumented windows."
+    )
     args = parser.parse_args()
     gpu = args.device == "cuda"
     backend = keras.config.backend()

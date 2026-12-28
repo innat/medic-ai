@@ -47,6 +47,8 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_inference_stages.py` | Run independent upstream, resident forward, transfer, full-window, and GPU TTA checks against a shared preprocessed case. |
 | `nnunet_trained_inference.py` | Reuse trained BraTS checkpoints to profile Keras tile calls, device-side stitching and mask-only versus probability export. |
 | `nnunet_mirror_scaling.py` | Compare one versus eight mirror views using upstream and MedicAI on the same preprocessed BraTS volume and eight-tile grid. |
+| `nnunet_upstream_stitch_profile.py` | Time native upstream no-TTA prediction and replay frozen resident tile scores through the same stitcher. |
+| `nnunet_acdc_export_replay.py` | Freeze one upstream ACDC fold's held-out multiclass logits and replay export and patient-disjoint cleanup. |
 | `nnunet_keras_stitching.py` | Benchmark-only compiled Keras loop for full-volume FP32 blending; used by the trained inference runner. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_planner_fit_memory.py` | Compare sampled GPU memory for current and final-head-estimate boundary plans, using real deep-supervision training steps on resident synthetic inputs. |

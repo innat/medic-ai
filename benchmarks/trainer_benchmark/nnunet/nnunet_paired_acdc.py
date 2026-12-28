@@ -335,7 +335,7 @@ def prepare_upstream(args, cases, folds, report):
         nnUNet_results=str(args.work / "models"),
         nnUNet_extTrainer=str(plugins),
         nnUNet_n_proc_DA="2",
-        nnUNet_compile="true" if args.device == "cuda" else "false",
+        nnUNet_compile="true" if getattr(args, "compile_model", args.device == "cuda") else "false",
     )
     report["analysis_s"] = run_command(
         "nnUNetv2_extract_fingerprint",
@@ -354,11 +354,11 @@ def prepare_upstream(args, cases, folds, report):
         report["plan"] = plan
         return None
 
-    def run(config):
+    def run(config, *, training_only=False):
         network = plan["configurations"][config]
         architecture = network["architecture"]["arch_kwargs"]
         prediction = args.work / "predictions" / config
-        return {
+        result = {
             "plan": {
                 **{key: network[key] for key in ("patch_size", "batch_size", "spacing")},
                 **{
@@ -380,31 +380,34 @@ def prepare_upstream(args, cases, folds, report):
                 args.device,
                 env=env,
             ),
-            "predict_s": run_command(
-                "nnUNetv2_predict",
-                "-i",
-                str(holdout),
-                "-o",
-                str(prediction),
-                "-d",
-                DATASET,
-                "-c",
-                config,
-                "-tr",
-                TRAINER,
-                "-f",
-                "0",
-                "-device",
-                args.device,
-                "--disable_tta",
-                "-npp",
-                "1",
-                "-nps",
-                "1",
-                env=env,
-            ),
-            "scores": score_exports(prediction, cases, folds[0]["val"]),
         }
+        if training_only:
+            return result
+        result["predict_s"] = run_command(
+            "nnUNetv2_predict",
+            "-i",
+            str(holdout),
+            "-o",
+            str(prediction),
+            "-d",
+            DATASET,
+            "-c",
+            config,
+            "-tr",
+            TRAINER,
+            "-f",
+            "0",
+            "-device",
+            args.device,
+            "--disable_tta",
+            "-npp",
+            "1",
+            "-nps",
+            "1",
+            env=env,
+        )
+        result["scores"] = score_exports(prediction, cases, folds[0]["val"])
+        return result
 
     return run
 
