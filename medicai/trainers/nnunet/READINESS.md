@@ -10,6 +10,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
 - [x] Compare ACDC fingerprints and plans on the shared geometry-checked fixture: per-case geometry and both configurations match; native sampled intensity statistics are not identical.
 - [x] Audit synthetic activation-budget and cascade boundaries with plain and ResEnc M presets. Both planners crossed the fixed-budget cascade gates at the same tested depths, but some patch and batch decisions differed near activation-budget boundaries.
+- [x] Replay the boundary sweeps with a benchmark-only final-head activation estimate. It matched the recorded upstream decisions at all 137 sampled sweep entries without changing training heads.
+- [ ] Measure GPU fit memory for the larger boundary patches and batches with deep supervision enabled before changing the production planning estimate.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 
 ### Preprocessing And Patch Loading

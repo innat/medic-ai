@@ -3,13 +3,13 @@
 import argparse
 import io
 import json
+from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import version
 from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Callable
 from unittest.mock import patch
 
 import numpy as np
@@ -85,7 +85,19 @@ def lowres_evidence(configs: dict, grid: list[int], candidates: list[dict], keep
     return evidence
 
 
-def plan_medicai(scenario: Scenario, preset: str) -> dict:
+def auxiliary_projection_elements(
+    patch_size: Sequence[int], strides: Sequence[Sequence[int]], output_channels: int
+) -> int:
+    """Count auxiliary segmentation projections, excluding the final head and bottleneck."""
+    shape = tuple(patch_size)
+    elements = 0
+    for stride in strides[:-1]:
+        shape = tuple(size // step for size, step in zip(shape, stride, strict=True))
+        elements += prod(shape) * output_channels
+    return elements
+
+
+def plan_medicai(scenario: Scenario, preset: str, *, final_head_only: bool = False) -> dict:
     """Run the real MedicAI planner on the synthetic fingerprint."""
     from medicai.trainers.nnunet.planning import planners
     from medicai.trainers.nnunet.utils.config import DatasetFingerprint
@@ -106,6 +118,7 @@ def plan_medicai(scenario: Scenario, preset: str) -> dict:
     planner_class = {"plain": planners.nnUNetPlanner, "resenc_m": planners.nnUNetPlannerResEncM}
     planner = planner_class[preset](fingerprint, gpu_memory_gb=scenario.budget_gib)
     plan_unet = planners.plan_unet
+    patch_activation_count = planners.patch_activation_count
     volume_candidates = []
 
     def observe(*args, **kwargs):
@@ -116,7 +129,17 @@ def plan_medicai(scenario: Scenario, preset: str) -> dict:
             )
         return config
 
-    with patch.object(planners, "plan_unet", observe):
+    def estimate(patch_size, strides, output_channels, preset):
+        # Change only the planning proxy, not the model or training heads.
+        return patch_activation_count(
+            patch_size, strides, output_channels, preset
+        ) - auxiliary_projection_elements(patch_size, strides, output_channels)
+
+    with patch.multiple(
+        planners,
+        plan_unet=observe,
+        patch_activation_count=estimate if final_head_only else patch_activation_count,
+    ):
         plan = planner.plan()
     configs = {
         name: {
@@ -273,6 +296,8 @@ def sweep(
     make_scenario: Callable[[int], Scenario],
     evaluate: Callable[[Scenario], dict],
     signature: Callable[[dict], tuple],
+    *,
+    engines: tuple[str, ...] = ("medicai", "upstream"),
 ) -> dict:
     """Refine one transition per changed coarse bracket for each engine."""
     rows = {}
@@ -285,7 +310,7 @@ def sweep(
 
     for value in coarse:
         row(value)
-    for engine in ("medicai", "upstream"):
+    for engine in engines:
         for lo, hi in zip(coarse[:-1], coarse[1:], strict=True):
             left, right = signature(row(lo)[engine]), signature(row(hi)[engine])
             if left == right:
@@ -303,19 +328,22 @@ def sweep(
         if hi - lo != 1:
             continue
         changed = [
-            engine
-            for engine in ("medicai", "upstream")
-            if signature(row(lo)[engine]) != signature(row(hi)[engine])
+            engine for engine in engines if signature(row(lo)[engine]) != signature(row(hi)[engine])
         ]
         if changed:
             boundaries.append({"lower": lo, "upper": hi, "engines": changed})
     return {"samples": {value: rows[value] for value in values}, "boundaries": boundaries}
 
 
-def run(work: Path, preset: str, profiles: list[str]) -> dict:
+def run(
+    work: Path, preset: str, profiles: list[str], *, compare_final_head_estimate: bool = False
+) -> dict:
     """Build the planner-only audit from one isotropic and one thick-slice profile."""
     upstream = UpstreamPlanner(work, preset)
     cache = {}
+    engines = ("medicai", "upstream")
+    if compare_final_head_estimate:
+        engines += ("medicai_final_head",)
 
     def evaluate(scenario):
         if scenario not in cache:
@@ -325,6 +353,10 @@ def run(work: Path, preset: str, profiles: list[str]) -> dict:
                 "upstream": official,
                 "differences": differences(target, official),
             }
+            if compare_final_head_estimate:
+                final_head = plan_medicai(scenario, preset, final_head_only=True)
+                cache[scenario]["medicai_final_head"] = final_head
+                cache[scenario]["final_head_differences"] = differences(final_head, official)
         return cache[scenario]
 
     def budget_signature(report):
@@ -341,16 +373,19 @@ def run(work: Path, preset: str, profiles: list[str]) -> dict:
                 lambda value: replace(scenario, budget_gib=value / BUDGET_TICKS_PER_GIB),
                 evaluate,
                 budget_signature,
+                engines=engines,
             ),
             "cascade": sweep(
                 depths,
                 lambda depth: replace(scenario, shape=(depth, *scenario.shape[1:])),
                 evaluate,
                 lambda report: (report["lowres_decision"],),
+                engines=engines,
             ),
         }
     return {
         "preset": preset,
+        "compare_final_head_estimate": compare_final_head_estimate,
         "upstream_version": version("nnunetv2"),
         "budget_ticks_per_gib": BUDGET_TICKS_PER_GIB,
         "n_cases": N_CASES,
@@ -364,13 +399,26 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preset", choices=("plain", "resenc_m"), default="plain")
     parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES), default=list(PROFILES))
+    parser.add_argument(
+        "--compare-final-head-estimate",
+        action="store_true",
+        help="Compare an additional MedicAI planning estimate that counts only the final head.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     with (
         TemporaryDirectory(prefix="nnunet-plan-boundary-") as temporary,
         patch.dict("os.environ", {"nnUNet_n_proc_DA": "1"}),
     ):
-        save_json(args.output, run(Path(temporary), args.preset, args.profiles))
+        save_json(
+            args.output,
+            run(
+                Path(temporary),
+                args.preset,
+                args.profiles,
+                compare_final_head_estimate=args.compare_final_head_estimate,
+            ),
+        )
 
 
 if __name__ == "__main__":

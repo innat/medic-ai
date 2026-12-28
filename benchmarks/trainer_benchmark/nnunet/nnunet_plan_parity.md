@@ -284,3 +284,33 @@ per-patch limit at 10.125 GiB. For `320 x 320` the counts were 32,435,100 and
 32,332,800; the same batch budget rounds to 31 and 32 respectively. These
 are activation element counts, not measured VRAM, and do not imply a
 difference in whether the trained models use deep supervision.
+
+### Final-Head Planning Estimate
+
+Append `--compare-final-head-estimate` and use a separate output path to
+compare two MedicAI planning estimates against upstream on every sampled
+input. The extra estimate subtracts only the auxiliary segmentation
+projections from MedicAI's activation count. The sweep includes the
+original estimate when finding transitions, so the previous mismatches
+are still sampled. It compares the resulting plans, not peak memory.
+The experiment does not change production planning, deep supervision
+in the returned networks, or the training recipe.
+
+Both local CPU sweeps completed against upstream 2.8.1:
+
+| Preset | Sweep entries | Plan mismatches: current estimate | Plan mismatches: final-head estimate |
+| --- | ---: | ---: | ---: |
+| Plain | 69 | 24 | 0 |
+| ResEnc M | 68 | 7 | 0 |
+
+The compared fields included target spacing, patch and batch sizes, topology,
+and whether low-resolution planning was attempted, discarded, or retained.
+The extra estimate also removed the one extra low-resolution attempt in
+each preset.
+
+At the plain 10.125 GiB threshold, the adjusted estimate selected
+`128 x 160 x 160` and skipped the low-resolution search just like upstream.
+On the thick-slice 8 GiB fixture, the `320 x 320` 2D patch advanced from
+batch 31 to 32. Matching these decisions does not certify runtime memory:
+training still computes the auxiliary heads, and even a small estimate
+change can admit a substantially larger patch when divisibility jumps.
