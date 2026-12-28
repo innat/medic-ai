@@ -120,6 +120,15 @@ to NumPy and the remaining Keras bookkeeping took about **0.11 s** with
 mirrors. These timings exclude stitching and export; the slow part is
 before readback, not the transfer of the averaged result.
 
+On one T4 with the same preprocessed BraTS volume and tile grid, upstream
+Torch took **0.95 s without TTA / 7.38 s with mirrors**. MedicAI JAX took
+**1.24 s / 7.79 s**, and MedicAI Torch took **1.77 s / 11.04 s**. This is
+warm window time, including native stitching, not preprocessing or export.
+Mirroring added 6.43 s upstream and 6.54 s in MedicAI JAX. Peak sampled
+device use was 2.28 GiB upstream versus 4.57 GiB for MedicAI JAX. Different
+checkpoints, final downsampling strides, and accumulation policies limit
+what this comparison can attribute to the backend.
+
 On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
@@ -130,10 +139,10 @@ statistics were close, not exact; the native MRI sampling policies differ.
 
 ## What to measure next
 
-- Compare the mirror-to-no-TTA timing ratio against upstream under the
-  same tile geometry, view count, precision, and hardware. The readback
-  probe rules out full-score materialization as the main mirror cost on
-  the measured BraTS case.
+- If optimizing inference further, match model topology and report stitch
+  precision separately. Input staging and output readback were not the
+  main mirror costs, and the matched-grid JAX mirror time was already close
+  to upstream on the measured BraTS case.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

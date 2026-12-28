@@ -595,6 +595,33 @@ diagnostic and not included in the uninstrumented baseline. The two MedicAI
 arms use the same weights and score policy to help separate backend effects
 from pipeline differences. The benchmark does not retrain either network.
 
+All three arms completed on one Tesla T4. They used the same case 009
+input hash, eight `128 x 128 x 128` windows, and three mirror axes. Five
+alternating warm pairs reproduced each engine's own scores exactly.
+
+| Path | No TTA | Eight mirror views | Median paired ratio | Sampled peak VRAM across both modes |
+| --- | ---: | ---: | ---: | ---: |
+| Upstream Torch | 0.954 s | 7.385 s | 7.69x | 2.28 GiB |
+| MedicAI JAX | 1.242 s | 7.786 s | 6.30x | 4.57 GiB |
+| MedicAI Torch | 1.772 s | 11.042 s | 6.22x | 5.82 GiB |
+
+Warm windows include each engine's native stitching and score return, but
+exclude preprocessing and export. JAX was 30% slower than upstream without
+TTA and 5% slower with mirrors. The added time from the mode medians was
+6.43 s upstream versus 6.54 s in JAX; mirroring does not widen the absolute
+gap much on this case. The separately synchronized upstream trace verified
+one and eight FP16 forwards per tile, but ran slower than the uninstrumented
+native pass and is not the throughput baseline.
+
+The topology audit found matching stage widths and convolution kernels, but
+the final downsampling stride was `(2, 2, 1)` upstream and `(2, 2, 2)` in
+MedicAI. Together with different weights and stitch precision, this prevents
+attributing the remaining latency or VRAM gap to the backend alone. The two
+MedicAI arms share weights, topology, and outputs' accumulation precision;
+JAX was faster than eager Keras Torch in both modes. Keep the production
+inference path. Use matched topology and clearly separated accumulation
+policies before attributing the remaining difference to individual kernels.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
