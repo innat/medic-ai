@@ -268,9 +268,8 @@ mixed-precision tolerance, but was not exact. The two compiled no-TTA window
 paths both differed from direct by up to 0.01048 in stitched logits, with
 3,128 score elements changing sides of zero. This was not an accuracy
 comparison and did not test complete exported masks or multi-fold TTA.
-Before changing the default, repeat the bare-JIT candidate with trained
-weights, include source-space and ensemble checks, and measure isolated peaks
-in fresh processes.
+The follow-up tests trained weights, source-space exports, and ensembles
+and measures isolated peaks in fresh processes.
 
 The trained follow-up uses `nnunet_trained_inference.py`. Run `prepare` with
 `--dataset-root` once, then run `direct`, `bare_jit`, `mirror`, `rot90`,
@@ -320,8 +319,8 @@ compiled Keras wrapper matched exported masks and probabilities exactly for
 the one mirrored case tested. Fold averaging agreed with an independent
 mean before export. The 47% warm speedup is relative to direct JAX, not the
 current Keras default; there is no isolated warm wrapper timing on these
-trained weights. Keep the default unchanged pending repeated runs against
-the current path and more representative checkpoints.
+trained weights. Keep the bare JAX path as a diagnostic control and profile
+the Keras wrapper itself on representative checkpoints.
 
 # nnU-Net Backend Comparison
 

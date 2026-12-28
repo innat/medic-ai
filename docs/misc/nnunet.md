@@ -72,9 +72,10 @@ This did not measure the warm wrapper speed on trained weights.
 
 ## What to measure next
 
-- Recheck bare JAX JIT against the current compiled Keras path on
-  representative checkpoints and repeat direct controls to quantify
-  run-to-run drift before changing the default.
+- Profile the compiled Keras path on representative checkpoints and repeat
+  direct controls to quantify run-to-run drift. Keep bare JAX JIT as a
+  benchmark reference; library inference uses Keras ops, Keras device scopes
+  when needed, and `compile(jit_compile=True)` for supported models.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the
