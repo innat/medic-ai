@@ -14,6 +14,8 @@ import numpy as np
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_batched_sliding_window import timed_windows
 from benchmarks.trainer_benchmark.nnunet.nnunet_keras_stitching import (
+    KerasMirrorPairPredictor,
+    KerasTileTrace,
     KerasVolumeStitcher,
     prepare_windows,
     replay_cpu,
@@ -36,6 +38,7 @@ from medicai.trainers.nnunet import (
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.inference import predictor as predictor_module
 from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor, VolumePrediction
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 from medicai.trainers.nnunet.metadata.fingerprint import DatasetFingerprint
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.preprocessing import hash_source_file
@@ -49,7 +52,9 @@ KERAS_ARMS = {
     "keras_grouped_mirror": ("keras_grouped", ("mirror",), "keras_batch_mirror"),
     "keras_stitch": ("keras_stitch", (), "keras_batch"),
     "keras_stitch_mirror": ("keras_stitch", ("mirror",), "keras_batch_mirror"),
+    "keras_mirror_pairs": ("keras_mirror_pairs", ("mirror",), "keras_batch_mirror"),
 }
+LOOP_ARMS = {"tile_loop": (), "tile_loop_mirror": ("mirror",)}
 TILES_PER_CHUNK = 4
 
 
@@ -280,9 +285,14 @@ def run_prediction(args, pipeline, mode, paths, folder, tta, *, repeats=0, stage
     def predict(model, image, network, **kwargs):
         tta_policy = kwargs["tta"]
         score_space = kwargs.get("score_space", "auto")
-        adapter = FinalOutputPredictor(
-            model, tta=tta_policy, score_space=score_space, jit_compile=True
-        )
+        if mode == "keras_mirror_pairs":
+            adapter = KerasMirrorPairPredictor(
+                model, n_classes=network.n_classes, tta=tta_policy, score_space=score_space
+            )
+        else:
+            adapter = FinalOutputPredictor(
+                model, tta=tta_policy, score_space=score_space, jit_compile=True
+            )
         if mode == "keras_grouped":
             adapter.compile(optimizer=None, jit_compile=True, steps_per_execution=2)
 
@@ -327,7 +337,9 @@ def run_prediction(args, pipeline, mode, paths, folder, tta, *, repeats=0, stage
         def call():
             if stages is not None:
                 output, trace = profile_window_pass(
-                    adapter, mode, lambda: predict_volume(adapter, image, network, **kwargs)
+                    adapter,
+                    "keras" if mode == "keras_mirror_pairs" else mode,
+                    lambda: predict_volume(adapter, image, network, **kwargs),
                 )
                 stages.setdefault("windows", []).append(trace)
                 return output
@@ -492,7 +504,7 @@ def run_export_arm(args, fixture, pipeline):
     return {"checkpoint_ids": fixture["folds"], "cases": cases}
 
 
-def run_stitch_replay_arm(args, fixture, pipeline):
+def prepare_first_case(fixture, pipeline):
     case, inputs = next(iter(fixture["evaluation"].items()))
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
     plan = nnUNetPlan.from_json(pipeline.plan_path)
@@ -505,7 +517,7 @@ def run_stitch_replay_arm(args, fixture, pipeline):
         fingerprint=DatasetFingerprint.from_json(pipeline.fingerprint_path),
         configuration=pipeline.configuration,
     )
-    _, info = prepare_windows(
+    padded, info = prepare_windows(
         volume.image,
         tuple(network.patch_size),
         overlap=0.5,
@@ -513,10 +525,60 @@ def run_stitch_replay_arm(args, fixture, pipeline):
         padding_mode="constant",
         cval=0.0,
     )
+    return case, network, padded, info
+
+
+def run_stitch_replay_arm(args, fixture, pipeline):
+    case, network, _, info = prepare_first_case(fixture, pipeline)
     return {
         "case": case,
         "keras": keras.__version__,
         "replay": profile_stitch_replay(args, info, network.n_classes),
+    }
+
+
+def run_tile_loop_arm(args, fixture, pipeline):
+    case, network, padded, info = prepare_first_case(fixture, pipeline)
+    model, _, provenance = pipeline._load_fold_model(0, "final")
+    tta = TTAConfig.resolve(LOOP_ARMS[args.arm], network, provenance)
+    head = FinalOutputPredictor(model, tta=tta, jit_compile=True)
+    # Stage both representations before timing. Return only tiny statistics.
+    image = keras.ops.convert_to_tensor(padded)
+    tiles = [
+        keras.ops.convert_to_tensor(np.ascontiguousarray(padded[(slice(None), *s, slice(None))]))
+        for s in info["slices"]
+    ]
+    packed = keras.ops.stack(tiles, axis=1)
+    tile = KerasTileTrace(head, info, network.n_classes, "tile")
+    expected, direct = timed_windows(
+        lambda: np.concatenate([tile.predict_on_batch(x) for x in tiles]),
+        args.repeats,
+        args.device,
+    )
+    results = {"separate_calls": direct}
+    for mode, data in (("packed_loop", packed), ("volume_loop", image)):
+        probe = KerasTileTrace(head, info, network.n_classes, mode)
+        trace, timing = timed_windows(
+            lambda: probe.predict_on_batch(data), args.repeats, args.device
+        )
+        results[mode] = {
+            **timing,
+            "max_trace_delta": float(np.max(np.abs(trace[0] - expected))),
+            "trace_close": bool(np.allclose(trace[0], expected, atol=0.01, rtol=0.005)),
+        }
+    stitcher = KerasVolumeStitcher(info, network.n_classes, head, trace_only=True)
+    trace, timing = timed_windows(
+        lambda: stitcher.predict_on_batch(image), args.repeats, args.device
+    )
+    if not np.isfinite(trace).all():
+        raise ValueError("The stitched score summary contains nonfinite values.")
+    results["volume_loop_with_blend"] = {**timing, "score_summary": trace.tolist()}
+    return {
+        "case": case,
+        "tile_count": len(tiles),
+        "view_count": len(tta.views),
+        "keras": keras.__version__,
+        "timings": results,
     }
 
 
@@ -532,12 +594,16 @@ def run_arm(args):
         return run_export_arm(args, fixture, pipeline)
     if args.arm == "stitch_replay":
         return run_stitch_replay_arm(args, fixture, pipeline)
+    if args.arm in LOOP_ARMS:
+        return run_tile_loop_arm(args, fixture, pipeline)
     return run_keras_arm(args, fixture, pipeline)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=("prepare", "export_profile", "stitch_replay", *KERAS_ARMS))
+    parser.add_argument(
+        "arm", choices=("prepare", "export_profile", "stitch_replay", *LOOP_ARMS, *KERAS_ARMS)
+    )
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dataset-root", type=Path)

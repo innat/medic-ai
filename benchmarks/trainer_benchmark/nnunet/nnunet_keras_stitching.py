@@ -54,9 +54,12 @@ class KerasVolumeStitcher(keras.Model):
         info: dict[str, Any],
         num_classes: int,
         head: FinalOutputPredictor | None = None,
+        *,
+        trace_only: bool = False,
     ) -> None:
         super().__init__(autocast=False)
         self.head = head
+        self.trace_only = trace_only
         self.num_classes = num_classes
         self.patch_size = info["roi_size"]
         self.padded_size = info["padded_image_size"]
@@ -104,7 +107,89 @@ class KerasVolumeStitcher(keras.Model):
         sums, counts = ops.fori_loop(0, len(self.offsets), accumulate, (sums, counts))
         # The window grid covers every voxel and the tile weights are positive.
         cropped = ops.slice(sums / counts, self.crop_start, (*self.original_size, self.num_classes))
+        if self.trace_only:
+            # Return a small dependent value for the resident-loop diagnostic.
+            return tile_statistics(cropped[None])
         return cropped[None]
+
+
+def tile_statistics(scores: Any) -> Any:
+    """Keep one mean and maximum per output channel instead of reading back logits."""
+    return ops.stack((ops.mean(scores, axis=(1, 2, 3)), ops.max(scores, axis=(1, 2, 3))), axis=-1)
+
+
+class KerasTileTrace(keras.Model):
+    """Measure fixed tiles or one device loop without accumulating a volume."""
+
+    def __init__(self, head: FinalOutputPredictor, info: dict, n_classes: int, mode: str) -> None:
+        super().__init__(autocast=False)
+        if mode not in {"tile", "packed_loop", "volume_loop"}:
+            raise ValueError(f"Invalid tile trace mode: {mode!r}.")
+        self.head = head
+        self.patch_size = info["roi_size"]
+        self.offsets = np.array(
+            [[*(axis.start for axis in window), 0] for window in info["slices"]], dtype=np.int32
+        )
+        self.n_classes = n_classes
+        self.mode = mode
+        self.compile(optimizer=None, jit_compile=True)
+
+    def build(self, input_shape: tuple[int, ...]) -> None:
+        """Use the checkpoint's already-built tile head."""
+        super().build(input_shape)
+
+    def call(self, inputs: Any) -> Any:
+        """Return per-tile statistics so forward work cannot be discarded."""
+        if self.mode == "tile":
+            return tile_statistics(self.head.predict_tensor(inputs))
+        data = inputs[0]
+        offsets = ops.convert_to_tensor(self.offsets)
+
+        def step(index, trace):
+            if self.mode == "packed_loop":
+                tile = ops.take(data, index, axis=0)
+            else:
+                start = ops.take(offsets, index, axis=0)
+                tile = ops.slice(data, start, (*self.patch_size, data.shape[-1]))
+            stats = tile_statistics(self.head.predict_tensor(tile[None]))
+            start = ops.stack((index, ops.zeros_like(index), ops.zeros_like(index)))
+            return ops.slice_update(trace, start, stats)
+
+        stats = ops.zeros((len(self.offsets), self.n_classes, 2), dtype="float32")
+        return ops.fori_loop(0, len(self.offsets), step, stats)[None]
+
+
+class KerasMirrorPairPredictor(FinalOutputPredictor):
+    """Evaluate two mirror views of one tile per forward, not two spatial tiles."""
+
+    def __init__(self, model: keras.Model, *, n_classes: int, tta: Any, score_space: str) -> None:
+        super().__init__(model, tta=tta, score_space=score_space, jit_compile=True)
+        self.n_classes = n_classes
+        self.view_pairs = tuple(zip(tta.views[::2], tta.views[1::2], strict=True))
+
+    def predict_tensor(self, x: Any) -> Any:
+        """Batch pairs of transformed tiles and invert the two outputs independently."""
+
+        def forward(left, right):
+            return lambda batch: ops.concatenate((left.apply(batch), right.apply(batch)), axis=0)
+
+        def inverse(left, right):
+            def undo(scores):
+                a, b = ops.split(scores, 2, axis=0)
+                return left.inverse(a) + right.inverse(b)
+
+            return undo
+
+        forward_views = tuple(forward(*pair) for pair in self.view_pairs)
+        inverse_views = tuple(inverse(*pair) for pair in self.view_pairs)
+
+        def step(index, total):
+            pair = ops.switch(index, forward_views, x)
+            scores = self._predict_head(pair)
+            return total + ops.switch(index, inverse_views, scores)
+
+        total = ops.zeros((*x.shape[:-1], self.n_classes), dtype="float32")
+        return ops.fori_loop(0, len(self.view_pairs), step, total) / (2 * len(self.view_pairs))
 
 
 def replay_cpu(tiles: np.ndarray, info: dict[str, Any]) -> np.ndarray:

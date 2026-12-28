@@ -455,6 +455,17 @@ of the 6.77 s pass. Keep the production path; neither stitching location
 alone nor the number of host calls explains the performance gap. Further
 mirror experiments should isolate view execution inside one tile.
 
+The follow-up `tile_loop` and `tile_loop_mirror` arms stage the same tiles
+before timing and return only per-channel means and maxima. Compare separate
+compiled tile calls, one compiled loop over packed tiles, and one loop that
+slices the volume dynamically. A fourth stage adds the FP32 volume blend and
+returns statistics of its result. The trace statistics are a sanity check,
+not the source-space parity gate. These stages share a process, so sampled
+memory includes artifacts retained by preceding stages. Separately,
+`keras_mirror_pairs` keeps production CPU blending and batches two views
+inside each tile, comparing warm timing, sampled memory and source-space
+outputs against `keras_batch_mirror` in isolated runs.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
@@ -539,6 +550,12 @@ startup; the upstream prediction number excludes the shared scorer, while
 MedicAI wraps prediction and evaluation. These are workflow checks, not
 warm-stage timing or quality parity. Near-zero Dice on both engines calls
 for a longer paired run before comparing segmentation quality.
+
+`--fingerprint-only --device cpu` on both engines saves the native fingerprint
+and plan plus comparable per-case DHW spacing, cropped shape and retained
+fraction, without preprocessing or training. Use one fixture for both. Check
+case-level geometry first, then compare the native foreground intensity
+statistics as descriptive values: each engine uses its own sampling policy.
 
 # nnU-Net Backend Comparison
 

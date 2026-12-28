@@ -223,6 +223,32 @@ def verify_simpleitk_geometry(cases: dict[str, dict]) -> None:
                 raise ValueError(f"NiBabel and SimpleITK disagree on the staged grid: {path}.")
 
 
+def fingerprint_snapshot(engine: str, cases: dict[str, dict], raw: dict) -> dict:
+    """Put the shared geometry fields in DHW order with explicit case IDs."""
+    upstream = engine == "upstream"
+    sizes = raw["shapes_after_crop" if upstream else "sizes"]
+    stats = raw["foreground_intensity_properties_per_channel" if upstream else "intensity_stats"]
+    by_case = {}
+    for (case_id, case), spacing, size in zip(
+        sorted(cases.items()), raw["spacings"], sizes, strict=True
+    ):
+        by_case[case_id] = {
+            "spacing_dhw": spacing,
+            "cropped_shape_dhw": size,
+            "retained_fraction": float(np.prod(size) / np.prod(case["shape_xyz"])),
+        }
+    return {
+        "cases": by_case,
+        "median_spacing_dhw": np.median(raw["spacings"], axis=0).tolist(),
+        "median_cropped_shape_dhw": np.median(sizes, axis=0).tolist(),
+        "median_retained_fraction": float(
+            np.median([row["retained_fraction"] for row in by_case.values()])
+        ),
+        "foreground_intensity_stats": stats["0" if upstream else "cineMRI"],
+        "raw": raw,
+    }
+
+
 def score_exports(predictions, cases, ids):
     """Use the same source-grid scoring, excluding reference/prediction empty ties."""
     rows = {}
@@ -322,6 +348,11 @@ def prepare_upstream(args, cases, folds, report):
     )
     report["plan_s"] = run_command("nnUNetv2_plan_experiment", "-d", DATASET_ID, env=env)
     plan = json.loads((cache / DATASET / "nnUNetPlans.json").read_text())
+    fingerprint = json.loads((cache / DATASET / "dataset_fingerprint.json").read_text())
+    report["fingerprint"] = fingerprint_snapshot("upstream", cases, fingerprint)
+    if args.fingerprint_only:
+        report["plan"] = plan
+        return None
 
     def run(config):
         network = plan["configurations"][config]
@@ -398,13 +429,18 @@ def prepare_medicai(args, cases, folds, report):
         task=TaskSpec("multi_class", ["cineMRI"], LABELS),
         cases=[CaseRecord(id=k, image=c["image"], label=c["label"]) for k, c in cases.items()],
     ).to_json(pipeline.manifest_file)
-    cv = CrossValidationConfig(splits=folds, groups={key: c["patient"] for key, c in cases.items()})
     start = perf_counter()
-    pipeline.analyze().raise_if_errors()
+    analysis = pipeline.analyze()
+    analysis.raise_if_errors()
     report["analysis_s"] = perf_counter() - start
     start = perf_counter()
     plan = pipeline.plan()
     report["plan_s"] = perf_counter() - start
+    report["fingerprint"] = fingerprint_snapshot("medicai", cases, analysis.fingerprint.to_dict())
+    if args.fingerprint_only:
+        report["plan"] = json.loads(pipeline.plan_path.read_text(encoding="utf-8"))
+        return None
+    cv = CrossValidationConfig(splits=folds, groups={key: c["patient"] for key, c in cases.items()})
 
     def run(config):
         pipeline.set_configuration(config)
@@ -455,6 +491,7 @@ def main():
     source.add_argument("--dataset-root", type=Path)
     source.add_argument("--fixture", type=Path)
     parser.add_argument("--verify-simpleitk", action="store_true")
+    parser.add_argument("--fingerprint-only", action="store_true", help="Stop after planning.")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
@@ -488,6 +525,7 @@ def main():
         repaired = sum(len(case["reconciled"]) for case in cases.values())
         print(f"Staged {len(cases)} image/label pairs ({repaired} headers reconciled).", flush=True)
         return
+    cases = dict(sorted(cases.items()))
     # Compare this digest before comparing metrics across runs or devices.
     protocol = {
         key: {k: v for k, v in c.items() if k not in {"image", "label"}} for key, c in cases.items()
@@ -496,6 +534,7 @@ def main():
     report = {
         "engine": args.engine,
         "device": args.device,
+        "fingerprint_only": args.fingerprint_only,
         "protocol": protocol,
         "runtime_version": version("keras" if args.engine == "medicai" else "nnunetv2"),
         "protocol_sha256": sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest(),
@@ -505,6 +544,8 @@ def main():
     setup = prepare_upstream if args.engine == "upstream" else prepare_medicai
     run = setup(args, cases, folds, report)
     write_json(args.output, report)
+    if args.fingerprint_only:
+        return
     for config in args.configurations:
         try:
             report["configurations"][config] = run(config)

@@ -8,6 +8,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
     GROUPS,
     as_gzip,
     cohort,
+    fingerprint_snapshot,
     nifti_file,
     score_exports,
     stage_cases,
@@ -147,3 +148,25 @@ def test_acdc_repaired_voxel_grid_agrees_in_both_readers(tmp_path):
     with pytest.raises(ValueError, match="disagree on the staged grid"):
         verify_simpleitk_geometry(cases)
     verify_simpleitk_geometry(stage_cases(cases, tmp_path / "fixture"))
+
+
+@pytest.mark.unit
+def test_acdc_fingerprint_snapshot_aligns_case_ids_and_geometry():
+    cases = {"b": {"shape_xyz": [4, 5, 6]}, "a": {"shape_xyz": [7, 8, 9]}}
+    spacing = [[10, 1.2, 1.2], [12, 1.4, 1.4]]
+    cropped = [[9, 6, 7], [6, 5, 4]]
+    stats = {"mean": 3.25}
+    medicai = {"spacings": spacing, "sizes": cropped, "intensity_stats": {"cineMRI": stats}}
+    upstream = {
+        "spacings": spacing,
+        "shapes_after_crop": cropped,
+        "foreground_intensity_properties_per_channel": {"0": stats},
+    }
+    left = fingerprint_snapshot("medicai", cases, medicai)
+    right = fingerprint_snapshot("upstream", cases, upstream)
+    left.pop("raw")
+    right.pop("raw")
+    assert left == right
+    assert left["cases"]["a"]["cropped_shape_dhw"] == [9, 6, 7]
+    assert left["cases"]["a"]["retained_fraction"] == pytest.approx(0.75)
+    assert left["cases"]["b"]["retained_fraction"] == 1.0
