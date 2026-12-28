@@ -434,6 +434,27 @@ measures observable stitch time, not just GPU kernel time. The trained
 comparison also changes the compilation boundary; attribute a speed change
 to the whole window pass, not to blending alone.
 
+On one T4 (Keras 3.16.0, JAX 0.12.1, mixed-float16 forward), case 009 used
+eight 128-cubed windows and FP32 Gaussian accumulation. Each row is the
+median of five warm passes, excluding source preprocessing and export.
+
+| Window path | TTA | Warm median | Peak sampled GPU use | Peak sampled host RSS |
+| --- | --- | ---: | ---: | ---: |
+| Production per-tile prediction, CPU stitch | None | 1.196 s | 4.56 GiB | 2.85 GiB |
+| One compiled Keras volume call, GPU stitch | None | 3.475 s | 2.56 GiB | 2.68 GiB |
+| Production per-tile prediction, CPU stitch | Eight mirror views | 6.772 s | 4.57 GiB | 2.93 GiB |
+| One compiled Keras volume call, GPU stitch | Eight mirror views | 15.765 s | 2.58 GiB | 2.74 GiB |
+
+Same-process decoded masks matched exactly on both no-TTA cases and the
+mirrored case; the largest probability delta was 1.19e-7. Frozen-score
+blending took 0.250 s on CPU and 0.110 s in Keras on GPU including upload
+and readback, with maximum score delta 4.77e-7. The full GPU path still
+ran 2.9x slower without TTA and 2.3x slower with mirroring, despite less
+sampled device memory. Production mirror blending itself was about 0.26 s
+of the 6.77 s pass. Keep the production path; neither stitching location
+alone nor the number of host calls explains the performance gap. Further
+mirror experiments should isolate view execution inside one tile.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
@@ -501,6 +522,23 @@ python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc upstream \
   --fixture tmp/acdc-shared/fixture.json --work tmp/acdc-upstream \
   --output tmp/acdc-upstream/report.json
 ```
+
+The shared-fixture rerun reconciled 60 headers for 30 ED/ES pairs. NiBabel
+and SimpleITK agreed on every staged grid, and the protocol digests matched
+between engines. Both engines exported and scored all ten held-out frames
+per configuration. Native plans agreed on the recorded target spacing,
+patch, batch, kernels, strides, and feature widths for both configurations.
+
+| Configuration | Prep: MedicAI / upstream | Fit: MedicAI / upstream | Prediction stage: MedicAI / upstream | Mean foreground Dice: MedicAI / upstream |
+| --- | ---: | ---: | ---: | ---: |
+| `2d` (256 x 224, batch 24) | 41.58 s / 14.71 s | 71.02 s / 104.91 s | 42.93 s / 34.82 s | 0.00000 / 0.00000 |
+| `3d_fullres` (20 x 256 x 224, batch 2) | 14.03 s / 18.90 s | 165.51 s / 103.11 s | 34.87 s / 34.66 s | 0.00044 / 0.00000 |
+
+Fit is one short epoch including startup. Upstream timings include CLI
+startup; the upstream prediction number excludes the shared scorer, while
+MedicAI wraps prediction and evaluation. These are workflow checks, not
+warm-stage timing or quality parity. Near-zero Dice on both engines calls
+for a longer paired run before comparing segmentation quality.
 
 # nnU-Net Backend Comparison
 

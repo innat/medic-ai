@@ -89,11 +89,23 @@ Adding the probability archive raised export time to **2.60--2.68 s**;
 compression and writing accounted for about **90%** of that time. The two
 export modes produced identical masks.
 
+A subsequent T4 run moved tiling and FP32 blending into one compiled Keras
+call per BraTS volume. Same-process exported masks matched exactly. Frozen
+tile blending (including transfers) improved from 0.25 s on CPU to 0.11 s
+on GPU, but the full warm pass slowed from 1.20 to 3.48 s without TTA and
+from 6.77 to 15.77 s with mirroring. Keep production per-tile prediction
+and CPU stitching. In the production mirrored run, blending was about
+0.26 s; most of the time was in the prediction calls.
+
+On anisotropic ACDC MRI, both implementations chose the same recorded 2D
+and 3D plan settings and scored all ten holdout frames per configuration
+after the benchmark fixture reconciled contradictory NIfTI headers. This
+was one short epoch; it verified the workflow, not segmentation quality.
+
 ## What to measure next
 
-- Compare Keras-native GPU and CPU stitching with the same weight map,
-  float32 accumulation and mirror views. Library inference keeps the
-  existing `predict_on_batch()` path.
+- Isolate execution of mirror views within a tile before changing window
+  stitching or increasing the number of tiles in a prediction call.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

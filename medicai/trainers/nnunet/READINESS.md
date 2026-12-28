@@ -47,6 +47,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
 - [x] Verify GPU tile-level mirror, `rot90`, and combined TTA with an independent inverse/mean on a compatible BraTS grid.
 - [x] Verify full-volume GPU mirror, `rot90`, and two-fold aggregation on one held-out BraTS case with trained smoke checkpoints and declared comparison tolerances.
+- [x] Complete the paired native-plan ACDC volume workflow for `2d` and `3d_fullres` on one shared, geometry-checked anisotropic fixture. One short epoch verifies workflow, not quality.
 
 ### Release Gates And Follow-Ups
 
@@ -61,7 +62,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Measure the production Keras prediction path with and without mirroring on trained BraTS weights. Bounded single-step `predict()` matched same-process exports but did not reduce warm time and increased host RSS.
 - [x] Reproduce the first-call rank error with standalone Keras on CPU, including on nightly. A rank-five initialization call avoids it in the local repro.
 - [x] Time initialized grouped prediction on T4 and compare mask-only and probability export. Grouped prediction did not improve warm throughput and increased host RSS; keep per-tile prediction.
-- [ ] Compare Keras-native GPU and CPU stitching at identical FP32 accumulation, tile layout, and TTA. Confirm warm timing and memory on representative trained checkpoints before changing defaults.
+- [x] Compare Keras-native GPU and CPU stitching with matched FP32 accumulation and mirror views on trained BraTS checkpoints. Isolated GPU blending was faster, but the compiled volume loop slowed the warm pass; keep production CPU stitching.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
