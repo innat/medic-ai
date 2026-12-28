@@ -422,3 +422,31 @@ This verifies full-fit capacity for the tested plain-planner synthetic
 profiles with four Grain threads and deep supervision. Keep the production
 estimate unchanged while extending the comparison to real native 2D and
 anisotropic 3D inputs, ResEnc plans, and tighter memory limits.
+
+### Real-Data Capacity Checks
+
+`nnunet_real_planner_memory.py` sweeps both estimates from 4 to 14 GiB in
+0.125 GiB steps on a fixed fingerprint. Use `--acdc-report` to replay the
+saved paired ACDC fingerprint without loading scans, or `--fingerprint` to
+replay another MedicAI fingerprint. `--prepare acdc` stages the same
+patient-grouped ED/ES volumes as the paired benchmark; `--prepare drive`
+uses all 20 labeled native RGB training images without resizing. Both take
+`--dataset-root`, `--work`, and `--output`.
+
+The local ACDC fingerprint contained 30 frames with a median cropped DHW
+shape of `9 x 256 x 216` and median spacing `10.0 x 1.48 x 1.48 mm`.
+Neither estimate changed the 3D full-resolution patch, batch or cascade
+choice in the sampled range. At 8 GiB, both presets planned
+`20 x 256 x 224`; plain used batch 2 and ResEnc M used batch 3.
+
+DRIVE's median cropped shape was `584 x 565`. Both plain estimates picked
+`640 x 640`, batch 2 at 8 GiB. With ResEnc M, the `512 x 512` patch stayed
+fixed but the adjusted estimate increased batch 12 to 13 at 8 GiB. Thus
+DRIVE gives a real native-2D memory boundary test without changing datasets.
+
+Preparation writes one cache per dataset and fit-arm plans in separate
+directories. Run each reported arm as `--fit-arm <arm> --work <path>
+--output <report>` in a separate GPU process. ACDC needs only two default
+capacity checks because neither estimate changed its workload. DRIVE tests
+the plain baseline and both ResEnc M batches. Compare measured GPU use, fit
+RSS, actual optimizer updates, and warm epoch timings before changing defaults.
