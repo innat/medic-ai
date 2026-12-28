@@ -552,6 +552,29 @@ call time to gauge how much the probe perturbs the baseline. Compare the
 resident no-TTA and mirror arms to see how much of the added time is already
 spent before output materialization.
 
+All four GPU arms completed with Keras 3.16.0 on BraTS case 009. Each arm
+alternated six warm pairs, and the untouched and instrumented calls matched
+tile scores exactly within each process. Each pass returned the same 192 MiB
+of FP32 scores over eight tiles, regardless of view count.
+
+| Tile input | TTA | Untouched calls | Through score-ready fence | After fence | Paired fence overhead |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Host | None | 0.915 s | 0.793 s | 0.133 s | 10 ms |
+| Resident | None | 0.890 s | 0.769 s | 0.127 s | 7 ms |
+| Host | Eight mirror views | 6.439 s | 6.343 s | 0.109 s | 9 ms |
+| Resident | Eight mirror views | 6.516 s | 6.421 s | 0.107 s | 12 ms |
+
+These are per-metric medians, so the timings need not sum exactly. On
+resident inputs, the mirrored calls added about 5.65 s before the fence.
+Full-score materialization and the remaining Keras state handling took
+about 0.11 s with mirrors, under 2% of the instrumented time. The 8.35x
+increase through the fence is close to the eight-view count. This points
+to executing the views, not returning their averaged FP32 scores, as the
+main cost of mirroring on this case. The probe does not split network
+forward time from device-side flip/inverse/accumulation or measure matched
+upstream mirror time. The isolated placement arms are not a substitute for
+the paired placement experiment above. Keep production inference unchanged.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

@@ -112,6 +112,14 @@ inside Keras and returned identical stitched scores. Preloading cost was
 excluded, and sampled GPU peaks did not change. Input staging is a small
 part of the mirrored pass; the library keeps the existing path.
 
+On the same trained BraTS case, an output-readback probe left the compiled
+predictor unchanged and reproduced full tile scores exactly. On resident
+tiles, time until scores were ready rose from **0.77 s without TTA** to
+**6.42 s with eight mirror views**. Returning 192 MiB of full FP32 scores
+to NumPy and the remaining Keras bookkeeping took about **0.11 s** with
+mirrors. These timings exclude stitching and export; the slow part is
+before readback, not the transfer of the averaged result.
+
 On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
@@ -122,8 +130,10 @@ statistics were close, not exact; the native MRI sampling policies differ.
 
 ## What to measure next
 
-- Isolate mirror forward execution and full-score readback under the
-  production predictor before making further staging changes.
+- Compare the mirror-to-no-TTA timing ratio against upstream under the
+  same tile geometry, view count, precision, and hardware. The readback
+  probe rules out full-score materialization as the main mirror cost on
+  the measured BraTS case.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the
