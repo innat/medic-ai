@@ -12,7 +12,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Audit synthetic activation-budget and cascade boundaries with plain and ResEnc M presets. Both planners crossed the fixed-budget cascade gates at the same tested depths, but some patch and batch decisions differed near activation-budget boundaries.
 - [x] Replay the boundary sweeps with a benchmark-only final-head activation estimate. It matched the recorded upstream decisions at all 137 sampled sweep entries without changing training heads.
 - [x] Measure resident-batch GPU fit memory for the larger plain-planner boundary patch and batch. Both fit on a 15 GiB T4 and completed eight measured updates with deep supervision.
-- [ ] Verify the larger boundary plans in a full fit with Grain and augmentation, measuring host memory and GPU headroom before changing the production planning estimate.
+- [x] Verify the larger plain-planner boundary plans in synthetic full fits with Grain and the default augmentation recipe. The slice-based 2D and volumetric 3D candidates completed 24 updates each on one T4, with 5.44 and 3.50 GiB of sampled GPU headroom, respectively. This does not change the production estimate.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 
 ### Preprocessing And Patch Loading

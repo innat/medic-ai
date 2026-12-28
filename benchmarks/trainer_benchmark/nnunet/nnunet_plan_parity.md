@@ -395,3 +395,30 @@ batches per epoch for three epochs, and mixed float16 Keras JIT on the GPU
 fit. It reports loader-only host RSS separately from combined fit RSS and
 GPU memory, as well as batch counts, optimizer updates, and warm epoch
 times including validation. The two RSS peaks are not additive.
+
+All ten phases completed on one 15 GiB Tesla T4 with Keras 3.16.0 and JAX
+0.12.1. The four cache hashes matched between the loader and fit arms in
+each configuration. All four fits recorded the seven intensity stages,
+completed 24 optimizer updates, and had finite training and validation
+losses for all three epochs.
+
+| Plan | Patch | Batch | Peak loader-only RSS | Peak fit RSS | Peak fit VRAM | Median warm epoch |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2D current | 320 x 320 | 31 | 2.30 GiB | 5.11 GiB | 8.58 GiB | 4.83 s |
+| 2D final-head estimate | 320 x 320 | 32 | 2.37 GiB | 5.16 GiB | 9.56 GiB | 4.69 s |
+| 3D current | 112 x 160 x 160 | 2 | 4.85 GiB | 6.66 GiB | 11.50 GiB | 16.66 s |
+| 3D final-head estimate | 128 x 160 x 160 | 2 | 5.14 GiB | 6.65 GiB | 11.50 GiB | 17.99 s |
+
+The larger 2D batch used 0.98 GiB more sampled device memory, leaving
+5.44 GiB on this GPU. Its warm epoch was slightly shorter, but two warm
+epochs per arm are not enough to establish a speed difference. The larger
+3D patch processed 14.3% more voxels per batch in 8.0% more warm epoch
+time, including validation. It increased loader-only peak RSS by 0.29 GiB,
+while both fits reached the same sampled GPU peak and had about 3.50 GiB
+of sampled device headroom. Identical NVML peaks do not establish identical
+allocator peaks. The warm timings exclude the first epoch.
+
+This verifies full-fit capacity for the tested plain-planner synthetic
+profiles with four Grain threads and deep supervision. Keep the production
+estimate unchanged while extending the comparison to real native 2D and
+anisotropic 3D inputs, ResEnc plans, and tighter memory limits.
