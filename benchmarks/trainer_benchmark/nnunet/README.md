@@ -44,7 +44,8 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | --- | --- |
 | `nnunet_batched_sliding_window.py` | Compare eager/compiled tile calls and dedicated CPU stitching; isolate blending with frozen tile replay. |
 | `nnunet_inference_stages.py` | Run independent upstream, resident forward, transfer, full-window, and GPU TTA checks against a shared preprocessed case. |
-| `nnunet_trained_inference.py` | Reuse trained BraTS checkpoints to profile per-tile versus grouped Keras inference and mask-only versus probability export. |
+| `nnunet_trained_inference.py` | Reuse trained BraTS checkpoints to profile Keras tile calls, device-side stitching and mask-only versus probability export. |
+| `nnunet_keras_stitching.py` | Benchmark-only compiled Keras loop for full-volume FP32 blending; used by the trained inference runner. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_paired_acdc.py` | Compare native 2D and 3D plans and small multiclass fits on the same patient-grouped ACDC split. |

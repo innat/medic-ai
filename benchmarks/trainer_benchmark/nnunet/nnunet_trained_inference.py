@@ -13,6 +13,11 @@ import nibabel as nib
 import numpy as np
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_batched_sliding_window import timed_windows
+from benchmarks.trainer_benchmark.nnunet.nnunet_keras_stitching import (
+    KerasVolumeStitcher,
+    prepare_windows,
+    replay_cpu,
+)
 from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import (
     _CONFIG,
     _MODALITIES,
@@ -30,9 +35,11 @@ from medicai.trainers.nnunet import (
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.inference import predictor as predictor_module
-from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor
+from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor, VolumePrediction
+from medicai.trainers.nnunet.metadata.fingerprint import DatasetFingerprint
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.preprocessing import hash_source_file
+from medicai.trainers.nnunet.utils.config import nnUNetPlan
 
 KERAS_ARMS = {
     "keras_batch": ("keras", (), "keras_batch"),
@@ -40,6 +47,8 @@ KERAS_ARMS = {
     "keras_grouped": ("keras_grouped", (), "keras_batch"),
     "keras_batch_mirror": ("keras", ("mirror",), "keras_batch_mirror"),
     "keras_grouped_mirror": ("keras_grouped", ("mirror",), "keras_batch_mirror"),
+    "keras_stitch": ("keras_stitch", (), "keras_batch"),
+    "keras_stitch_mirror": ("keras_stitch", ("mirror",), "keras_batch_mirror"),
 }
 TILES_PER_CHUNK = 4
 
@@ -242,8 +251,28 @@ def profile_window_pass(adapter, mode, invoke):
     }
 
 
+def profile_stitch_replay(args, info, num_classes):
+    """Compare blends on identical synthetic FP32 tile scores with no network calls."""
+    shape = (len(info["slices"]), *info["roi_size"], num_classes)
+    tiles = np.random.default_rng(27).standard_normal(shape, dtype=np.float32)
+    stitcher = KerasVolumeStitcher(info, num_classes)
+    cpu_scores, cpu = timed_windows(lambda: replay_cpu(tiles, info), args.repeats, args.device)
+    keras_scores, device = timed_windows(
+        lambda: stitcher.predict_on_batch(tiles[None]), args.repeats, args.device
+    )
+    error = np.abs(cpu_scores - keras_scores)
+    return {
+        "scores": "seeded FP32, same window grid as the held-out case",
+        "tile_shape": shape,
+        "cpu_blend": cpu,
+        "keras_blend_including_upload_and_readback": device,
+        "max_score_error": float(error.max()),
+        "within_probe_tolerance": bool(np.allclose(cpu_scores, keras_scores, atol=1e-6, rtol=1e-6)),
+    }
+
+
 def run_prediction(args, pipeline, mode, paths, folder, tta, *, repeats=0, stages=None):
-    """Use production preprocessing, windows, aggregation and export; swap only the tile call."""
+    """Use production preprocessing and export around alternate window passes."""
     predict_volume = pipeline_module.predict_volume
     export_prediction = pipeline_module.export_prediction
     timings = []
@@ -256,6 +285,44 @@ def run_prediction(args, pipeline, mode, paths, folder, tta, *, repeats=0, stage
         )
         if mode == "keras_grouped":
             adapter.compile(optimizer=None, jit_compile=True, steps_per_execution=2)
+
+        if mode == "keras_stitch":
+            if kwargs.get("window_policy", "nnunet") != "nnunet":
+                raise ValueError("Keras stitching is only profiled on the nnU-Net grid.")
+            stitcher = None
+
+            def call():
+                nonlocal stitcher
+                started = perf_counter()
+                # Count host padding/grid preparation as in the production pass.
+                padded, info = prepare_windows(
+                    image,
+                    tuple(network.patch_size),
+                    overlap=kwargs["overlap"],
+                    mode=kwargs["mode"],
+                    padding_mode=kwargs["padding_mode"],
+                    cval=kwargs["cval"],
+                )
+                if stitcher is None:
+                    stitcher = KerasVolumeStitcher(info, network.n_classes, adapter)
+                if stages is not None:
+                    stages.setdefault("windows", []).append(
+                        {
+                            "setup_s": perf_counter() - started,
+                            "tile_count": len(info["slices"]),
+                            "tta_view_count": len(tta_policy.views),
+                            "host_prediction_calls": 1,
+                            "accumulation_dtype": "float32",
+                        }
+                    )
+                return stitcher.predict_on_batch(padded)
+
+            if repeats:
+                scores, timing = timed_windows(call, repeats, args.device)
+                timings.append(timing)
+            else:
+                scores = call()
+            return VolumePrediction(scores[0], adapter.from_logits, "nnunet")
 
         def call():
             if stages is not None:
@@ -425,6 +492,34 @@ def run_export_arm(args, fixture, pipeline):
     return {"checkpoint_ids": fixture["folds"], "cases": cases}
 
 
+def run_stitch_replay_arm(args, fixture, pipeline):
+    case, inputs = next(iter(fixture["evaluation"].items()))
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    network = plan.configurations[pipeline.configuration]
+    volume = predictor_module.prepare_volume(
+        predictor_module.ordered_paths(inputs["image"], manifest.task.modalities),
+        manifest=manifest,
+        plan=plan,
+        network=network,
+        fingerprint=DatasetFingerprint.from_json(pipeline.fingerprint_path),
+        configuration=pipeline.configuration,
+    )
+    _, info = prepare_windows(
+        volume.image,
+        tuple(network.patch_size),
+        overlap=0.5,
+        mode="gaussian",
+        padding_mode="constant",
+        cval=0.0,
+    )
+    return {
+        "case": case,
+        "keras": keras.__version__,
+        "replay": profile_stitch_replay(args, info, network.n_classes),
+    }
+
+
 def run_arm(args):
     fixture = _read_json(args.work / "fixture.json")
     pipeline = nnUNetPipeline(args.work)
@@ -435,12 +530,14 @@ def run_arm(args):
             raise RuntimeError(f"Checkpoint changed: {weights}.")
     if args.arm == "export_profile":
         return run_export_arm(args, fixture, pipeline)
+    if args.arm == "stitch_replay":
+        return run_stitch_replay_arm(args, fixture, pipeline)
     return run_keras_arm(args, fixture, pipeline)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=("prepare", "export_profile", *KERAS_ARMS))
+    parser.add_argument("arm", choices=("prepare", "export_profile", "stitch_replay", *KERAS_ARMS))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dataset-root", type=Path)

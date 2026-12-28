@@ -417,6 +417,23 @@ per volume. For window throughput, the next comparison is Keras-native
 GPU stitching with the same tile order and float32 weights and accumulators,
 not another per-call wrapper change.
 
+#### Keras Device-Side Stitching
+
+Run `keras_batch`, `keras_stitch`, `keras_batch_mirror`,
+`keras_stitch_mirror`, and `stitch_replay` in separate processes with
+`nnunet_trained_inference.py`. The first four arms use the same checkpoint,
+volume, tiles, importance map, and scoring precision. The device-side path
+passes the padded volume to one compiled Keras prediction call and returns
+only the blended scores. Compare warm medians, peak GPU use and host RSS,
+and same-process source-space export parity before considering a default.
+
+The replay feeds identical seeded FP32 tile scores to the CPU and compiled
+Keras stitchers on the held-out case's grid without running the network.
+The Keras replay includes tile upload and blended-score readback, so it
+measures observable stitch time, not just GPU kernel time. The trained
+comparison also changes the compilation boundary; attribute a speed change
+to the whole window pass, not to blending alone.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
