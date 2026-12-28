@@ -363,3 +363,35 @@ physical memory guarantees; for example, the 8 GiB 2D reference yielded
 9.07 GiB of measured device usage. This checks resident training capacity
 only. Profile loader/augmentation memory in a full fit before changing
 production defaults.
+
+### Boundary Full Fit
+
+`nnunet_planner_full_fit.py` prepares four deterministic 3D MRI-like
+volumes per profile. The 2D profile samples slices from volumes, not native
+2D input. One production-preprocessed cache is shared by both members of
+each pair. Reference shapes and planned patch/batch/topology are the same
+as in the resident experiment; the synthetic cohort is smaller than the
+40-case planning fingerprint and is not used to reselect patch or batch.
+Each arm has a separate plan and training output directory.
+
+```bash
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m \
+  benchmarks.trainer_benchmark.nnunet.nnunet_planner_full_fit prepare 3d_current \
+  --device cpu --work tmp/boundary-full-fit --output tmp/boundary-3d-prep.json
+for arm in 3d_current 3d_final_head; do
+  for stage in loader fit; do
+    KERAS_BACKEND=jax CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false \
+      python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_full_fit "$stage" "$arm" \
+      --work tmp/boundary-full-fit --output "tmp/${arm}_${stage}.json"
+  done
+done
+```
+
+Repeat with `2d_current` and `2d_final_head` for the slice-based profile.
+Use a fresh work directory for different inputs. Loader-only and fit phases
+run in separate processes. The default probe uses four Grain threads,
+the full seven-stage intensity recipe, eight training and two validation
+batches per epoch for three epochs, and mixed float16 Keras JIT on the GPU
+fit. It reports loader-only host RSS separately from combined fit RSS and
+GPU memory, as well as batch counts, optimizer updates, and warm epoch
+times including validation. The two RSS peaks are not additive.
