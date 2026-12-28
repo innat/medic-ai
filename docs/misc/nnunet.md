@@ -12,7 +12,7 @@ performance or guarantee the same speed on different datasets or hardware.
 | Planning and preprocessing | Compared representative BraTS MRI, thick-slice prostate MRI, and variable-spacing Lung CT plans and caches. Checked spacing-aware geometry, CT/MRI normalization, cubic image resampling, and label handling. This does not certify every plan topology or ResEnc capacity. |
 | Full workflow and recovery | Exercised train, checkpoint reload, and export for 2D/3D and real 3D CT cascade workflows. Interrupted NIfTI training recovered the epoch, optimizer state, and keyed sampler in the tested cases. These are workflow tests, not long-training quality comparisons. |
 | Postprocessing and export | Shared synthetic binary, multiclass, and region-based fixtures passed. On a real region-based BraTS fold, selected cleanup and disjoint replay masks matched; replayed source-space masks matched and the largest probability error was about `1.2e-7`. Broader real anisotropic and class-wise replay is still open. |
-| Sliding windows and TTA | On the same upstream network and held-out BraTS input, tile starts, padding, Gaussian weights, and FP32 stitched logits matched. On a frozen BraTS-sized GPU tile, direct mirror and quarter-turn TTA matched an independent inverse/mean exactly. Full-volume and multi-fold GPU TTA still need verification. `rot90` is a MedicAI extension and is not enabled by default. |
+| Sliding windows and TTA | On the same upstream network and held-out BraTS input, tile starts, padding, Gaussian weights, and FP32 stitched logits matched. On one held-out volume using MedicAI smoke-trained checkpoints, mirror and quarter-turn TTA and a two-fold mirror ensemble passed the comparison tolerance. `rot90` is a MedicAI extension and is not enabled by default. |
 | Fixed-input training math | Twelve CPU cases compared upstream 2.8.1 and MedicAI on binary, multiclass, and overlapping-region logits in 2D/3D, with and without ignore voxels. Largest per-head loss difference after the constant offset was `2.4e-7`; largest gradient difference was `1.9e-9`. Foreground Dice matched exactly and the largest active-head SGD parameter difference after one update was `1.5e-8`. |
 | Native 2D loading | On synthetic matched JAX T4 fits, batch augmentation lowered warm fit time by 57% for the spatial recipe and 29% for the full intensity recipe. Peak loader RSS increased. Real native 2D throughput still needs measurement. |
 
@@ -62,18 +62,26 @@ not explain the gap. Compiled mixed-precision logits were not bit-identical
 to direct logits; accuracy with trained weights and exported masks was not
 measured.
 
+With two short-trained MedicAI folds, separate T4 timing runs confirmed bare
+JAX JIT reduced the warm no-TTA window pass from 2.38 to 1.26 seconds versus
+direct JAX, with about 4.56 GiB sampled peak device use in both. Two cases
+narrowly missed the region agreement gate without TTA. On one case, the
+mirrored, quarter-turn, and mirrored two-fold results passed; mirrored bare
+JIT also matched the current Keras wrapper's source-space outputs exactly.
+This did not measure the warm wrapper speed on trained weights.
+
 ## What to measure next
 
-- Recheck the bare JAX tile forward with trained weights, full source-space
-  masks, and separate-process memory measurements before changing the
-  production default. Keep `tta=[]` for speed controls.
+- Recheck bare JAX JIT against the current compiled Keras path on
+  representative checkpoints and repeat direct controls to quantify
+  run-to-run drift before changing the default.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the
   default intensity recipe on real native 2D and thick-slice or cascade cases
   before declaring it universally equivalent in capacity or accuracy.
-- Verify real anisotropic and class-wise replay, GPU TTA with recorded mirror
-  axes, and longer matched workflows before release. For data parallelism,
+- Verify real anisotropic and class-wise replay, broader GPU TTA coverage,
+  and longer matched workflows before release. For data parallelism,
   use [Keras `DataParallel`](https://keras.io/api/distribution/data_parallel/)
   as the JAX starting point. Still validate global batch and Dice reductions,
   Grain sharding, and checkpoint recovery on more than one device.

@@ -290,6 +290,39 @@ and ground truth. The diagnostic tolerances are maximum probability error
 Dice change at most 0.001 per region. This is an execution check, not a
 long-training quality benchmark or an upstream-weight comparison.
 
+#### Trained Source-Space Inference
+
+The follow-up completed all five arms on one T4. Two folds applied 24
+updates each on the BraTS 001--004 training pool using a cubic 128 patch,
+batch size 2, and mixed float16. Cases 009 and 010 were outside both folds.
+Only case 009 was timed; the window timings exclude preprocessing, checkpoint
+loading, and file export. No-TTA timing arms ran in fresh processes.
+
+| No-TTA path | First window pass | Warm median | Peak sampled device use | Peak JAX live allocation |
+| --- | ---: | ---: | ---: | ---: |
+| Direct JAX | 34.56 s | 2.38 s | 4.56 GiB | 2.39 GiB |
+| Bare JAX tile JIT | 39.19 s | 1.26 s | 4.56 GiB | 2.46 GiB |
+
+| Comparison to same-process direct output | Changed hard-label voxels | Max probability difference | Min region agreement Dice | Probe gate |
+| --- | ---: | ---: | ---: | --- |
+| No TTA, case 009 | 187 | 0.001087 | 0.998960 | Miss |
+| No TTA, case 010 | 236 | 0.000987 | 0.998834 | Miss |
+| Mirror, case 009 | 13 | 0.000333 | 0.999319 | Pass |
+| `rot90`, case 009 | 23 | 0.000432 | 0.999333 | Pass |
+| Two-fold mirror ensemble, case 009 | 19 | 0.000272 | 0.999724 | Pass |
+
+Both no-TTA cases missed only the region agreement threshold (enhancing
+tumor on 009 and tumor core on 010), not the probability or ground-truth
+Dice gates. The largest ground-truth Dice change across these comparisons
+was about `3.1e-5`. A fresh direct run versus the in-process direct replay
+also changed 127 and 160 labels, respectively. Bare JIT and the current
+compiled Keras wrapper matched exported masks and probabilities exactly for
+the one mirrored case tested. Fold averaging agreed with an independent
+mean before export. The 47% warm speedup is relative to direct JAX, not the
+current Keras default; there is no isolated warm wrapper timing on these
+trained weights. Keep the default unchanged pending repeated runs against
+the current path and more representative checkpoints.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
