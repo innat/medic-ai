@@ -58,6 +58,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare single-tile eager and compiled inference, allocator retention, and cold/warm time on one T4. Whole-step Keras JIT was slower for the measured BraTS case.
 - [x] Isolate resident tile forward and input/host transfer on T4. Bare JAX tile JIT reduced warm window time; the compiled Keras wrapper did not.
 - [x] Measure bare JAX tile JIT on trained smoke checkpoints with source-space exports and isolated timing/memory runs. It was 47% faster than direct JAX; both no-TTA cases narrowly missed the region agreement gate.
+- [x] Measure the production Keras prediction path with and without mirroring on trained BraTS weights. Bounded single-step `predict()` matched same-process exports but did not reduce warm time and increased host RSS.
+- [ ] Isolate the first-call rank error for grouped Keras prediction before making any throughput claim about multiple steps per execution.
 - [ ] Profile and improve the compiled Keras inference path across repeated runs and representative trained checkpoints. Bare JAX tile JIT is a benchmark reference only, not a production candidate.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.

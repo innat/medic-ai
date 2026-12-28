@@ -70,12 +70,19 @@ mirrored, quarter-turn, and mirrored two-fold results passed; mirrored bare
 JIT also matched the current Keras wrapper's source-space outputs exactly.
 This did not measure the warm wrapper speed on trained weights.
 
+The next T4 profile measured the production Keras wrapper at **1.20 s
+without TTA** and **6.87 s with mirroring**, excluding preprocessing and
+export. A bounded `predict()` alternative reduced API calls from eight to
+two but took 1.22 s and increased host RSS from 2.86 to 5.03 GiB; both
+sampled peaks were 4.56 GiB on the GPU. Same-process no-TTA exports were
+identical. The two-step variants failed on an extra input dimension at the
+first convolution, so no grouped speed conclusion is available.
+
 ## What to measure next
 
-- Profile the compiled Keras path on representative checkpoints and repeat
-  direct controls to quantify run-to-run drift. Keep bare JAX JIT as a
-  benchmark reference; library inference uses Keras ops, Keras device scopes
-  when needed, and `compile(jit_compile=True)` for supported models.
+- Isolate the grouped Keras shape failure, and profile preprocessing and
+  export separately from the window pass. Library inference remains
+  Keras-native and keeps the existing `predict_on_batch()` path.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

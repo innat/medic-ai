@@ -340,6 +340,33 @@ outputs are compared against both the fresh-process baseline and an
 in-process replay. GPU and host memory are sampled during the cold and warm
 window passes. No production execution path or backend import changes.
 
+The trained T4 profile with Keras 3.16 completed three arms. All timings
+below are for case 009's eight windows using the same trained checkpoint.
+They exclude image preprocessing, checkpoint loading, and source-space export.
+
+| Keras path | First window pass | Warm median | Calls per volume | Peak warm GPU use | Peak warm host RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Production `predict_on_batch()`, no TTA | 37.09 s | 1.20 s | 8 | 4.56 GiB | 2.86 GiB |
+| Bounded `predict()`, one step, no TTA | 37.11 s | 1.22 s | 2 | 4.56 GiB | 5.03 GiB |
+| Production `predict_on_batch()`, mirror TTA | 46.68 s | 6.87 s | 8 | 4.57 GiB | 2.94 GiB |
+
+For no TTA, the Keras bucket (forward, dispatch, and transfers together)
+averaged 0.87 s with the production call and 0.95 s with bounded prediction;
+stitching took about 0.27 s in either arm. Separate source-space export took
+about 2.75 s, including the probability archive. Bounded prediction matched
+the same-process production masks and probabilities exactly on cases 009
+and 010. The fresh-process differences (115 and 174 labels) were reproduced
+by replaying production alone. Reducing the number of API calls did not
+improve warm time here and increased host RSS by 2.17 GiB.
+
+Both two-step arms failed before timing on the first Conv3D: the model
+received `(2, 1, 128, 128, 128, 4)` instead of a rank-five tile batch. The
+aggregate notebook is therefore marked error, despite the three usable
+reports. A small Keras-only CPU reproduction also failed for an unbuilt
+wrapper with two steps. Calling the wrapper once on a normal rank-five batch
+before grouped prediction allowed the CPU repro to complete. The warm-up
+workaround has not been timed on GPU, so grouped throughput remains unknown.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
