@@ -340,6 +340,26 @@ outputs are compared against both the fresh-process baseline and an
 in-process replay. GPU and host memory are sampled during the cold and warm
 window passes. No production execution path or backend import changes.
 
+### ACDC Patient-Grouped Workflow
+
+`nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
+the same `--dataset-root`, distinct `--work` directories and a separate
+`--output` report. The [ACDC training split](https://www.creatis.insa-lyon.fr/Challenge/acdc/databasesTraining.html)
+provides ED and ES masks. The probe uses 15 patients, three per diagnosis
+group, with both phases assigned to the same fold. Only fold 0 is trained
+(10 training patients and 5 validation patients); the official testing
+folder and the 4D cine stacks are not used. Labels 1, 2, and 3 are RV,
+myocardium, and LV respectively; no label remapping is applied.
+
+The two native planners choose their own patch, spacing, and batch settings.
+Both arms run one epoch of 32 training batches and eight patch validation
+batches for each of `2d` and `3d_fullres`. For each configuration, check
+source-grid shape and affine and compute per-class Dice with one shared
+evaluator, with TTA disabled. Compare the reported protocol digests before
+comparing results. These are workflow smokes on anisotropic MRI, not an
+official leaderboard score or an isolated backend-speed comparison. Cite
+Bernard et al., IEEE TMI 2018, [10.1109/TMI.2018.2837502](https://doi.org/10.1109/TMI.2018.2837502).
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,

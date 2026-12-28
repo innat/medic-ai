@@ -1,0 +1,64 @@
+import nibabel as nib
+import numpy as np
+import pytest
+
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
+    GROUPS,
+    as_gzip,
+    cohort,
+    score_exports,
+)
+
+
+def write_acdc_case(root, number, group):
+    patient = f"patient{number:03d}"
+    folder = root / patient
+    folder.mkdir(parents=True)
+    (folder / "Info.cfg").write_text(f"ED: 1\nES: 7\nGroup: {group}\n", encoding="utf-8")
+    affine = np.diag([1.25, 1.25, 8.0, 1.0])
+    labels = np.resize(np.arange(4, dtype=np.uint8), (8, 10, 3))
+    for frame, suffix in ((1, ".nii"), (7, ".nii.gz")):
+        name = f"{patient}_frame{frame:02d}"
+        nib.save(nib.Nifti1Image(labels.astype(np.float32), affine), folder / (name + suffix))
+        nib.save(nib.Nifti1Image(labels, affine), folder / (name + "_gt" + suffix))
+
+
+@pytest.mark.unit
+def test_acdc_cohort_uses_only_training_and_keeps_ed_es_together(tmp_path):
+    for i, group in enumerate(GROUPS):
+        for offset in range(3):
+            write_acdc_case(tmp_path / "training", i * 3 + offset + 1, group)
+    write_acdc_case(tmp_path / "testing", 101, GROUPS[0])
+    cases, folds = cohort(tmp_path)
+    assert len(cases) == 30
+    assert all(c["patient"] != "patient101" for c in cases.values())
+    assert all(c["spacing_xyz_mm"] == [1.25, 1.25, 8.0] for c in cases.values())
+    for fold in folds:
+        validate = [cases[key] for key in fold["val"]]
+        groups = {c["patient"] for c in validate}
+        assert len(groups) == 5
+        assert {c["group"] for c in validate} == set(GROUPS)
+        assert {c["patient"] for c in validate if c["phase"] == "ED"} == groups
+        assert {c["patient"] for c in validate if c["phase"] == "ES"} == groups
+        assert not groups.intersection(cases[key]["patient"] for key in fold["train"])
+    assert cohort(tmp_path) == (cases, folds)
+
+
+@pytest.mark.unit
+def test_acdc_shared_score_checks_source_space_and_uses_original_ids(tmp_path):
+    write_acdc_case(tmp_path / "training", 1, GROUPS[0])
+    original = tmp_path / "training" / "patient001" / "patient001_frame01_gt.nii"
+    predictions = tmp_path / "predictions"
+    predictions.mkdir()
+    as_gzip(original, predictions / "case.nii.gz")
+    report = score_exports(
+        predictions, {"case": {"group": GROUPS[0], "phase": "ED", "label": str(original)}}, ["case"]
+    )
+    assert report["mean_by_class"] == {"RV": 1.0, "MYO": 1.0, "LV": 1.0}
+    bad_affine = np.eye(4)
+    nib.save(
+        nib.Nifti1Image(np.zeros((8, 10, 3), dtype=np.uint8), bad_affine),
+        predictions / "case.nii.gz",
+    )
+    with pytest.raises(AssertionError):
+        score_exports(predictions, {"case": {"label": str(original)}}, ["case"])
