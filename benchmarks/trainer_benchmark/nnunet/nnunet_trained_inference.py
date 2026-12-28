@@ -63,6 +63,11 @@ STAGING_ARMS = {
     "tiles_resident_mirror": ("resident", ("mirror",)),
     "tiles_paired_mirror": ("paired", ("mirror",)),
 }
+READBACK_ARMS = {
+    f"readback_{placement}{suffix}": (placement, tta)
+    for placement in ("host", "resident")
+    for suffix, tta in (("", ()), ("_mirror", ("mirror",)))
+}
 TILES_PER_CHUNK = 4
 
 
@@ -720,6 +725,100 @@ def run_staged_tile_arm(args, fixture, pipeline):
     return report
 
 
+def profile_tile_readback(head, tiles, repeats):
+    """Pair untouched calls with a fence on the same compiled score output."""
+    reference = tuple(head.predict_on_batch(tile) for tile in tiles)
+    if not all(np.isfinite(scores).all() for scores in reference):
+        raise ValueError("Tile predictions contain nonfinite values.")
+    predict_function = head.predict_function
+    if not callable(predict_function):
+        raise RuntimeError("Keras did not expose its built prediction callable.")
+
+    @wraps(predict_function)
+    def wait_for_scores(*args, **kwargs):
+        outputs = predict_function(*args, **kwargs)
+        # The sole prediction leaf comes first, before any returned model state.
+        scores = keras.tree.flatten(outputs)[0]
+        if scores.shape != reference[0].shape or isinstance(scores, np.ndarray):
+            raise RuntimeError("The Keras prediction callable no longer returns device scores.")
+        # Read one value from the materialized result without recompiling the network
+        # with a different output. This fence has a cost of its own.
+        rank = len(scores.shape)
+        keras.ops.convert_to_numpy(keras.ops.slice(scores, (0,) * rank, (1,) * rank))
+        fences.append(perf_counter())
+        return outputs
+
+    def batch_pass(fenced):
+        times = defaultdict(float)
+        fences.clear()
+        with patch.object(
+            head, "predict_function", wait_for_scores if fenced else predict_function
+        ):
+            for tile, expected in zip(tiles, reference, strict=True):
+                before = len(fences)
+                started = perf_counter()
+                scores = head.predict_on_batch(tile)
+                stopped = perf_counter()
+                times["call_s"] += stopped - started
+                if fenced:
+                    if len(fences) != before + 1:
+                        raise RuntimeError("Expected one score fence per tile prediction.")
+                    times["through_fence_s"] += fences[-1] - started
+                    times["after_fence_s"] += stopped - fences[-1]
+                if not np.array_equal(scores, expected):
+                    raise ValueError("Tile scores changed on same-process replay.")
+        return dict(times)
+
+    fences = []
+    batch_pass(True)  # Warm the fence operation before measuring either path.
+    samples = {"original": [], "fenced": []}
+    for index in range(repeats):
+        for fenced in (False, True) if index % 2 == 0 else (True, False):
+            samples["fenced" if fenced else "original"].append(batch_pass(fenced))
+
+    overhead_s = [
+        fenced["call_s"] - original["call_s"]
+        for original, fenced in zip(samples["original"], samples["fenced"], strict=True)
+    ]
+    return {
+        "samples": samples,
+        "median_s": {
+            name: {key: median(row[key] for row in rows) for key in rows[0]}
+            for name, rows in samples.items()
+        },
+        "paired_fenced_minus_original_s": overhead_s,
+        "median_fenced_minus_original_s": median(overhead_s),
+        "score_bytes": sum(scores.nbytes for scores in reference),
+        "scores_exact": True,
+    }
+
+
+def run_tile_readback_arm(args, fixture, pipeline):
+    placement, tta_names = READBACK_ARMS[args.arm]
+    if args.device == "cuda" and not keras.distribution.list_devices("gpu"):
+        raise RuntimeError("No GPU is visible; cannot measure tile readback.")
+    case, network, padded, info = prepare_first_case(fixture, pipeline)
+    model, _, provenance = pipeline._load_fold_model(0, "final")
+    tta = TTAConfig.resolve(tta_names, network, provenance)
+    head = FinalOutputPredictor(model, tta=tta, jit_compile=True)
+    tiles = tuple(
+        np.ascontiguousarray(padded[(slice(None), *window, slice(None))])
+        for window in info["slices"]
+    )
+    if placement == "resident":
+        tiles = tuple(keras.ops.convert_to_tensor(tile) for tile in tiles)
+    return {
+        "case": case,
+        "keras": keras.__version__,
+        "checkpoint_ids": fixture["folds"],
+        "device": args.device,
+        "placement": placement,
+        "tile_count": len(tiles),
+        "view_count": len(tta.views),
+        **profile_tile_readback(head, tiles, args.repeats),
+    }
+
+
 def run_arm(args):
     fixture = _read_json(args.work / "fixture.json")
     pipeline = nnUNetPipeline(args.work)
@@ -736,6 +835,8 @@ def run_arm(args):
         return run_tile_loop_arm(args, fixture, pipeline)
     if args.arm in STAGING_ARMS:
         return run_staged_tile_arm(args, fixture, pipeline)
+    if args.arm in READBACK_ARMS:
+        return run_tile_readback_arm(args, fixture, pipeline)
     return run_keras_arm(args, fixture, pipeline)
 
 
@@ -749,6 +850,7 @@ def main():
             "stitch_replay",
             *LOOP_ARMS,
             *STAGING_ARMS,
+            *READBACK_ARMS,
             *KERAS_ARMS,
         ),
     )

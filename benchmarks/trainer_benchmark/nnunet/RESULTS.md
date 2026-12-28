@@ -535,6 +535,23 @@ prediction API, not the multi-second cost of mirroring. Keep the production
 per-tile prediction and CPU stitch. Further investigation should measure
 mirror forward execution and full-score readback, not just input staging.
 
+#### Forward Vs. Score Readback
+
+Run `readback_host`, `readback_resident`, and their `_mirror` counterparts
+on the same frozen tiles. Each arm alternates untouched `predict_on_batch`
+calls with calls fenced by reading one score through `keras.ops`. The
+benchmark wraps the already-built Keras prediction callable without changing
+its graph or the full FP32 output. Each warm pass checks all tile scores
+against the same-process reference. These timings exclude blending and export.
+
+Time through the fence includes Keras dispatch, input staging (for host
+tiles), model/view execution and the one-value read. Time after the fence
+includes Keras state handling and materializing the full NumPy result; it
+is not a standalone transfer measurement. Use the paired increase in total
+call time to gauge how much the probe perturbs the baseline. Compare the
+resident no-TTA and mirror arms to see how much of the added time is already
+spent before output materialization.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
