@@ -314,3 +314,29 @@ On the thick-slice 8 GiB fixture, the `320 x 320` 2D patch advanced from
 batch 31 to 32. Matching these decisions does not certify runtime memory:
 training still computes the auxiliary heads, and even a small estimate
 change can admit a substantially larger patch when divisibility jumps.
+
+### Boundary Fit Capacity
+
+Run the four arms of `nnunet_planner_fit_memory.py` in separate processes on
+one GPU. The plain 2D pair uses a `320 x 320` patch with batch 31 or 32; the
+plain 3D pair uses `112 x 160 x 160` or `128 x 160 x 160`, both with batch
+2. Both arms of each pair crop the same deterministic synthetic input and
+use the unmodified trainer, optimizer, native decoder and deep-supervision
+targets. No raw-data I/O, augmentation or Grain prefetching is timed.
+
+```bash
+for arm in 2d_current 2d_final_head 3d_current 3d_final_head; do
+  KERAS_BACKEND=jax CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false \
+    python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_fit_memory "$arm" \
+    --output "tmp/nnunet_planner_fit_memory/$arm.json"
+done
+```
+
+This reports mixed-float16, compiled Keras training steps, with warm-step
+timing separated from model setup, first compilation/step, and warmup.
+NVML samples GPU 0 at 20 ms and reports device-wide usage, not an allocator
+high-water mark; leave the device otherwise idle. Compare peak sampled
+memory, including first-step headroom, and check the actual optimizer update
+count so loss scaling cannot silently turn a run into a forward-only pass.
+An OOM report includes the last stage reached. For a small functional CPU
+check only, use `--device cpu --smoke --warmup 1 --steps 2`.
