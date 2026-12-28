@@ -41,7 +41,17 @@ def checksum(path):
 
 def nifti_file(folder, stem):
     files = [folder / (stem + suffix) for suffix in (".nii", ".nii.gz")]
-    existing = [path for path in files if path.is_file()]
+    existing = []
+    for path in files:
+        if path.is_file():
+            existing.append(path)
+        elif path.is_dir():
+            # The Kaggle copy wraps some frames in NIfTI-named directories.
+            existing.extend(
+                child
+                for child in path.iterdir()
+                if child.is_file() and child.name.endswith((".nii", ".nii.gz"))
+            )
     if len(existing) != 1:
         raise ValueError(f"Expected exactly one NIfTI file for {folder / stem}: {existing}.")
     return existing[0]

@@ -6,11 +6,12 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
     GROUPS,
     as_gzip,
     cohort,
+    nifti_file,
     score_exports,
 )
 
 
-def write_acdc_case(root, number, group):
+def write_acdc_case(root, number, group, *, nested=False):
     patient = f"patient{number:03d}"
     folder = root / patient
     folder.mkdir(parents=True)
@@ -19,20 +20,27 @@ def write_acdc_case(root, number, group):
     labels = np.resize(np.arange(4, dtype=np.uint8), (8, 10, 3))
     for frame, suffix in ((1, ".nii"), (7, ".nii.gz")):
         name = f"{patient}_frame{frame:02d}"
-        nib.save(nib.Nifti1Image(labels.astype(np.float32), affine), folder / (name + suffix))
-        nib.save(nib.Nifti1Image(labels, affine), folder / (name + "_gt" + suffix))
+        image_path, label_path = folder / (name + suffix), folder / (name + "_gt" + suffix)
+        if nested:
+            image_path.mkdir()
+            label_path.mkdir()
+            image_path /= "renamed_image.nii"
+            label_path /= "renamed_mask.nii.gz"
+        nib.save(nib.Nifti1Image(labels.astype(np.float32), affine), image_path)
+        nib.save(nib.Nifti1Image(labels, affine), label_path)
 
 
 @pytest.mark.unit
 def test_acdc_cohort_uses_only_training_and_keeps_ed_es_together(tmp_path):
     for i, group in enumerate(GROUPS):
         for offset in range(3):
-            write_acdc_case(tmp_path / "training", i * 3 + offset + 1, group)
+            write_acdc_case(tmp_path / "training", i * 3 + offset + 1, group, nested=(offset == 1))
     write_acdc_case(tmp_path / "testing", 101, GROUPS[0])
     cases, folds = cohort(tmp_path)
     assert len(cases) == 30
     assert all(c["patient"] != "patient101" for c in cases.values())
     assert all(c["spacing_xyz_mm"] == [1.25, 1.25, 8.0] for c in cases.values())
+    assert sum(c["image"].endswith("renamed_image.nii") for c in cases.values()) == 10
     for fold in folds:
         validate = [cases[key] for key in fold["val"]]
         groups = {c["patient"] for c in validate}
@@ -62,3 +70,16 @@ def test_acdc_shared_score_checks_source_space_and_uses_original_ids(tmp_path):
     )
     with pytest.raises(AssertionError):
         score_exports(predictions, {"case": {"label": str(original)}}, ["case"])
+
+
+@pytest.mark.unit
+def test_acdc_nifti_named_directory_requires_one_unambiguous_file(tmp_path):
+    (folder := tmp_path / "frame01.nii").mkdir()
+    (folder / "README.txt").touch()
+    with pytest.raises(ValueError, match="exactly one NIfTI"):
+        nifti_file(tmp_path, "frame01")
+    (folder / "0.nii").touch()
+    assert nifti_file(tmp_path, "frame01") == folder / "0.nii"
+    (folder / "1.nii.gz").touch()
+    with pytest.raises(ValueError, match="exactly one NIfTI"):
+        nifti_file(tmp_path, "frame01")

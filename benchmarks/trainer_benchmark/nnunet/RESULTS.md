@@ -404,6 +404,13 @@ comparing results. These are workflow smokes on anisotropic MRI, not an
 official leaderboard score or an isolated backend-speed comparison. Cite
 Bernard et al., IEEE TMI 2018, [10.1109/TMI.2018.2837502](https://doi.org/10.1109/TMI.2018.2837502).
 
+The first two Kaggle submissions both stopped during cohort setup, before
+planning or training. The Kaggle copy stores some volumes, including the
+ED/ES scans and masks for patient 015, as a single NIfTI file inside a
+NIfTI-named directory. The shared resolver now accepts that unambiguous
+layout. The selected frame IDs, patient split, and class IDs are unchanged;
+a directory containing multiple candidate volumes is rejected.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
