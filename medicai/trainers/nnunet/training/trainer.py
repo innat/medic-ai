@@ -10,13 +10,15 @@ from medicai.losses import SparseDiceCELoss
 from medicai.trainers.nnunet.metadata.manifest import canonical_task_type
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
-from medicai.trainers.nnunet.training.checkpoints import BestCheckpoint, read_backup_epoch
-from medicai.trainers.nnunet.training.objectives import NNUNetDiceCELoss
-from medicai.trainers.nnunet.training.optimizer import NNUNetSGD
+from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint, read_backup_epoch
+from medicai.trainers.nnunet.training.objectives import nnUNetDiceCELoss
+from medicai.trainers.nnunet.training.optimizer import nnUNetSGD
 from medicai.trainers.nnunet.training.provenance import require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
-from medicai.trainers.nnunet.training.validation import ForegroundDice
+from medicai.trainers.nnunet.training.validation import nnUNetForegroundDice
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
+
+_BUILTIN_COMPILE_TYPES = (nnUNetSGD, nnUNetDiceCELoss, nnUNetForegroundDice)
 
 
 @dataclass(frozen=True)
@@ -327,7 +329,7 @@ class nnUNetTrainer:
             return f"val_final_{metric_name}"
         return f"val_{metric_name}"
 
-    def _default_optimizer(self) -> NNUNetSGD:
+    def _default_optimizer(self) -> nnUNetSGD:
         """Create standard nnU-Net SGD using Keras optimizer state management."""
         cfg = self.cfg
         optimizer_kwargs = {
@@ -347,7 +349,7 @@ class nnUNetTrainer:
             optimizer_kwargs["gradient_accumulation_steps"] = cfg.gradient_accumulation_steps
         elif cfg.gradient_accumulation_steps != 1:
             raise ValueError("gradient_accumulation_steps must be 1 (disabled) or an integer >= 2.")
-        return NNUNetSGD(**optimizer_kwargs)
+        return nnUNetSGD(**optimizer_kwargs)
 
     def create_loss(self) -> tuple[Any, dict[str, float] | None]:
         """Create default losses and weights; override to compose them.
@@ -368,7 +370,7 @@ class nnUNetTrainer:
             batch_dice = self.configuration in {"2d", "3d_cascade_fullres"} or (
                 self.configuration == "3d_fullres" and self.plan.plan_3d_lowres is not None
             )
-            base_loss = NNUNetDiceCELoss(
+            base_loss = nnUNetDiceCELoss(
                 task_type=task_type,
                 num_classes=self.n_classes,
                 batch_dice=batch_dice,
@@ -411,7 +413,7 @@ class nnUNetTrainer:
             return [self.custom_metrics]
 
         return [
-            ForegroundDice(
+            nnUNetForegroundDice(
                 task_type=self.task_type,
                 num_classes=self.n_classes,
                 target_class_ids=self.plan.target_class_ids,
@@ -469,12 +471,19 @@ class nnUNetTrainer:
         if isinstance(value, (list, tuple)):
             return [nnUNetTrainer._json_safe(item) for item in value]
         if isinstance(value, dict):
-            return {str(key): nnUNetTrainer._json_safe(item) for key, item in value.items()}
+            config = {str(key): nnUNetTrainer._json_safe(item) for key, item in value.items()}
+            registered = config.get("registered_name")
+            # Keras wrappers serialize inner objects inside get_config().
+            if isinstance(registered, str) and "class_name" in config:
+                cls = keras.saving.get_registered_object(registered)
+                if cls in _BUILTIN_COMPILE_TYPES:
+                    config["class_name"] = registered.split(">", 1)[-1].removeprefix("_")
+            return config
         if hasattr(value, "get_config"):
             cls = type(value)
             # Use stable Keras identifiers for the built-in compile objects in run metadata.
             name = cls.__qualname__
-            if cls in (NNUNetSGD, NNUNetDiceCELoss, ForegroundDice):
+            if cls in _BUILTIN_COMPILE_TYPES:
                 name = keras.saving.get_registered_name(cls).split(">", 1)[-1]
             return {
                 "class": f"{cls.__module__}.{name}",
@@ -630,10 +639,10 @@ class nnUNetTrainer:
 
         # Internally required callbacks
         internal_callbacks = [
-            BestCheckpoint(
+            nnUNetModelCheckpoint(
                 self.output_dir,
                 monitor=monitor_name,
-                smooth=isinstance(self._checkpoint_metric(), ForegroundDice),
+                smooth=isinstance(self._checkpoint_metric(), nnUNetForegroundDice),
                 restore=resume and has_backup,
             ),
             EpochCheckpoint(

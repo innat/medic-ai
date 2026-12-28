@@ -104,11 +104,11 @@ def test_torch_foreground_dice_accepts_host_targets_on_cuda(task_type, host_form
 
 @pytest.mark.unit
 def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_path):
-    from medicai.trainers.nnunet.training.checkpoints import BestCheckpoint
+    from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
 
     weights = tmp_path / "best_model.weights.h5"
     model = SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch)))
-    callback = BestCheckpoint(
+    callback = nnUNetModelCheckpoint(
         tmp_path, monitor="val_final_foreground_dice", smooth=True, restore=False
     )
     callback.set_model(model)
@@ -123,7 +123,7 @@ def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_
     assert missing["val_foreground_dice_ema"] == pytest.approx(0.65)
     assert weights.read_text() == "1"
 
-    callback = BestCheckpoint(
+    callback = nnUNetModelCheckpoint(
         tmp_path, monitor="val_final_foreground_dice", smooth=True, restore=True
     )
     callback.set_model(model)
@@ -139,10 +139,10 @@ def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_
 
 @pytest.mark.unit
 def test_loss_fallback_minimizes_validation_loss_and_skips_missing_validation(tmp_path):
-    from medicai.trainers.nnunet.training.checkpoints import BestCheckpoint
+    from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
 
     weights = tmp_path / "best_model.weights.h5"
-    callback = BestCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
+    callback = nnUNetModelCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
     callback.set_model(SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch))))
     for epoch, logs in enumerate([{}, {"val_loss": 2.0}, {"val_loss": 3.0}, {"val_loss": 1.0}]):
         callback.on_epoch_end(epoch, logs)

@@ -6,11 +6,11 @@ import keras
 import pytest
 
 from medicai.trainers.nnunet import OutputSpec, PerFoldFactory, nnUNetPipeline
-from medicai.trainers.nnunet.training.objectives import NNUNetDiceCELoss
-from medicai.trainers.nnunet.training.optimizer import NNUNetSGD
+from medicai.trainers.nnunet.training.objectives import nnUNetDiceCELoss
+from medicai.trainers.nnunet.training.optimizer import nnUNetSGD
 from medicai.trainers.nnunet.training.specs import clone_callbacks, clone_compile_value
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
-from medicai.trainers.nnunet.training.validation import ForegroundDice
+from medicai.trainers.nnunet.training.validation import nnUNetForegroundDice
 from medicai.trainers.nnunet.utils.config import nnUNetPlan
 
 
@@ -24,20 +24,31 @@ def test_registered_optimizer_is_cloned_for_a_new_fold():
 
 
 @pytest.mark.parametrize(
-    ("factory", "saved_name"),
+    ("factory", "class_name", "saved_name"),
     [
-        (NNUNetSGD, "_NNUNetSGD"),
-        (lambda: NNUNetDiceCELoss("binary", 1, False), "_NNUNetDiceCELoss"),
-        (lambda: ForegroundDice("binary", 1), "_ForegroundDice"),
+        (nnUNetSGD, "nnUNetSGD", "_NNUNetSGD"),
+        (lambda: nnUNetDiceCELoss("binary", 1, False), "nnUNetDiceCELoss", "_NNUNetDiceCELoss"),
+        (lambda: nnUNetForegroundDice("binary", 1), "nnUNetForegroundDice", "_ForegroundDice"),
     ],
 )
-def test_builtin_compile_objects_keep_saved_identifiers(factory, saved_name):
+def test_builtin_compile_objects_keep_saved_identifiers(factory, class_name, saved_name):
     obj = factory()
     cls = type(obj)
-    assert cls.__name__ == saved_name.removeprefix("_")
+    assert cls.__name__ == class_name
     assert keras.saving.get_registered_object(f"medicai_nnunet>{saved_name}") is cls
     assert type(clone_compile_value(obj)) is cls
     assert nnUNetTrainer._json_safe(obj)["class"] == f"{cls.__module__}.{saved_name}"
+    saved = keras.saving.serialize_keras_object(obj)
+    saved["class_name"] = saved_name.removeprefix("_")
+    assert type(keras.saving.deserialize_keras_object(saved)) is cls
+
+
+def test_mixed_precision_optimizer_keeps_the_saved_inner_class_name():
+    optimizer = keras.optimizers.LossScaleOptimizer(nnUNetSGD(name="nnunet_sgd"))
+    saved = nnUNetTrainer._json_safe(optimizer)["config"]["inner_optimizer"]
+    assert saved["registered_name"] == "medicai_nnunet>_NNUNetSGD"
+    assert saved["class_name"] == "NNUNetSGD"
+    assert type(keras.optimizers.deserialize(saved)) is nnUNetSGD
 
 
 def test_per_fold_factory_creates_independent_custom_objects():
@@ -138,7 +149,9 @@ def test_checkpoint_provenance_requires_matching_resampling_policy(
             )
         provenance["image_resampling"] = "cubic_spline"
         plan.normalization_version = 2
-        (checkpoint.parent / "training_run.json").write_text(json.dumps(provenance), encoding="utf-8")
+        (checkpoint.parent / "training_run.json").write_text(
+            json.dumps(provenance), encoding="utf-8"
+        )
         with pytest.raises(ValueError, match="normalization_version"):
             nnUNetPipeline._validate_checkpoint_provenance(
                 checkpoint_path=checkpoint,
@@ -147,7 +160,9 @@ def test_checkpoint_provenance_requires_matching_resampling_policy(
                 fold=0,
             )
         provenance["normalization_version"] = 2
-        (checkpoint.parent / "training_run.json").write_text(json.dumps(provenance), encoding="utf-8")
+        (checkpoint.parent / "training_run.json").write_text(
+            json.dumps(provenance), encoding="utf-8"
+        )
         nnUNetPipeline._validate_checkpoint_provenance(
             checkpoint_path=checkpoint, trainer=trainer, plan=plan, fold=0
         )

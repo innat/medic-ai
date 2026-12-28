@@ -24,7 +24,7 @@ def read_backup_epoch(directory: Path, n_epochs: int) -> int:
     return epoch
 
 
-class BestCheckpoint(keras.callbacks.Callback):
+class nnUNetModelCheckpoint(keras.callbacks.Callback):
     """Track smoothed patch Dice, or a user's validation monitor."""
 
     def __init__(self, directory: Path, *, monitor: str, smooth: bool, restore: bool) -> None:
