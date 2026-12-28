@@ -45,7 +45,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
 - [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
-- [ ] Verify GPU mirror and fold aggregation on real frozen outputs and validate GPU `rot90` on a compatible grid.
+- [x] Verify GPU tile-level mirror, `rot90`, and combined TTA with an independent inverse/mean on a compatible BraTS grid.
+- [ ] Verify full-volume GPU TTA and fold aggregation on trained frozen outputs.
 
 ### Release Gates And Follow-Ups
 
@@ -55,7 +56,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Compare warm-epoch throughput, inference time, host RAM, and VRAM on matched workloads separately from startup and smoke-test results.
 - [x] Measure the dedicated CPU stitcher and verify exact frozen-logit and same-process replay on T4; do not promote multi-tile batching based on the measured speed and memory tradeoff.
 - [x] Compare single-tile eager and compiled inference, allocator retention, and cold/warm time on one T4. Whole-step Keras JIT was slower for the measured BraTS case.
-- [ ] Isolate resident tile forward and input/host transfer before choosing the JAX prediction default for production workloads.
+- [x] Isolate resident tile forward and input/host transfer on T4. Bare JAX tile JIT reduced warm window time; the compiled Keras wrapper did not.
+- [ ] Validate bare JAX tile JIT on trained weights, source-space masks, and isolated memory runs before choosing a production default.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
@@ -75,6 +77,7 @@ public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 - [Interrupted NIfTI training checks](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#interrupted-3d-nifti-training)
 - [Real BraTS postprocessing and export comparison](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#shared-mask-postprocessing-parity)
 - [Shared-patch sliding-window comparison](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#shared-patch-sliding-window-parity)
+- [Resident forward, transfers, and GPU TTA](../../../benchmarks/trainer_benchmark/nnunet/RESULTS.md#resident-forward-transfers-and-gpu-tta)
 - [Native-patch Kaggle memory probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/1)
 - [Unmodified-plan Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/2)
 - [Full-intensity Kaggle capacity probe](https://www.kaggle.com/code/ipythonx/medicai-nnunet-native-ct-cascade-memory-probe/versions/3)

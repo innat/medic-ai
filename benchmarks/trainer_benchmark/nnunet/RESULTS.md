@@ -232,6 +232,46 @@ not a throughput recommendation. MedicAI still uses one window position per
 call and FP32 host blending; native upstream normally stages tiles through a
 prefetch queue and blends in FP16 on the GPU, with CPU stitching as a fallback.
 
+#### Resident Forward, Transfers, And GPU TTA
+
+The T4 stage probe at `370100e` completed all five measurement arms on
+`BraTS20_Training_009` (fold 0). It used the same upstream-preprocessed input
+for every arm: four channels, an input grid of `144 x 170 x 130`, and eight
+`128 x 128 x 128` windows. All MedicAI arms shared one frozen, untrained
+network in mixed float16; upstream 2.8.1 used its own trained checkpoint.
+The volume benchmark used one window per call without TTA. Warm medians
+below are over five measurements.
+
+| Path | Resident tile forward | Sliding window per volume |
+| --- | ---: | ---: |
+| Upstream Torch CUDA, native sliding window | 107.8 ms | 0.917 s |
+| MedicAI JAX direct forward | 223.2 ms | 2.291 s |
+| MedicAI bare JAX JIT, stateless tile forward | 100.3 ms | 1.230 s |
+| MedicAI Keras compiled prediction wrapper | Not isolated | 3.116 s |
+
+The isolated transfers were 9.5 ms host-to-device (32 MiB input) and 22.5 ms
+device-to-host (24 MiB float32 logits) per tile. These timings are not an
+additive wall-clock trace. Compiling just the model forward was 2.2x faster
+on a resident tile and cut warm volume time by 46% versus direct JAX. The
+Keras prediction wrapper was slower than direct forwarding; this comparison
+does not isolate which work inside the wrapper costs the time.
+
+The three MedicAI window paths ran in one process in the order shown.
+Sampled device use stayed near 4.56 GiB, including retained allocator memory.
+The JAX allocator reported about 0.13 GiB live afterward and 2.45 GiB peak
+live across the sequence. These are not isolated per-path allocator peaks.
+
+Direct GPU TTA matched an independent NumPy inverse/mean exactly on one
+frozen tile: 8 mirror views, 4 quarter-turn views, and 16 combined views after
+deduplication. The Keras-compiled quarter-turn arm passed the declared
+mixed-precision tolerance, but was not exact. The two compiled no-TTA window
+paths both differed from direct by up to 0.01048 in stitched logits, with
+3,128 score elements changing sides of zero. This was not an accuracy
+comparison and did not test complete exported masks or multi-fold TTA.
+Before changing the default, repeat the bare-JIT candidate with trained
+weights, include source-space and ensemble checks, and measure isolated peaks
+in fresh processes.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
