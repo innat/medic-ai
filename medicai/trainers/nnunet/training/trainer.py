@@ -52,6 +52,32 @@ class EpochCheckpoint(keras.callbacks.Callback):
             self.model.save_weights(self.filepath)
 
 
+class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
+    """Show aggregate loss and final-head metrics without changing saved logs."""
+
+    async_safe = True  # Uses the standard Keras progress logger with filtered copies.
+
+    def on_train_batch_end(self, batch: int, logs: dict[str, Any] | None = None) -> None:
+        """Print batch progress without per-head losses."""
+        super().on_train_batch_end(batch, self._display_logs(logs))
+
+    def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
+        """Print the compact training and validation summary."""
+        super().on_epoch_end(epoch, self._display_logs(logs))
+
+    @staticmethod
+    def _display_logs(logs: dict[str, Any] | None) -> dict[str, Any]:
+        display = {}
+        for name, value in (logs or {}).items():
+            metric = name.removeprefix("val_")
+            head, _, suffix = metric.partition("_")
+            if head == "aux" and suffix.partition("_")[0].isdigit():
+                continue
+            if metric != "final_loss" and name != "val_foreground_dice_ema":
+                display[name] = value
+        return display
+
+
 # Trainer
 
 
@@ -679,6 +705,11 @@ class nnUNetTrainer:
             )
 
         all_callbacks = internal_callbacks + callbacks
+        verbose = fit_kwargs.pop("verbose", 1)
+        if verbose != 0 and not any(
+            isinstance(callback, keras.callbacks.ProgbarLogger) for callback in callbacks
+        ):
+            all_callbacks.append(TrainingProgressLogger())
 
         # Execute training
         fit_history = self.model.fit(
@@ -688,7 +719,7 @@ class nnUNetTrainer:
             steps_per_epoch=cfg.iters_per_epoch,
             callbacks=all_callbacks,
             shuffle=fit_kwargs.pop("shuffle", False),
-            verbose=fit_kwargs.pop("verbose", 1),
+            verbose=verbose,
             **fit_kwargs,
         )
 

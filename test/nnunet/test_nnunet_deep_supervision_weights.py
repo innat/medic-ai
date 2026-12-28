@@ -1,3 +1,4 @@
+import csv
 import json
 
 import keras
@@ -86,6 +87,55 @@ def test_coarsest_target_does_not_change_default_loss_but_can_be_reenabled(tmp_p
     assert trainer.loss_weights == override
     assert trainer._run_signature()["compile_config"]["loss_weights"] == override
     assert loss(1 - coarse) > loss(coarse) + 0.5
+
+
+@pytest.mark.parametrize(
+    ("fit_kwargs", "full_progress"),
+    [({}, False), ({"verbose": 2}, False), ({"verbose": 0}, False), ({"verbose": 2}, True)],
+    ids=["default", "epoch-only", "silent", "custom-progress"],
+)
+def test_training_progress_keeps_per_head_losses_in_history_and_csv(
+    tmp_path, capsys, fit_kwargs, full_progress
+):
+    image = np.ones((1, 16, 16, 1), dtype=np.float32)
+    targets = {
+        name: np.ones((1, size, size, 1), dtype=np.int32)
+        for name, size in (("final", 16), ("aux_0", 8), ("aux_1", 4))
+    }
+
+    class SingleBatch(keras.utils.PyDataset):
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            return image, targets
+
+    trainer = _trainer(tmp_path, 3)
+    trainer.cfg.n_epochs = 1
+    trainer.cfg.iters_per_epoch = 1
+    trainer.train_dataset = trainer.val_dataset = SingleBatch()
+    trainer.compile(jit_compile=False)
+    observed = {}
+    callbacks = [keras.callbacks.LambdaCallback(on_epoch_end=lambda _, logs: observed.update(logs))]
+    if full_progress:
+        callbacks.append(keras.callbacks.ProgbarLogger())
+    history = trainer.run(callbacks=callbacks, fit_kwargs=fit_kwargs)
+    progress = capsys.readouterr().out
+
+    if fit_kwargs.get("verbose") == 0:
+        assert not progress
+    else:
+        assert "loss:" in progress
+        assert "final_foreground_dice:" in progress
+        assert "val_loss:" in progress
+
+    with (trainer.output_dir / "training_log.csv").open(newline="", encoding="utf-8") as stream:
+        (row,) = csv.DictReader(stream)
+    for metric in ("aux_0_loss", "aux_1_loss", "final_loss"):
+        for name in (metric, f"val_{metric}"):
+            assert (f"{name}:" in progress) is full_progress
+            assert history[name][0] == pytest.approx(observed[name])
+            assert history[name][0] == pytest.approx(float(row[name]))
 
 
 def _write_previous_signature(trainer, *, remove_effective_weights=False):

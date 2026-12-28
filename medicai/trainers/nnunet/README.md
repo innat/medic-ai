@@ -1067,6 +1067,14 @@ Internally generated random-patch streams default to 250 training batches
 and 50 validation batches per epoch, not `number_of_cases // batch_size`.
 Pass `validation_steps` to change the validation count. Use callbacks to
 customize fit-time behavior such as learning-rate schedules.
+
+By default, console progress shows total `loss` and final-head metrics
+without listing `final_loss` or the `aux_*_loss` values at every step. The
+full logs are still available in the returned history, `training_log.csv`,
+and callbacks. Use `verbose=2` for one line per epoch, `verbose=0` to hide
+progress, or pass `keras.callbacks.ProgbarLogger()` in `callbacks` to see
+Keras's full progress display.
+
 The sampler can retain up to two decompressed cases per stream to avoid
 reopening archives for every patch. If both cases would exceed 256 MiB of
 retained arrays, it keeps only the most recent one.

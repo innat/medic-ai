@@ -1001,8 +1001,10 @@ class nnUNetPipeline:
         training stream for the requested epochs. Keras shuffling defaults to
         ``False``. Keras ``Model.fit`` options such as ``verbose``,
         ``initial_epoch`` and ``validation_freq`` may be forwarded with
-        ``fit_kwargs``. Use :meth:`compile` to customize optimizer, loss, metrics,
-        or compilation options.
+        ``fit_kwargs``. Default console progress omits per-head losses, but
+        history, CSV logs, and callbacks still receive them. Pass a Keras
+        ``ProgbarLogger`` callback to show the full console output. Use
+        :meth:`compile` to customize optimizer, loss, metrics, or compilation options.
 
         For ``3d_cascade_fullres``, prepare the previous-stage predictions
         first with :meth:`prepare_cascade`. The cascade uses the recorded
