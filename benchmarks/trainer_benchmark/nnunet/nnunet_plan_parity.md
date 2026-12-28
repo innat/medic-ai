@@ -225,3 +225,62 @@ crop boxes, and output shapes. Upstream saves channel-last NPZ arrays under `com
 compare them with the corresponding MedicAI arrays under `preprocessed`.
 Add `--preprocess` to the BraTS commands above to reproduce the masked case
 comparison; upstream IDs `1, 2, 3` correspond to original IDs `2, 1, 4`.
+
+## Synthetic Planner Boundaries
+
+This CPU-only probe gives both planners the same synthetic fingerprint
+for each trial: 40 cases, one MRI channel, three labels including background,
+and a homogeneous DHW spacing and shape. No images are loaded. It sweeps
+6, 8, 10, and 12 GiB reference planning budgets, then varies depth at 8 GiB
+to cross the cascade threshold. Changes in the 3D patch/batch or low-resolution
+decision are refined from the coarse brackets to
+adjacent budget ticks (0.125 GiB) or depth voxels. The report retains the
+inputs and both outputs at each endpoint. This is not exhaustive: a coarse
+interval can hide a transition if its endpoints agree.
+
+```bash
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_boundaries \
+  --preset plain --output tmp/nnunet_planner_boundaries/plain.json
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_boundaries \
+  --preset resenc_m --output tmp/nnunet_planner_boundaries/resenc_m.json
+```
+
+Use an environment with both MedicAI and upstream installed. The benchmark
+assigns a new upstream plan name to every trial: otherwise upstream may
+preserve a previously saved low-resolution configuration when rerunning a
+scenario that no longer selects it. It uses the planners' native activation
+estimates, not measured free VRAM. It records the initial full-resolution
+coverage and any attempted low-resolution candidate, including candidates
+that fail the 2x volume-reduction gate and do not appear in the final plan.
+
+For both presets, both planners crossed the cascade gates at the same
+depths at 8 GiB. The presets themselves did not always use the same
+transition depths:
+
+| Preset | Profile | Start trying low resolution | Start retaining low resolution |
+| --- | --- | --- | --- |
+| Plain | Isotropic, 256 x 256 in-plane at 1 mm | Depth 150 to 151 | Depth 238 to 239 |
+| Plain | Thick slice, 320 x 320 in-plane at 5 x 0.8 x 0.8 mm | Depth 67 to 68 | Depth 122 to 123 |
+| ResEnc M | Isotropic | Depth 150 to 151 | Depth 238 to 239 |
+| ResEnc M | Thick slice | Depth 53 to 54 | Depth 110 to 111 |
+
+At the isotropic `192 x 256 x 256` budget probe, both picked a
+`112 x 160 x 160` patch at 10 GiB and `128 x 160 x 160` at
+10.25 GiB. At the intermediate 10.125 GiB tick, upstream switched first:
+its larger patch covered 26.04% of the median grid, skipping low-resolution
+search. MedicAI's smaller patch covered 22.79% and triggered a candidate
+that was then discarded. Both final plans omitted the cascade. On the
+thick-slice `56 x 320 x 320` fixture at 8 GiB, both picked a
+`320 x 320` 2D patch but used batches of 31 (MedicAI) and 32 (upstream).
+ResEnc M exhibited the same isotropic patch transition one budget tick
+later: upstream switched at 10.25 GiB and MedicAI at 10.375 GiB.
+
+The proxy difference on these exact patches was verified directly. The
+MedicAI proxy counts auxiliary deep-supervision projections; upstream's
+planning estimate constructs the stock model without deep supervision and
+counts only its final projection. For `128 x 160 x 160`, the respective
+counts are 708,898,400 and 707,494,400, on opposite sides of the 708,750,000
+per-patch limit at 10.125 GiB. For `320 x 320` the counts were 32,435,100 and
+32,332,800; the same batch budget rounds to 31 and 32 respectively. These
+are activation element counts, not measured VRAM, and do not imply a
+difference in whether the trained models use deep supervision.
