@@ -461,6 +461,28 @@ NIfTI-named directory. The shared resolver now accepts that unambiguous
 layout. The selected frame IDs, patient split, and class IDs are unchanged;
 a directory containing multiple candidate volumes is rejected.
 
+The paired rerun used matching cohort and split digests on one T4. MedicAI
+completed both configurations and exported all ten held-out frames per
+configuration. Upstream v2.8.1 also exported the frames, but the shared
+scorer rejected its affine in both configurations. For example, the
+`patient015_frame01` image and label have no coded qform, and their sforms
+encode unit voxel sizes despite header zooms of 1.36719 x 1.36719 x 10 mm.
+MedicAI preserved the selected source affine; upstream's SimpleITK reader
+warned about the conflicting scales and the exported affine used the header
+zooms. This is an inconsistent input header, not a demonstrated failure
+to restore a consistent source grid.
+
+| MedicAI configuration | Patch (channel omitted) | Batch size | Preprocess | Fit | Predict and score | Mean foreground Dice |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `2d` | 256 x 224 | 24 | 38.74 s | 68.58 s | 42.39 s | 0.00000 |
+| `3d_fullres` | 20 x 256 x 224 | 2 | 14.21 s | 168.72 s | 34.11 s | 0.00043 |
+
+No upstream Dice or comparable end-to-end timing was recorded. The one-epoch
+fit times include startup, and the very low Dice is not evidence for or against
+segmentation quality parity. Before rerunning, reconcile the contradictory
+headers in a shared fixture for both engines, verify image/mask geometry and
+that voxel arrays are unchanged, and keep the affine check enabled.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
