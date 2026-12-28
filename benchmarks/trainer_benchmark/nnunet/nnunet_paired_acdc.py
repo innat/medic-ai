@@ -24,6 +24,7 @@ DATASET = "Dataset927_ACDCSmoke"
 DATASET_ID = "927"
 TRAINER = "ACDCSmokeTrainer"
 SEED = 1234
+GEOMETRY_ATOL = 1e-4
 
 
 def write_json(path, data):
@@ -122,8 +123,104 @@ def as_gzip(source, destination):
     if source.name.endswith(".nii.gz"):
         shutil.copyfile(source, destination)
     else:
-        with source.open("rb") as stream, gzip.open(destination, "wb", compresslevel=1) as zipped:
-            shutil.copyfileobj(stream, zipped)
+        copy_with_header(source, destination)
+
+
+def copy_with_header(source: Path, destination: Path, affine: np.ndarray | None = None) -> None:
+    """Copy a NIfTI to deterministic gzip, rewriting only the header if requested."""
+    with (
+        nib.openers.ImageOpener(source, "rb") as stream,
+        destination.open("wb") as output,
+        gzip.GzipFile(filename="", fileobj=output, mode="wb", compresslevel=1, mtime=0) as zipped,
+    ):
+        if affine is not None:
+            # Reading the on-disk header retains the original offset and scaling.
+            header = nib.Nifti1Header.from_fileobj(stream, check=False)
+            header.set_qform(affine, code=2, strip_shears=False)
+            header.set_sform(affine, code=2)
+            header.write_to(zipped)
+        shutil.copyfileobj(stream, zipped)
+
+
+def acdc_affine(path: Path) -> tuple[np.ndarray, bool, tuple[int, ...]]:
+    """Resolve a consistent affine or the Kaggle copy's uncoded-qform, unit-sform case."""
+    image = nib.load(path)
+    if type(image) is not nib.Nifti1Image or image.ndim != 3:
+        raise ValueError(f"Expected a 3D NIfTI-1 file for {path}.")
+    affine = image.affine
+    qform, qcode = image.get_qform(coded=True)
+    _, scode = image.get_sform(coded=True)
+    zooms = np.asarray(image.header.get_zooms()[:3])
+    sizes = np.linalg.norm(affine[:3, :3], axis=0)
+    if not (np.isfinite(affine).all() and np.isfinite(zooms).all() and (zooms > 0).all()):
+        raise ValueError(f"Invalid spacing or affine for {path}.")
+    if qcode and scode and not np.allclose(qform, affine, rtol=0, atol=GEOMETRY_ATOL):
+        raise ValueError(f"Coded qform and sform disagree for {path}.")
+    if np.allclose(sizes, zooms, rtol=0, atol=GEOMETRY_ATOL):
+        return affine, False, image.shape
+
+    axes = np.abs(affine[:3, :3])
+    if (
+        qcode
+        or not scode
+        or not np.allclose(axes, np.round(axes), rtol=0, atol=GEOMETRY_ATOL)
+        or not np.allclose(axes.T @ axes, np.eye(3), rtol=0, atol=GEOMETRY_ATOL)
+    ):
+        raise ValueError(f"Cannot reconcile conflicting affine scales and header zooms for {path}.")
+    affine = affine.copy()
+    affine[:3, :3] *= zooms / sizes
+    return affine, True, image.shape
+
+
+def stage_cases(cases: dict[str, dict], destination: Path) -> dict[str, dict]:
+    """Stage one canonical cohort and record both raw and staged file digests."""
+    destination.mkdir(parents=True, exist_ok=True)
+    staged = {}
+    for case_id, case in cases.items():
+        sources = {key: Path(case[key]) for key in ("image", "label")}
+        affine, fix_image, shape = acdc_affine(sources["image"])
+        label_affine, fix_label, label_shape = acdc_affine(sources["label"])
+        if shape != label_shape or not np.allclose(
+            affine, label_affine, rtol=0, atol=GEOMETRY_ATOL
+        ):
+            raise ValueError(f"ACDC case {case_id} has mismatched image/label geometry.")
+        row = dict(case, affine_xyz=affine.tolist(), reconciled=[])
+        for key, needs_fix in (("image", fix_image), ("label", fix_label)):
+            source = sources[key]
+            path = (destination / f"{case_id}_{key}.nii.gz").resolve()
+            if source.resolve() == path:
+                raise ValueError(f"Cannot overwrite source ACDC file {source}.")
+            if needs_fix:
+                copy_with_header(source, path, affine if key == "image" else label_affine)
+                row["reconciled"].append(key)
+            else:
+                as_gzip(source, path)
+            row[key] = str(path)
+            row[f"raw_{key}_sha256"] = case.get(f"{key}_sha256") or checksum(source)
+            row[f"{key}_sha256"] = checksum(path)
+        staged[case_id] = row
+    return staged
+
+
+def verify_simpleitk_geometry(cases: dict[str, dict]) -> None:
+    """Require the staged volumes to have the same voxel grids in both readers."""
+    import SimpleITK as sitk
+
+    lps_to_ras = np.diag([-1, -1, 1, 1])
+    for case in cases.values():
+        for key in ("image", "label"):
+            path = case[key]
+            image = nib.load(path)
+            sitk_image = sitk.ReadImage(path)
+            affine = np.eye(4)
+            affine[:3, :3] = np.asarray(sitk_image.GetDirection()).reshape(3, 3) * (
+                sitk_image.GetSpacing()
+            )
+            affine[:3, 3] = sitk_image.GetOrigin()
+            if image.shape != sitk_image.GetSize() or not np.allclose(
+                image.affine, lps_to_ras @ affine, rtol=0, atol=GEOMETRY_ATOL
+            ):
+                raise ValueError(f"NiBabel and SimpleITK disagree on the staged grid: {path}.")
 
 
 def score_exports(predictions, cases, ids):
@@ -135,7 +232,9 @@ def score_exports(predictions, cases, ids):
         observed = nib.load(predictions / f"{case_id}.nii.gz")
         if expected.shape != observed.shape:
             raise ValueError(f"Wrong source shape for {case_id}: {observed.shape}.")
-        np.testing.assert_allclose(observed.affine, expected.affine, rtol=0, atol=1e-4)
+        np.testing.assert_allclose(
+            observed.affine, expected.affine, rtol=0, atol=GEOMETRY_ATOL, err_msg=case_id
+        )
         truth, mask = np.asarray(expected.dataobj), np.asarray(observed.dataobj)
         if not np.isin(mask, list(LABELS.values())).all():
             raise ValueError(f"Invalid predicted labels for {case_id}.")
@@ -185,6 +284,7 @@ def prepare_upstream(args, cases, folds, report):
             "labels": LABELS,
             "numTraining": len(cases),
             "file_ending": ".nii.gz",
+            "overwrite_image_reader_writer": "SimpleITKIO",
         },
     )
     write_json(cache / DATASET / "splits_final.json", folds)
@@ -350,8 +450,11 @@ def prepare_medicai(args, cases, folds, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("medicai", "upstream"))
-    parser.add_argument("--dataset-root", type=Path, required=True)
+    parser.add_argument("engine", choices=("prepare", "medicai", "upstream"))
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dataset-root", type=Path)
+    source.add_argument("--fixture", type=Path)
+    parser.add_argument("--verify-simpleitk", action="store_true")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
@@ -362,8 +465,29 @@ def main():
     args = parser.parse_args()
     if args.steps < 1 or args.val_steps < 1:
         parser.error("Training and validation budgets must be positive.")
+    if args.engine == "prepare" and args.dataset_root is None:
+        parser.error("prepare requires --dataset-root.")
     args.work.mkdir(parents=True, exist_ok=True)
-    cases, folds = cohort(args.dataset_root, args.patients_per_group)
+    if args.fixture is None:
+        cases, folds = cohort(args.dataset_root, args.patients_per_group)
+        cases = stage_cases(cases, args.work / "volumes")
+    else:
+        fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
+        cases, folds = fixture["cases"], fixture["folds"]
+        for case in cases.values():
+            for key in ("image", "label"):
+                if checksum(Path(case[key])) != case[f"{key}_sha256"]:
+                    raise ValueError(f"Staged ACDC file changed: {case[key]}.")
+    if args.verify_simpleitk:
+        verify_simpleitk_geometry(cases)
+    if args.engine == "prepare":
+        write_json(
+            args.output,
+            {"cases": cases, "folds": folds, "verified_with_simpleitk": args.verify_simpleitk},
+        )
+        repaired = sum(len(case["reconciled"]) for case in cases.values())
+        print(f"Staged {len(cases)} image/label pairs ({repaired} headers reconciled).", flush=True)
+        return
     # Compare this digest before comparing metrics across runs or devices.
     protocol = {
         key: {k: v for k, v in c.items() if k not in {"image", "label"}} for key, c in cases.items()

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import nibabel as nib
 import numpy as np
 import pytest
@@ -8,6 +10,8 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
     cohort,
     nifti_file,
     score_exports,
+    stage_cases,
+    verify_simpleitk_geometry,
 )
 
 
@@ -83,3 +87,63 @@ def test_acdc_nifti_named_directory_requires_one_unambiguous_file(tmp_path):
     (folder / "1.nii.gz").touch()
     with pytest.raises(ValueError, match="exactly one NIfTI"):
         nifti_file(tmp_path, "frame01")
+
+
+def write_conflicting_pair(tmp_path, *, mask_zoom=8.0, coded_qform=False):
+    raw = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
+    affine = np.diag([-1.0, -1.0, 1.0, 1.0])
+    affine[:3, 3] = [1, 2, 3]
+    paths = {}
+    for name, data, spacing, scale in (
+        ("image", raw, 8.0, (0.125, -2)),
+        ("label", (raw % 4).astype(np.uint8), mask_zoom, (1, 0)),
+    ):
+        image = nib.Nifti1Image(data, affine)
+        image.header.set_zooms((1.25, 1.5, spacing))
+        if coded_qform:
+            image.set_qform(np.diag([-1.25, -1.5, spacing, 1.0]), code=2)
+        image.header.set_slope_inter(*scale)
+        paths[name] = str(tmp_path / f"{name}.nii")
+        nib.save(image, paths[name])
+    return {"case": paths}
+
+
+@pytest.mark.unit
+def test_acdc_staging_reconciles_unit_sform_without_changing_voxels(tmp_path):
+    cases = write_conflicting_pair(tmp_path)
+    original = {key: Path(path).read_bytes() for key, path in cases["case"].items()}
+    staged = stage_cases(cases, tmp_path / "fixture")["case"]
+    second = stage_cases(cases, tmp_path / "second")["case"]
+    affine = np.diag([-1.25, -1.5, 8.0, 1.0])
+    affine[:3, 3] = [1, 2, 3]
+    for key, path in cases["case"].items():
+        source, fixed = nib.load(path), nib.load(staged[key])
+        np.testing.assert_array_equal(fixed.dataobj.get_unscaled(), source.dataobj.get_unscaled())
+        np.testing.assert_array_equal(np.asarray(fixed.dataobj), np.asarray(source.dataobj))
+        np.testing.assert_array_equal(fixed.get_qform(), affine)
+        np.testing.assert_array_equal(fixed.get_sform(), affine)
+        assert Path(path).read_bytes() == original[key]
+        assert staged[f"{key}_sha256"] == second[f"{key}_sha256"]
+    assert staged["reconciled"] == ["image", "label"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"mask_zoom": 11.0}, "image/label geometry"),
+        ({"coded_qform": True}, "qform and sform disagree"),
+    ],
+)
+def test_acdc_staging_rejects_ambiguous_geometry(tmp_path, kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        stage_cases(write_conflicting_pair(tmp_path, **kwargs), tmp_path / "fixture")
+
+
+@pytest.mark.unit
+def test_acdc_repaired_voxel_grid_agrees_in_both_readers(tmp_path):
+    pytest.importorskip("SimpleITK")
+    cases = write_conflicting_pair(tmp_path)
+    with pytest.raises(ValueError, match="disagree on the staged grid"):
+        verify_simpleitk_geometry(cases)
+    verify_simpleitk_geometry(stage_cases(cases, tmp_path / "fixture"))

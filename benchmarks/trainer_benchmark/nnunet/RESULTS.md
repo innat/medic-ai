@@ -479,9 +479,28 @@ to restore a consistent source grid.
 
 No upstream Dice or comparable end-to-end timing was recorded. The one-epoch
 fit times include startup, and the very low Dice is not evidence for or against
-segmentation quality parity. Before rerunning, reconcile the contradictory
-headers in a shared fixture for both engines, verify image/mask geometry and
-that voxel arrays are unchanged, and keep the affine check enabled.
+segmentation quality parity.
+
+The benchmark now stages a shared fixture before training. For the known
+conflict (uncoded qform and unit, axis-aligned sform), it applies the header
+zooms while retaining the sform axis directions and origin. Only the NIfTI
+header is rewritten; the voxel payload is copied unchanged. Other
+conflicts and image/label grid mismatches fail rather than being repaired
+by assumption. The fixture retains both original and staged hashes, and the
+scorer still checks the complete source affine. Both readers agreed on
+the staged geometry of patient 015's real ED/ES image and mask files.
+
+```bash
+python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc prepare \
+  --dataset-root /data/acdc --work tmp/acdc-shared \
+  --output tmp/acdc-shared/fixture.json --verify-simpleitk
+python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc medicai \
+  --fixture tmp/acdc-shared/fixture.json --work tmp/acdc-medicai \
+  --output tmp/acdc-medicai/report.json
+python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc upstream \
+  --fixture tmp/acdc-shared/fixture.json --work tmp/acdc-upstream \
+  --output tmp/acdc-upstream/report.json
+```
 
 # nnU-Net Backend Comparison
 
