@@ -340,3 +340,26 @@ memory, including first-step headroom, and check the actual optimizer update
 count so loss scaling cannot silently turn a run into a forward-only pass.
 An OOM report includes the last stage reached. For a small functional CPU
 check only, use `--device cpu --smoke --warmup 1 --steps 2`.
+
+The four arms completed on one 15 GiB Tesla T4 with Keras 3.16.0, JAX
+0.12.1, mixed float16, and the native decoder. Both input hashes matched
+within their pairs. Each arm completed eight optimizer updates at finite
+loss after three warmup steps, including the auxiliary losses.
+
+| Plan | Patch | Batch | First-step peak VRAM | Steady peak VRAM | Median steady step |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2D current | 320 x 320 | 31 | 8.57 GiB | 8.57 GiB | 0.423 s |
+| 2D final-head estimate | 320 x 320 | 32 | 9.07 GiB | 9.07 GiB | 0.425 s |
+| 3D current | 112 x 160 x 160 | 2 | 11.49 GiB | 11.49 GiB | 1.562 s |
+| 3D final-head estimate | 128 x 160 x 160 | 2 | 11.49 GiB | 11.49 GiB | 1.792 s |
+
+The 2D change cost an extra 0.50 GiB of sampled device memory with little
+change in time per step. The 3D change processed 14.3% more voxels per
+batch in 14.7% more time. Equal sampled device use does not mean equal
+live allocations: the device usage reached its sampled peak on the first
+step and stayed there through training. The adjusted 3D arm left 3.51 GiB
+of sampled headroom on this T4. Reference planning budgets are not
+physical memory guarantees; for example, the 8 GiB 2D reference yielded
+9.07 GiB of measured device usage. This checks resident training capacity
+only. Profile loader/augmentation memory in a full fit before changing
+production defaults.
