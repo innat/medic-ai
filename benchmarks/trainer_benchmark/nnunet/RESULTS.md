@@ -272,6 +272,24 @@ Before changing the default, repeat the bare-JIT candidate with trained
 weights, include source-space and ensemble checks, and measure isolated peaks
 in fresh processes.
 
+The trained follow-up uses `nnunet_trained_inference.py`. Run `prepare` with
+`--dataset-root` once, then run `direct`, `bare_jit`, `mirror`, `rot90`,
+and `ensemble` in separate JAX processes with the same `--work` directory.
+Pass a separate `--output` JSON path to each run. The two timing processes
+measure the window pass before any reference replay, excluding preprocessing
+and export. The candidate also runs a same-process direct replay and checks
+the other direct result to distinguish compilation differences from drift.
+
+The two folds are trained on four BraTS cases; neither evaluated case is
+in that pool. The audit keeps production preprocessing, window placement,
+aggregation and export, and changes only the tile adapter. Each comparison
+reports stitched-logit differences, hard-mask voxel disagreements,
+source-space probability error, and region Dice against both direct output
+and ground truth. The diagnostic tolerances are maximum probability error
+0.005, agreement Dice at least 0.999 per region, and absolute ground-truth
+Dice change at most 0.001 per region. This is an execution check, not a
+long-training quality benchmark or an upstream-weight comparison.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
