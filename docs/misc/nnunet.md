@@ -78,12 +78,22 @@ sampled peaks were 4.56 GiB on the GPU. Same-process no-TTA exports were
 identical. The two-step variants failed on an extra input dimension at the
 first convolution, so no grouped speed conclusion is available.
 
+Initializing the wrapper fixed the two-step benchmark. In the follow-up,
+grouped prediction took 1.62 s against 1.27 s for the production no-TTA path;
+mirrored times were essentially tied at 7.77 and 7.81 s. GPU memory was
+similar, but grouped execution added 0.9--1.1 GiB of peak host RSS. The
+grouped masks and probabilities matched the in-process production replay.
+
+Mask-only export of fixed scores took about **0.24 s** on each of two cases.
+Adding the probability archive raised export time to **2.60--2.68 s**;
+compression and writing accounted for about **90%** of that time. The two
+export modes produced identical masks.
+
 ## What to measure next
 
-- Time grouped Keras prediction after the initialization call that resolved
-  the standalone CPU repro. Profile mask-only and probability export on
-  identical stitched scores. Library inference keeps the existing
-  `predict_on_batch()` path.
+- Compare Keras-native GPU and CPU stitching with the same weight map,
+  float32 accumulation and mirror views. Library inference keeps the
+  existing `predict_on_batch()` path.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

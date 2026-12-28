@@ -60,8 +60,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Measure bare JAX tile JIT on trained smoke checkpoints with source-space exports and isolated timing/memory runs. It was 47% faster than direct JAX; both no-TTA cases narrowly missed the region agreement gate.
 - [x] Measure the production Keras prediction path with and without mirroring on trained BraTS weights. Bounded single-step `predict()` matched same-process exports but did not reduce warm time and increased host RSS.
 - [x] Reproduce the first-call rank error with standalone Keras on CPU, including on nightly. A rank-five initialization call avoids it in the local repro.
-- [ ] Time initialized grouped prediction on T4 and profile mask-only versus probability export independently before considering any inference default change.
-- [ ] Profile and improve the compiled Keras inference path across repeated runs and representative trained checkpoints. Bare JAX tile JIT is a benchmark reference only, not a production candidate.
+- [x] Time initialized grouped prediction on T4 and compare mask-only and probability export. Grouped prediction did not improve warm throughput and increased host RSS; keep per-tile prediction.
+- [ ] Compare Keras-native GPU and CPU stitching at identical FP32 accumulation, tile layout, and TTA. Confirm warm timing and memory on representative trained checkpoints before changing defaults.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 

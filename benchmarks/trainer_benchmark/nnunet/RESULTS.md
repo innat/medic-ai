@@ -384,6 +384,39 @@ scores. It compares masks exactly and reports restoration/activation,
 decoding, NIfTI writing, probability compression/writing, and output sizes
 separately. The export loop does not rerun preprocessing or the network.
 
+The initialized follow-up completed all five arms on T4 using the same
+trained weights. Warm timings are five passes through case 009 and exclude
+preprocessing and export.
+
+| Keras path | Warm window median | Peak warm GPU use | Peak warm host RSS |
+| --- | ---: | ---: | ---: |
+| Production per-tile, no TTA | 1.27 s | 4.56 GiB | 2.84 GiB |
+| Grouped two-step, no TTA | 1.62 s | 4.56 GiB | 3.92 GiB |
+| Production per-tile, mirror | 7.81 s | 4.57 GiB | 2.92 GiB |
+| Grouped two-step, mirror | 7.77 s | 4.57 GiB | 3.86 GiB |
+
+Grouped prediction was 28% slower without TTA and within 1% of production
+with mirroring. It used about 0.9--1.1 GiB more host RSS. The bounded variants
+matched production masks and probabilities exactly on same-process replay
+(two no-TTA cases and one mirrored case). The mirrored fresh-process
+comparison missed the agreement gate on 12 changed labels; the
+production-versus-production replay reproduced the same difference.
+Grouped execution does not meet the adoption criteria.
+
+| Source-space export on fixed scores | Case 009 | Case 010 |
+| --- | ---: | ---: |
+| Mask only | 0.246 s | 0.243 s |
+| Mask and probability archive | 2.679 s | 2.599 s |
+| Probability archive compression and writing alone | 2.401 s | 2.323 s |
+
+Geometry restoration and activation took 0.09--0.10 s, decoding about
+0.02 s, and NIfTI writing 0.11--0.12 s. Both export policies produced
+identical masks on both cases. Probability compression and writing accounted
+for about 90% of the full export, yielding files of approximately 32 MiB
+per volume. For window throughput, the next comparison is Keras-native
+GPU stitching with the same tile order and float32 weights and accumulators,
+not another per-call wrapper change.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
