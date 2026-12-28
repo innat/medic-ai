@@ -97,6 +97,13 @@ from 6.77 to 15.77 s with mirroring. Keep production per-tile prediction
 and CPU stitching. In the production mirrored run, blending was about
 0.26 s; most of the time was in the prediction calls.
 
+Batching two mirror views within each tile took 7.30 s, versus 7.37 s for
+production. Warm timings overlapped, sampled VRAM was essentially unchanged,
+and the candidate passed the export tolerance but changed 14 mask voxels.
+The resident-loop diagnostic showed little added cost from slicing or
+blending with mirrors, but its statistics-only graph did not reproduce
+production latency. Neither result supports a default change.
+
 On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
@@ -107,8 +114,8 @@ statistics were close, not exact; the native MRI sampling policies differ.
 
 ## What to measure next
 
-- Isolate execution of mirror views within a tile before changing window
-  stitching or increasing the number of tiles in a prediction call.
+- Compare host-backed and resident inputs with the same compiled production
+  tile predictor and full-score output before attributing latency to transfers.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the

@@ -466,6 +466,32 @@ memory includes artifacts retained by preceding stages. Separately,
 inside each tile, comparing warm timing, sampled memory and source-space
 outputs against `keras_batch_mirror` in isolated runs.
 
+All four follow-up arms completed on a T4. The diagnostic comparisons
+below report medians of five warm passes on the same eight tiles.
+
+| Statistics-only path | No TTA | Eight mirror views |
+| --- | ---: | ---: |
+| Separate compiled calls on resident tiles | 2.607 s | 30.566 s |
+| Compiled loop over packed tiles | 3.448 s | 17.043 s |
+| Compiled loop with dynamic volume slicing | 3.524 s | 17.075 s |
+| Dynamic volume loop with FP32 blending | 3.747 s | 17.144 s |
+
+The no-blend loops reproduced the per-tile statistics exactly. In the
+mirrored diagnostic, dynamic slicing and the blend changed the median by
+only 0.03 s and 0.07 s, respectively. The diagnostic returned means and
+maxima from a different compiled graph; its separate-call baseline took
+30.57 s, versus 7.37 s for actual production mirroring. It cannot isolate
+device residency or establish that a loop speeds up production. Next,
+compare host-backed and resident tile inputs through the same compiled
+production predictor, with full tile scores returned in both arms.
+
+The actual production mirror pass took 7.368 s and the pairwise mirror
+batch took 7.301 s. The warm ranges overlapped and sampled GPU peaks were
+4.57 and 4.56 GiB, respectively. The candidate passed the predeclared
+source-space tolerance but changed 14 of 8,928,000 exported voxels
+(maximum probability error 2.31e-4; whole-tumor mask agreement Dice
+0.99996). Do not replace production mirroring for this measured difference.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with
