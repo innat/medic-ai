@@ -101,6 +101,9 @@ On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
 was one short epoch; it verified the workflow, not segmentation quality.
+In a separate CPU audit, both engines matched per-case spacing, cropped
+shape, and retained fraction on all 30 frames. Foreground intensity
+statistics were close, not exact; the native MRI sampling policies differ.
 
 ## What to measure next
 

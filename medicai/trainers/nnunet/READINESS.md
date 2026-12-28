@@ -8,6 +8,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts. Reject malformed image and label values with case context.
 - [x] Reuse validated fingerprints and invalidate them when the manifest, raw inputs, or fingerprint rules change.
 - [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
+- [x] Compare ACDC fingerprints and plans on the shared geometry-checked fixture: per-case geometry and both configurations match; native sampled intensity statistics are not identical.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 
 ### Preprocessing And Patch Loading

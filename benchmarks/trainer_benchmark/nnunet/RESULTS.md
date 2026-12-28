@@ -557,6 +557,28 @@ fraction, without preprocessing or training. Use one fixture for both. Check
 case-level geometry first, then compare the native foreground intensity
 statistics as descriptive values: each engine uses its own sampling policy.
 
+The CPU audit completed for both engines. All 30 staged frames matched in
+per-case spacing, cropped shape and retained fraction, not just the medians.
+The shared median spacing was `(10.0, 1.48438, 1.48438)` mm and the median
+cropped shape was `(9, 256, 216)`, both in DHW order. Median retained
+fraction was 1.0. The native foreground intensity summaries were close
+but not identical:
+
+| Foreground statistic | MedicAI | Upstream 2.8.1 |
+| --- | ---: | ---: |
+| Mean | 140.9996 | 141.6584 |
+| Standard deviation | 114.4016 | 114.6391 |
+| 0.5th / 99.5th percentile | 24 / 667 | 24 / 666 |
+| Sampled minimum / maximum | 0 / 1000 | 0 / 1071 |
+
+MedicAI's MR fingerprint uses at most 10,000 foreground samples per case
+without replacement; upstream uses a larger budget with replacement.
+The raw fingerprint schemas differ as well. Beyond the previously matched
+patch, batch, spacing and topology, the plans agreed on identity axis
+permutations and unmasked MR z-score normalization. This audit compared
+the computed fingerprints and plan choices; it did not compare voxel-level
+preprocessing output or establish quality parity.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
