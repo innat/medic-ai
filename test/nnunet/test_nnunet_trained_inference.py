@@ -1,40 +1,22 @@
 from types import SimpleNamespace
 
 import keras
+import nibabel as nib
 import numpy as np
 import pytest
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_trained_inference import (
-    BareJaxTilePredictor,
+    profile_source_export,
     profile_window_pass,
 )
-from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor, predict_volume
-from medicai.trainers.nnunet.inference.tta import TTAConfig
-
-
-@pytest.mark.unit
-@pytest.mark.skipif(keras.config.backend() != "jax", reason="Checks the JAX-only tile candidate.")
-@pytest.mark.parametrize(
-    "tta",
-    [(), ("mirror",), ("rot90",), ("mirror", "rot90")],
-    ids=["no-tta", "mirror", "rot90", "combined"],
+from medicai.trainers.nnunet import TaskSpec
+from medicai.trainers.nnunet.inference.predictor import (
+    FinalOutputPredictor,
+    PreparedVolume,
+    VolumePrediction,
+    predict_volume,
 )
-def test_bare_tile_graph_matches_direct_oriented_scores_and_reuses_compilation(tta):
-    inputs = keras.Input((4, 4, 4, 1))
-    outputs = keras.layers.Conv3D(2, 3, padding="same", kernel_initializer="ones")(inputs)
-    model = keras.Model(inputs, {"final": outputs})
-    policy = TTAConfig.resolve(
-        tta,
-        SimpleNamespace(spatial_dims=3, patch_size=(4, 4, 4), target_spacing=(1.0, 1.0, 1.0)),
-        {"run_metadata": {"inference_mirror_axes": (0, 1, 2)}},
-    )
-    direct = FinalOutputPredictor(model, tta=policy, jit_compile=False)
-    bare = BareJaxTilePredictor(model, tta=policy, score_space="probabilities")
-    tile = np.arange(64, dtype=np.float32).reshape(1, 4, 4, 4, 1)
-    np.testing.assert_allclose(bare.predict(tile), direct.predict(tile), rtol=1e-6)
-    forward = bare.forward
-    np.testing.assert_allclose(bare.predict(tile + 1), direct.predict(tile + 1), rtol=1e-6)
-    assert bare.forward is forward
+from medicai.trainers.nnunet.inference.tta import TTAConfig
 
 
 @pytest.mark.unit
@@ -50,18 +32,49 @@ def test_bounded_predict_preserves_tile_order_and_short_tail(tta, steps):
         spatial_dims=3, patch_size=(4, 4, 4), n_classes=2, target_spacing=(1.0, 1.0, 1.0)
     )
     policy = TTAConfig.resolve(tta, network, {"run_metadata": {"inference_mirror_axes": [1]}})
-    head = FinalOutputPredictor(model, tta=policy, jit_compile=True)
     # Five spatial starts, ending in a chunk with only one actual tile.
     image = np.arange(4 * 4 * 12, dtype=np.float32).reshape(4, 4, 12, 1)
 
-    def call():
+    def call(head):
         return predict_volume(
             head, image, network, overlap=0.5, mode="gaussian", padding_mode="constant", cval=0
         )
 
-    expected, baseline = profile_window_pass(head, "keras", call)
+    baseline_head = FinalOutputPredictor(model, tta=policy, jit_compile=True)
+    expected, baseline = profile_window_pass(baseline_head, "keras", lambda: call(baseline_head))
+    head = FinalOutputPredictor(model, tta=policy, jit_compile=True)
     head.compile(optimizer=None, jit_compile=True, steps_per_execution=steps)
-    observed, candidate = profile_window_pass(head, "keras_grouped", call)
+    assert not head.built
+    mode = "keras_grouped" if steps == 2 else "keras_predict"
+    observed, candidate = profile_window_pass(head, mode, lambda: call(head))
     np.testing.assert_allclose(observed.values, expected.values, rtol=1e-6)
     assert baseline["predict_api_calls"] == 5
     assert candidate["predict_api_calls"] == 2
+    assert (candidate["initialize_s"] > 0) == (steps == 2)
+    _, warm = profile_window_pass(head, mode, lambda: call(head))
+    assert warm["initialize_s"] == 0
+
+
+@pytest.mark.unit
+def test_export_profile_times_both_policies_and_keeps_mask_identical(tmp_path):
+    reference = tmp_path / "source.nii.gz"
+    affine = np.diag([1.25, 1.25, 7, 1])
+    nib.save(nib.Nifti1Image(np.zeros((6, 5, 4), np.uint8), affine), reference)
+    volume = PreparedVolume(
+        image=np.zeros((4, 5, 6, 1), np.float32),
+        shape=(4, 5, 6),
+        bbox=(slice(0, 4), slice(0, 5), slice(0, 6)),
+        affine=affine,
+        reference=reference,
+    )
+    logits = np.arange(120, dtype=np.float32).reshape(4, 5, 6, 1) - 40
+    task = TaskSpec("binary", ["MRI"], {"background": 0, "target": 1})
+    report = profile_source_export(
+        volume, VolumePrediction(logits, from_logits=True), task, tmp_path, repeats=2
+    )
+
+    assert report["identical_masks"]
+    assert len(report["mask_only"]["warm"]) == len(report["mask_and_probabilities"]["warm"]) == 2
+    assert report["mask_only"]["warm_median"]["write_probability_archive_s"] == 0
+    assert report["mask_and_probabilities"]["warm_median"]["write_probability_archive_s"] > 0
+    assert report["archive_bytes"] > 0

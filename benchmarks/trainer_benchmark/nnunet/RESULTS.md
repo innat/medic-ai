@@ -271,7 +271,8 @@ comparison and did not test complete exported masks or multi-fold TTA.
 The follow-up tests trained weights, source-space exports, and ensembles
 and measures isolated peaks in fresh processes.
 
-The trained follow-up uses `nnunet_trained_inference.py`. Run `prepare` with
+The trained follow-up used `nnunet_trained_inference.py` at `2cdfc3b`.
+Run `prepare` with
 `--dataset-root` once, then run `direct`, `bare_jit`, `mirror`, `rot90`,
 and `ensemble` in separate JAX processes with the same `--work` directory.
 Pass a separate `--output` JSON path to each run. The two timing processes
@@ -366,6 +367,22 @@ reports. A small Keras-only CPU reproduction also failed for an unbuilt
 wrapper with two steps. Calling the wrapper once on a normal rank-five batch
 before grouped prediction allowed the CPU repro to complete. The warm-up
 workaround has not been timed on GPU, so grouped throughput remains unknown.
+
+The same standalone Keras reproduction failed on
+`keras-nightly==3.17.0.dev2026122803` with the JAX backend on CPU. For the
+follow-up, `keras_grouped` and `keras_grouped_mirror` initialize the wrapper
+with one normal tile on its first call; the reported cold pass includes that
+cost and records it separately. Compare against the matched no-TTA and
+mirror production baselines in fresh processes. The active probe uses only
+Keras prediction APIs and device scopes. For a default change, look for at
+least a 10% repeatable warm improvement, within-tolerance exports, and no
+material increase in sampled GPU memory or host RSS.
+
+The `export_profile` arm captures production stitched scores once per case,
+then alternates mask-only and mask-plus-probability exports using the same
+scores. It compares masks exactly and reports restoration/activation,
+decoding, NIfTI writing, probability compression/writing, and output sizes
+separately. The export loop does not rerun preprocessing or the network.
 
 ### ACDC Patient-Grouped Workflow
 

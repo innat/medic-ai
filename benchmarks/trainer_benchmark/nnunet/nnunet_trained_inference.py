@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from functools import wraps
 from pathlib import Path
+from statistics import median
 from time import perf_counter
 from unittest.mock import patch
 
@@ -12,10 +13,6 @@ import nibabel as nib
 import numpy as np
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_batched_sliding_window import timed_windows
-from benchmarks.trainer_benchmark.nnunet.nnunet_inference_stages import (
-    resident_function,
-    score_delta,
-)
 from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import (
     _CONFIG,
     _MODALITIES,
@@ -37,7 +34,6 @@ from medicai.trainers.nnunet.inference.predictor import FinalOutputPredictor
 from medicai.trainers.nnunet.planning.planners import patch_topology
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 
-ARMS = ("direct", "bare_jit", "mirror", "rot90", "ensemble")
 KERAS_ARMS = {
     "keras_batch": ("keras", (), "keras_batch"),
     "keras_predict": ("keras_predict", (), "keras_batch"),
@@ -46,26 +42,6 @@ KERAS_ARMS = {
     "keras_grouped_mirror": ("keras_grouped", ("mirror",), "keras_batch_mirror"),
 }
 TILES_PER_CHUNK = 4
-
-
-class BareJaxTilePredictor(FinalOutputPredictor):
-    """Compile only the tile network and reuse that graph for each TTA view."""
-
-    def __init__(self, model, *, tta, score_space):
-        super().__init__(model, tta=tta, score_space=score_space, jit_compile=False)
-        self.single_view = FinalOutputPredictor(model, score_space=score_space, jit_compile=False)
-        self.forward = None
-
-    def predict(self, x, verbose=0):
-        import jax
-
-        tile = jax.device_put(x)
-        if self.forward is None:
-            self.forward = resident_function(self.single_view, tile)
-        scores = self.forward(tile)
-        for view in self._views:
-            scores = scores + view.inverse(self.forward(view.apply(tile)))
-        return np.asarray(scores / (len(self._views) + 1))
 
 
 def prepare(args):
@@ -214,12 +190,20 @@ def profile_window_pass(adapter, mode, invoke):
         calls += 1
         return timed(run, "keras_call_s")(*args, **kwargs)
 
-    def predict_patches(*args, **kwargs):
+    def predict_patches(padded, info, model, sw_batch_size):
         if mode == "keras":
-            return original_predict_patches(*args, **kwargs)
+            return original_predict_patches(padded, info, model, sw_batch_size)
+        if mode == "keras_grouped" and not adapter.built:
+            # Keras symbolic build can otherwise see the extra execution-step axis.
+            start = perf_counter()
+            tile = np.ascontiguousarray(padded[(slice(None), *info["slices"][0], slice(None))])
+            keras.ops.convert_to_numpy(adapter(tile))
+            times["initialize_s"] = perf_counter() - start
         return predict_patch_chunks(
-            *args,
-            **kwargs,
+            padded,
+            info,
+            model,
+            sw_batch_size,
             keras_predict=lambda *a, **kw: dispatch(keras.Model.predict, *a, **kw),
         )
 
@@ -248,36 +232,28 @@ def profile_window_pass(adapter, mode, invoke):
         output = invoke()
     return output, {
         "predict_api_calls": calls,
+        "initialize_s": times["initialize_s"],
         "padding_metadata_s": times["padding_metadata_s"],
         "keras_call_s": times["keras_call_s"],
-        "patch_iterator_outside_keras_s": times["patch_iterator_s"] - times["keras_call_s"],
+        "patch_iterator_outside_keras_s": (
+            times["patch_iterator_s"] - times["keras_call_s"] - times["initialize_s"]
+        ),
         "stitching_s": times["merge_inclusive_s"] - times["patch_iterator_s"],
     }
 
 
-def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0, stages=None):
+def run_prediction(args, pipeline, mode, paths, folder, tta, *, repeats=0, stages=None):
     """Use production preprocessing, windows, aggregation and export; swap only the tile call."""
     predict_volume = pipeline_module.predict_volume
     export_prediction = pipeline_module.export_prediction
-    stats = None
-    if args.device == "cuda" and stages is None:
-        import jax
-
-        stats = jax.devices()[0].memory_stats
-    timings, per_fold = [], []
+    timings = []
 
     def predict(model, image, network, **kwargs):
         tta_policy = kwargs["tta"]
         score_space = kwargs.get("score_space", "auto")
-        if mode == "bare_jit":
-            adapter = BareJaxTilePredictor(model, tta=tta_policy, score_space=score_space)
-        else:
-            adapter = FinalOutputPredictor(
-                model,
-                tta=tta_policy,
-                score_space=score_space,
-                jit_compile=mode in {"keras", "keras_predict", "keras_grouped"},
-            )
+        adapter = FinalOutputPredictor(
+            model, tta=tta_policy, score_space=score_space, jit_compile=True
+        )
         if mode == "keras_grouped":
             adapter.compile(optimizer=None, jit_compile=True, steps_per_execution=2)
 
@@ -291,21 +267,13 @@ def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0
             return predict_volume(adapter, image, network, **kwargs)
 
         if repeats:
-            output, timing = timed_windows(call, repeats, args.device, stats)
+            output, timing = timed_windows(call, repeats, args.device)
             timings.append(timing)
         else:
             output = call()
-        if len(folds) > 1:
-            per_fold.append(output.values.copy())
         return output
 
     def export(volume, prediction, *params, **kwargs):
-        if per_fold:
-            # Verify pipeline aggregation independently before restoring the grid.
-            expected = np.mean(per_fold, axis=0, dtype=np.float32)
-            np.testing.assert_allclose(prediction.values, expected, rtol=0, atol=1e-6)
-        folder.mkdir(parents=True, exist_ok=True)
-        np.save(folder / "stitched_logits.npy", prediction.values, allow_pickle=False)
         start = perf_counter()
         result = export_prediction(volume, prediction, *params, **kwargs)
         if stages is not None:
@@ -329,7 +297,7 @@ def run_prediction(args, pipeline, mode, paths, folder, folds, tta, *, repeats=0
         pipeline.predict(
             paths,
             folder / "mask.nii.gz",
-            folds=folds,
+            folds=0,
             checkpoint="final",
             probabilities_path=folder / "probabilities.npz",
             tta=tta,
@@ -352,7 +320,6 @@ def run_keras_arm(args, fixture, pipeline):
             mode,
             inputs["image"],
             folder,
-            (0,),
             tta,
             repeats=args.repeats if index == 0 else 0,
             stages=stages,
@@ -363,7 +330,7 @@ def run_keras_arm(args, fixture, pipeline):
             # Preserve the isolated timing above; replay the baseline in this
             # process as well so cross-process drift is visible.
             replay = root / (args.arm + "_reference")
-            run_prediction(args, pipeline, "keras", inputs["image"], replay, (0,), tta)
+            run_prediction(args, pipeline, "keras", inputs["image"], replay, tta)
             result["same_process"] = compare_exports(replay, folder, inputs["label"])
             if all((prior / name).is_file() for name in ("mask.nii.gz", "probabilities.npz")):
                 result["reference_drift"] = compare_exports(prior, replay, inputs["label"])
@@ -380,6 +347,84 @@ def run_keras_arm(args, fixture, pipeline):
     }
 
 
+def profile_source_export(volume, prediction, task, folder, repeats):
+    """Replay identical scores through production export with and without the archive."""
+    folder.mkdir(parents=True, exist_ok=True)
+    mask_only, mask_and_probabilities = (folder / f"{name}.nii.gz" for name in ("mask", "both"))
+    probabilities = folder / "probabilities.npz"
+    outputs = {
+        "mask_only": (mask_only, None),
+        "mask_and_probabilities": (mask_and_probabilities, probabilities),
+    }
+    stages = {
+        "restore_probabilities": "resample_and_activate_s",
+        "decode": "decode_s",
+        "save_nifti": "write_mask_s",
+        "save_npz": "write_probability_archive_s",
+    }
+    originals = {key: getattr(predictor_module, key) for key in stages}
+    results = {key: [] for key in outputs}
+    for repeat in range(repeats + 1):
+        order = outputs if repeat % 2 == 0 else reversed(tuple(outputs))
+        for mode in order:
+            times = dict.fromkeys(stages.values(), 0.0)
+
+            def timed(fn, field):
+                @wraps(fn)
+                def wrapped(*args, **kwargs):
+                    start = perf_counter()
+                    result = fn(*args, **kwargs)
+                    times[field] += perf_counter() - start
+                    return result
+
+                return wrapped
+
+            with patch.multiple(
+                predictor_module,
+                **{key: timed(originals[key], field) for key, field in stages.items()},
+            ):
+                start = perf_counter()
+                predictor_module.export_prediction(volume, prediction, task, *outputs[mode])
+                total = perf_counter() - start
+            results[mode].append(
+                {"total_s": total, **times, "other_export_s": total - sum(times.values())}
+            )
+
+    left, right = (nib.load(path) for path in (mask_only, mask_and_probabilities))
+    np.testing.assert_array_equal(np.asarray(left.dataobj), np.asarray(right.dataobj))
+    np.testing.assert_array_equal(left.affine, right.affine)
+    return {
+        **{
+            mode: {
+                "first": timings[0],
+                "warm": timings[1:],
+                "warm_median": {key: median(row[key] for row in timings[1:]) for key in timings[0]},
+            }
+            for mode, timings in results.items()
+        },
+        "identical_masks": True,
+        "mask_bytes": mask_only.stat().st_size,
+        "archive_bytes": probabilities.stat().st_size,
+    }
+
+
+def run_export_arm(args, fixture, pipeline):
+    cases = {}
+    for case, inputs in fixture["evaluation"].items():
+        folder = args.work / "export_profile" / case
+        captured = []
+
+        def capture(volume, prediction, task, *_args, **_kwargs):
+            captured.append((volume, prediction, task))
+
+        # Exclude reading, forward execution and stitching from all export timings.
+        with patch.object(pipeline_module, "export_prediction", capture):
+            pipeline.predict(inputs["image"], folder / "capture.nii.gz", checkpoint="final", tta=[])
+        (scores,) = captured
+        cases[case] = profile_source_export(*scores, folder, args.repeats)
+    return {"checkpoint_ids": fixture["folds"], "cases": cases}
+
+
 def run_arm(args):
     fixture = _read_json(args.work / "fixture.json")
     pipeline = nnUNetPipeline(args.work)
@@ -388,68 +433,14 @@ def run_arm(args):
         (weights,) = pipeline.output_path.rglob(f"fold_{fold['fold']}/final_model.weights.h5")
         if hash_source_file(weights) != fold["sha256"]:
             raise RuntimeError(f"Checkpoint changed: {weights}.")
-    if args.arm in KERAS_ARMS:
-        return run_keras_arm(args, fixture, pipeline)
-    policies = {
-        "direct": ((), (0,)),
-        "bare_jit": ((), (0,)),
-        "mirror": (("mirror",), (0,)),
-        "rot90": (("rot90",), (0,)),
-        "ensemble": (("mirror",), (0, 1)),
-    }
-    tta, folds = policies[args.arm]
-    reports = {}
-    for index, (case, inputs) in enumerate(fixture["evaluation"].items()):
-        if index and args.arm not in {"direct", "bare_jit"}:
-            break
-        root = args.work / "predictions" / case
-        reports[case] = result = {}
-
-        def run_mode(mode, folder_name, timed=False):
-            folder = root / folder_name
-            runs = run_prediction(
-                args,
-                pipeline,
-                mode,
-                inputs["image"],
-                folder,
-                folds,
-                tta,
-                repeats=args.repeats if timed else 0,
-            )
-            if runs:
-                result["windows"] = runs[0]
-            return folder
-
-        if args.arm == "direct":
-            run_mode("direct", "direct", timed=(index == 0))
-            continue
-        if args.arm == "bare_jit":
-            candidate = run_mode("bare_jit", "bare_jit", timed=(index == 0))
-            reference = run_mode("direct", "direct_replay")
-            if (prior := root / "direct").is_dir():
-                result["direct_cross_process"] = compare_exports(prior, reference, inputs["label"])
-        else:
-            reference = run_mode("direct", f"{args.arm}_direct")
-            candidate = run_mode("bare_jit", f"{args.arm}_bare_jit")
-
-        result["comparison"] = compare_exports(reference, candidate, inputs["label"])
-        result["stitched_logits"] = score_delta(
-            np.load(reference / "stitched_logits.npy", mmap_mode="r"),
-            np.load(candidate / "stitched_logits.npy", mmap_mode="r"),
-        )
-        if args.arm == "mirror":
-            production = run_mode("keras", "mirror_keras")
-            result["vs_current_default"] = compare_exports(production, candidate, inputs["label"])
-
-    return {"tta": tta, "folds": folds, "checkpoint_ids": fixture["folds"], "cases": reports}
+    if args.arm == "export_profile":
+        return run_export_arm(args, fixture, pipeline)
+    return run_keras_arm(args, fixture, pipeline)
 
 
 def main():
-    import jax
-
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=("prepare", *ARMS, *KERAS_ARMS))
+    parser.add_argument("arm", choices=("prepare", "export_profile", *KERAS_ARMS))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dataset-root", type=Path)
@@ -460,13 +451,12 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1 or (args.arm == "prepare" and args.dataset_root is None):
         parser.error("Use positive repeats and provide a dataset root when preparing the fixture.")
-    expected = "gpu" if args.device == "cuda" else "cpu"
-    if keras.config.backend() != "jax" or jax.default_backend() != expected:
-        raise ValueError(f"The probe requires JAX with an active {expected} device.")
     args.work.mkdir(parents=True, exist_ok=True)
     keras.utils.set_random_seed(27)
-    keras.mixed_precision.set_global_policy("mixed_float16" if expected == "gpu" else "float32")
-    result = prepare(args) if args.arm == "prepare" else run_arm(args)
+    gpu = args.device == "cuda"
+    keras.mixed_precision.set_global_policy("mixed_float16" if gpu else "float32")
+    with keras.device("gpu:0" if gpu else "cpu"):
+        result = prepare(args) if args.arm == "prepare" else run_arm(args)
     _write_json(args.output, {"arm": args.arm, **result})
 
 

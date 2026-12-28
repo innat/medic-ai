@@ -80,9 +80,10 @@ first convolution, so no grouped speed conclusion is available.
 
 ## What to measure next
 
-- Isolate the grouped Keras shape failure, and profile preprocessing and
-  export separately from the window pass. Library inference remains
-  Keras-native and keeps the existing `predict_on_batch()` path.
+- Time grouped Keras prediction after the initialization call that resolved
+  the standalone CPU repro. Profile mask-only and probability export on
+  identical stitched scores. Library inference keeps the existing
+  `predict_on_batch()` path.
 - Extend the fixed-logit evidence to matched model fits, update trajectories,
   and mixed-precision resume. The CPU audit did not compare model weights,
   inactive-head optimizer behavior, or independent augmentations. Recheck the
