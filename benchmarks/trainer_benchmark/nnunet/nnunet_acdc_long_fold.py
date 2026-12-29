@@ -1,0 +1,255 @@
+"""Run a bounded paired ACDC fold with fresh-process MedicAI recovery."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from statistics import median
+from time import perf_counter
+from unittest.mock import patch
+
+import numpy as np
+
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
+    DATASET,
+    LABELS,
+    SEED,
+    checksum,
+    prepare_upstream,
+    score_exports,
+    write_json,
+)
+
+CONFIGURATION = "3d_fullres"
+
+
+def read_fixture(path: Path) -> tuple[dict, list]:
+    """Verify the same source bytes before each arm."""
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    cases = dict(sorted(fixture["cases"].items()))
+    folds = fixture["folds"]
+    for case in cases.values():
+        for key in ("image", "label"):
+            if checksum(Path(case[key])) != case[f"{key}_sha256"]:
+                raise ValueError(f"Staged ACDC file changed: {case[key]}.")
+    train = {cases[key]["patient"] for key in folds[0]["train"]}
+    val = {cases[key]["patient"] for key in folds[0]["val"]}
+    if train & val:
+        raise ValueError("Training and validation patients must be disjoint.")
+    return cases, folds
+
+
+def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict) -> None:
+    """Interrupt after the backup, or resume with identical optimizer state."""
+    import keras
+
+    from benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume import _training_state
+    from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _profile_fit
+    from medicai.trainers.nnunet import (
+        CaseRecord,
+        CrossValidationConfig,
+        DatasetManifest,
+        PerFoldFactory,
+        TaskSpec,
+        nnUNetPipeline,
+    )
+    from medicai.trainers.nnunet import pipeline as pipeline_module
+    from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
+    from medicai.trainers.nnunet.utils.config import nnUNetPlan
+
+    class InterruptedFit(RuntimeError):
+        """Stop after the selected epoch has been backed up."""
+
+    class Audit(keras.callbacks.Callback):
+        def on_train_begin(self, logs=None):
+            if previous:
+                if _training_state(self.model) != previous["saved_state"]:
+                    raise RuntimeError("Resumed model or optimizer state differs from the backup.")
+                report["restored_state"] = True
+
+        def on_epoch_begin(self, epoch, logs=None):
+            self.start = perf_counter()
+
+        def on_epoch_end(self, epoch, logs=None):
+            rows = report["epochs"]
+            row = {
+                "epoch": epoch,
+                "seconds": perf_counter() - self.start,
+                "cold": not rows,
+                "loss": float(logs["loss"]),
+                "val_loss": float(logs["val_loss"]),
+                "optimizer_updates": int(
+                    keras.ops.convert_to_numpy(self.model.optimizer.iterations)
+                ),
+                "learning_rate": float(
+                    keras.ops.convert_to_numpy(self.model.optimizer.learning_rate)
+                ),
+            }
+            if not np.isfinite([row["loss"], row["val_loss"]]).all():
+                raise RuntimeError("Unexpected nonfinite training or validation loss.")
+            rows.append(row)
+            if not previous and epoch + 1 == args.interrupt_after:
+                report["saved_state"] = _training_state(self.model)
+                raise InterruptedFit()
+
+    if keras.config.backend() != "jax" or not keras.distribution.list_devices("gpu"):
+        raise RuntimeError("The MedicAI arm requires JAX on one GPU.")
+    keras.utils.set_random_seed(SEED)
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    previous = (
+        json.loads(args.started.read_text(encoding="utf-8")) if args.stage == "resume" else None
+    )
+    pipeline = nnUNetPipeline(input_path=args.work)
+    report.update(runtime=keras.__version__, epochs=[], memory={})
+    if not previous:
+        DatasetManifest(
+            task=TaskSpec("multi_class", ["cineMRI"], LABELS),
+            cases=[CaseRecord(id=k, image=c["image"], label=c["label"]) for k, c in cases.items()],
+            name="ACDCLongFold",
+        ).to_json(pipeline.manifest_file)
+        pipeline.analyze().raise_if_errors()
+        pipeline.plan()
+    elif previous["protocol"] != report["protocol"] or previous["pid"] == os.getpid():
+        raise RuntimeError("Resume must use the same protocol in a fresh process.")
+
+    pipeline.set_configuration(CONFIGURATION)
+    start = perf_counter()
+    cache = pipeline.preprocess(configurations=CONFIGURATION, num_workers=1, incremental=True)
+    cached = cache["configurations"][CONFIGURATION]
+    report["preprocess_seconds"] = perf_counter() - start
+    report["cache_bytes"] = sum(
+        p.stat().st_size for p in Path(cached["output_dir"]).rglob("*") if p.is_file()
+    )
+    report["cache_processed"] = len(cached["processed_cases"])
+    report["cache_reused"] = len(cached["skipped_cases"])
+    if previous and (cached["processed_cases"] or set(cached["skipped_cases"]) != set(cases)):
+        raise RuntimeError("Resume did not reuse the complete preprocessed cache.")
+
+    cv = CrossValidationConfig(splits=folds, groups={key: c["patient"] for key, c in cases.items()})
+    network = nnUNetPlan.from_json(pipeline.plan_path).get_configuration(CONFIGURATION)
+    report["plan"] = {
+        "patch_size": list(network.patch_size),
+        "batch_size": network.batch_size,
+        "spacing": list(network.target_spacing),
+    }
+    with (
+        keras.device("gpu:0"),
+        patch.multiple(
+            pipeline_module,
+            _DEFAULT_STEPS_PER_EPOCH=args.steps,
+            _DEFAULT_VALIDATION_STEPS=args.val_steps,
+            _DEFAULT_NUM_THREADS=2,
+        ),
+        _profile_fit(report["memory"], monitor_host=True),
+    ):
+        pipeline.compile(jit_compile=True)
+        try:
+            pipeline.fit(
+                fold=0,
+                epochs=args.epochs,
+                resume=True,
+                cross_validation=cv,
+                callbacks=[PerFoldFactory(Audit)],
+                verbose=2,
+            )
+        except InterruptedFit:
+            if previous:
+                raise
+
+    if not previous:
+        (backup,) = pipeline.output_path.rglob("training_backup")
+        if (
+            "saved_state" not in report
+            or read_backup_epoch(backup, args.epochs) != args.interrupt_after
+            or [row["epoch"] for row in report["epochs"]] != list(range(args.interrupt_after))
+        ):
+            raise RuntimeError("No usable interruption at the requested epoch boundary.")
+        return
+
+    if not report.get("restored_state") or [row["epoch"] for row in report["epochs"]] != list(
+        range(args.interrupt_after, args.epochs)
+    ):
+        raise RuntimeError("Resume did not complete the expected remaining epochs.")
+    rows = previous["epochs"] + report["epochs"]
+    if rows[-1]["optimizer_updates"] <= previous["saved_state"]["updates"]:
+        raise RuntimeError("Resume did not perform additional optimizer updates.")
+    report["warm_epoch_seconds"] = median(row["seconds"] for row in rows if not row["cold"])
+    prediction = args.work / "predictions"
+    start = perf_counter()
+    pipeline.evaluate(fold=0, output_path=prediction, tta=[])
+    report["predict_and_evaluate_seconds"] = perf_counter() - start
+    report["scores"] = score_exports(prediction, cases, folds[0]["val"])
+
+
+def run(args: argparse.Namespace) -> None:
+    """Persist diagnostics even if an arm does not complete."""
+    args.work.mkdir(parents=True, exist_ok=True)
+    cases, folds = read_fixture(args.fixture)
+    report = {
+        "stage": args.stage,
+        "pid": os.getpid(),
+        "protocol": {
+            "fixture_sha256": checksum(args.fixture),
+            "volumes": len(cases),
+            "epochs": args.epochs,
+            "steps": args.steps,
+            "val_steps": args.val_steps,
+            "interrupt_after": args.interrupt_after,
+        },
+    }
+    try:
+        if args.stage == "upstream":
+            from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _profile_fit
+
+            args.device = "cuda"
+            args.fingerprint_only = False
+            train = prepare_upstream(args, cases, folds, report)
+            report["memory"] = {}
+            report["result"] = train(CONFIGURATION, fit_monitor=_profile_fit(report["memory"]))
+            (logfile,) = (args.work / "models" / DATASET).glob("*/fold_0/training_log_*.txt")
+            durations = [
+                float(value)
+                for value in re.findall(
+                    r"Epoch time:\s+([0-9.]+) s", logfile.read_text(encoding="utf-8")
+                )
+            ]
+            if len(durations) != args.epochs:
+                raise RuntimeError("Upstream did not report the requested epoch count.")
+            report.update(epoch_seconds=durations, warm_epoch_seconds=median(durations[1:]))
+        else:
+            medicai_fit(args, cases, folds, report)
+        report["complete"] = True
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        report["scratch_free_bytes"] = shutil.disk_usage(args.work).free
+        report["scratch_work_bytes"] = sum(
+            p.stat().st_size for p in args.work.rglob("*") if p.is_file()
+        )
+        write_json(args.output, report)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("start", "resume", "upstream"))
+    parser.add_argument("--fixture", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--started", type=Path)
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--steps", type=int, default=64)
+    parser.add_argument("--val-steps", type=int, default=8)
+    parser.add_argument("--interrupt-after", type=int, default=3)
+    args = parser.parse_args()
+    if not (1 < args.interrupt_after < args.epochs - 1) or min(args.steps, args.val_steps) < 1:
+        parser.error("Use positive step counts and at least two epochs in each process.")
+    if args.stage == "resume" and args.started is None:
+        parser.error("Resume requires --started.")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

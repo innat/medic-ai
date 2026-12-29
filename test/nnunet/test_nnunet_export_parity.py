@@ -1,11 +1,17 @@
+from contextlib import nullcontext
+from unittest.mock import patch
+
 import nibabel as nib
 import numpy as np
 import pytest
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_logit_precision import integer_grid_candidate
 from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_export
+from medicai.trainers.nnunet.inference import predictor
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("candidate_grid", [False, True], ids=["production-grid", "integer-grid"])
 @pytest.mark.parametrize(
     ("labels", "order", "task", "head_count", "depth_spacing"),
     [
@@ -23,7 +29,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_exp
     ids=["binary", "multiclass", "regions", "anisotropic-binary"],
 )
 def test_shared_logits_restore_a_permuted_cropped_grid(
-    tmp_path, labels, order, task, head_count, depth_spacing
+    tmp_path, labels, order, task, head_count, depth_spacing, candidate_grid
 ):
     pytest.importorskip("nnunetv2")
     affine = np.diag([-1.0, 1.5, depth_spacing, 1.0])
@@ -63,9 +69,15 @@ def test_shared_logits_restore_a_permuted_cropped_grid(
         logits = np.stack([0.6 + profile, 0.40381 - profile, profile - 0.78143])
     else:
         logits = np.stack([0.22 + 0.2 * profile, 0.12139 + profile, 1.02617 - profile])
-    result = compare_export(
-        logits, properties, reference, plans, dataset, "3d_fullres", tmp_path / "run"
+    grid = (
+        patch.object(predictor, "resize_spatial", integer_grid_candidate)
+        if candidate_grid
+        else nullcontext()
     )
+    with grid:
+        result = compare_export(
+            logits, properties, reference, plans, dataset, "3d_fullres", tmp_path / "run"
+        )
     assert result["task_type"] == task
     assert result["mask"]["different_voxels"] == 0
     assert result["matches"]

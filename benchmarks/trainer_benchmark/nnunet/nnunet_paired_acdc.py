@@ -8,6 +8,7 @@ import random
 import re
 import shutil
 import subprocess
+from contextlib import nullcontext
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
@@ -321,7 +322,7 @@ def prepare_upstream(args, cases, folds, report):
         "class ACDCSmokeTrainer(nnUNetTrainer):\n"
         "    def __init__(self, plans, configuration, fold, dataset_json, device):\n"
         "        super().__init__(plans, configuration, fold, dataset_json, device)\n"
-        "        self.num_epochs = 1\n"
+        f"        self.num_epochs = {getattr(args, 'epochs', 1)}\n"
         f"        self.num_iterations_per_epoch = {args.steps}\n"
         f"        self.num_val_iterations_per_epoch = {args.val_steps}\n"
         "    def perform_actual_validation(self, save_probabilities=False):\n"
@@ -354,7 +355,7 @@ def prepare_upstream(args, cases, folds, report):
         report["plan"] = plan
         return None
 
-    def run(config, *, training_only=False):
+    def run(config, *, training_only=False, fit_monitor=None):
         network = plan["configurations"][config]
         architecture = network["architecture"]["arch_kwargs"]
         prediction = args.work / "predictions" / config
@@ -369,7 +370,9 @@ def prepare_upstream(args, cases, folds, report):
             "preprocess_s": run_command(
                 "nnUNetv2_preprocess", "-d", DATASET_ID, "-c", config, "-np", "1", env=env
             ),
-            "fit_s": run_command(
+        }
+        with fit_monitor if fit_monitor is not None else nullcontext():
+            result["fit_s"] = run_command(
                 "nnUNetv2_train",
                 DATASET,
                 config,
@@ -379,8 +382,7 @@ def prepare_upstream(args, cases, folds, report):
                 "-device",
                 args.device,
                 env=env,
-            ),
-        }
+            )
         if training_only:
             return result
         result["predict_s"] = run_command(

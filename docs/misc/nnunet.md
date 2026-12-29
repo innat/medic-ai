@@ -154,7 +154,12 @@ MedicAI now retains all largest-component ties, as upstream does. A new
 frozen fold matched all ten exported masks and all four explicit cleanup
 masks. None of the replay masks contained a largest-component tie; local
 regressions cover that case. The new probability maximum was `1.54e-5`,
-so the strict probability resampling gate remains open.
+so the production probability resampling gate remains open. A benchmark-only
+integer-coordinate resize passed the full source-space export on all ten
+archived volumes locally with the Keras Torch backend (maximum probability
+error `3.58e-7`, identical masks) and passed the synthetic binary, multiclass,
+region, and anisotropic export fixtures. Keep it out of production until
+the JAX replay is verified.
 
 ## What to measure next
 
