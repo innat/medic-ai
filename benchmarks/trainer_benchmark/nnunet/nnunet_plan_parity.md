@@ -562,3 +562,22 @@ with each of `--no-model-jit` or `--serial-reader` separately.
 `--no-model-jit` leaves augmentation JIT unchanged; `--serial-reader`
 uses one Grain reader and a one-batch prefetch buffer. A passing variant is
 diagnostic only if the short batch-13 control still reproduces the OOM.
+
+On one 15 GiB T4, the short batch-12 control completed three training
+batches, one validation batch, and one optimizer update. All batch-13 arms
+failed on the first training batch:
+
+| Live fit arm | Outcome | Peak sampled VRAM |
+| --- | --- | ---: |
+| Batch 12 control | Complete | 11.52 GiB |
+| Batch 13 control | OOM in compiled train step; requested 7.05 GiB | 8.56 GiB |
+| Batch 13, model JIT off | OOM while profiling `Conv2D` configurations | 11.48 GiB |
+| Batch 13, one Grain reader and one prefetched batch | Same 7.05 GiB request as control | 8.56 GiB |
+
+Lowering Grain prefetch reduced peak host RSS from 5.02 to 4.36 GiB without
+changing the GPU failure. Disabling model-step JIT changed the point of
+failure, not the outcome. Sampled peaks exclude the failed allocations.
+Keep batch 12 for this workload. To isolate the remaining fit/step
+difference, compare `fit()` on a single frozen host-array batch with
+`train_on_batch()` on the same arrays and model setup, without Grain in
+either arm.

@@ -18,6 +18,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Confirm upstream selects the larger DRIVE ResEnc M batch and fits it on one T4: batch 13 completed three short epochs with 12.08 GiB of sampled peak device use.
 - [x] Isolate DRIVE batch-13 loader, training, and validation capacity on JAX. All completed, including validation after training at 10.60 GiB sampled peak. The original full `fit()` failure remains unresolved; keep the production estimate.
 - [x] Reproduce the DRIVE batch-13 `fit()` OOM on frozen batches without live sampling or augmentation. Loss synchronization located the failure on the first compiled training step; the exact allocation remains unidentified.
+- [x] Test whether disabling model-step JIT or reducing Grain reader concurrency and prefetch prevents the DRIVE batch-13 OOM. Neither change prevented it; the batch-12 control passed.
 
 ### Preprocessing And Patch Loading
 
