@@ -683,6 +683,20 @@ largest sizes and tie counts, differences under the previous rule, and
 source XYZ/class coordinates for any probability values outside tolerance.
 It freezes a new fold because the earlier raw scores were not archived.
 
+On the new frozen ACDC fold, all ten source-space masks, shapes, and
+affines matched. Learned cleanup still selected no rules in either engine.
+Explicit class-wise cleanup matched exactly on all four replay frames; two
+frames had a nontrivial LV cleanup with a unique largest component. None
+had a largest-component tie, so the local 2D/3D tie regressions remain the
+direct evidence for the tie fix. The new run does not reproduce the older
+mask discrepancy on identical logits.
+
+The unchanged `1e-5` probability gate passed on six frames. The remaining
+four frames contained 55 channel values above that tolerance in total, with
+a maximum difference of `1.54e-5` and no changed hard-label voxels. The new
+logits, source references, and geometry were archived for targeted replay;
+do not loosen the tolerance before investigating the resampling difference.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

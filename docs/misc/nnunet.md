@@ -11,6 +11,7 @@ performance or guarantee the same speed on different datasets or hardware.
 | --- | --- |
 | Planning and preprocessing | Compared representative BraTS MRI, thick-slice prostate MRI, and variable-spacing Lung CT plans and caches. Checked spacing-aware geometry, CT/MRI normalization, cubic image resampling, and label handling. This does not certify every plan topology or ResEnc capacity. |
 | Planner boundary capacity | Two larger, upstream-matching plain-planner configurations completed synthetic fits with Grain, default augmentation, and deep supervision on a 15 GiB T4. Sampled fit peaks were 9.56 GiB for slice-based 2D and 11.50 GiB for 3D. These are measured peaks on one setup, not planning guarantees; the production estimate is unchanged. |
+| Real native 2D capacity | On DRIVE ResEnc M, upstream's `512 x 512`, batch-13 plan fit on a 15 GiB T4 at 12.08 GiB peak sampled device use. MedicAI JAX fit batch 12 but ran out of device memory at batch 13. Keep the production planning estimate. |
 | Full workflow and recovery | Exercised train, checkpoint reload, and export for 2D/3D and real 3D CT cascade workflows. Interrupted NIfTI training recovered the epoch, optimizer state, and keyed sampler in the tested cases. These are workflow tests, not long-training quality comparisons. |
 | Postprocessing and export | Shared synthetic binary, multiclass, and region-based fixtures passed. On a real region-based BraTS fold, selected cleanup and disjoint replay masks matched; replayed source-space masks matched and the largest probability error was about `1.2e-7`. Broader real anisotropic and class-wise replay is still open. |
 | Sliding windows and TTA | On the same upstream network and held-out BraTS input, tile starts, padding, Gaussian weights, and FP32 stitched logits matched. On one held-out volume using MedicAI smoke-trained checkpoints, mirror and quarter-turn TTA and a two-fold mirror ensemble passed the comparison tolerance. `rot90` is a MedicAI extension and is not enabled by default. |
@@ -148,8 +149,12 @@ A shared-logit ACDC replay produced identical source-space masks and
 geometry for ten resampled volumes. Two individual probability values
 exceeded the `1e-5` comparison tolerance, without changing any mask voxel.
 Learned cleanup agreed on selecting no rules. Explicit class-wise cleanup
-differed by two voxels on each of two held-out frames, so exact class-wise
-parity remains open.
+differed by two voxels on each of two held-out frames in the initial run.
+MedicAI now retains all largest-component ties, as upstream does. A new
+frozen fold matched all ten exported masks and all four explicit cleanup
+masks. None of the replay masks contained a largest-component tie; local
+regressions cover that case. The new probability maximum was `1.54e-5`,
+so the strict probability resampling gate remains open.
 
 ## What to measure next
 

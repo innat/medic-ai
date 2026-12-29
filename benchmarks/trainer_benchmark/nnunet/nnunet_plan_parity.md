@@ -479,3 +479,12 @@ uses the same five-fold split and runs three short native upstream ResEnc M
 epochs on the planned batch. Upstream uses two softmax heads for this
 binary task; MedicAI uses one sigmoid head. The fit comparison is about
 capacity, not identical training math or segmentation accuracy.
+
+Native upstream completed all three ResEnc M epochs at batch 13 on a 15 GiB
+T4. Peak sampled GPU use was 12.08 GiB; the median warm epoch took 11.60 s
+with eight training and two validation batches. The earlier MedicAI JAX
+batch-12 fit peaked at 11.54 GiB and took 15.04 s per warm epoch, and its
+batch-13 arm failed. This establishes that the upstream plan fits on the
+tested GPU, not that the two runtimes allocate memory the same way. The
+fits used separate sessions and native training paths. Keep the current
+MedicAI planning estimate.

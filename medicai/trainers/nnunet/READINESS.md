@@ -15,6 +15,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify the larger plain-planner boundary plans in synthetic full fits with Grain and the default augmentation recipe. The slice-based 2D and volumetric 3D candidates completed 24 updates each on one T4, with 5.44 and 3.50 GiB of sampled GPU headroom, respectively. This does not change the production estimate.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 - [x] Measure native DRIVE and anisotropic ACDC plain and ResEnc M fits on one T4. The larger DRIVE ResEnc M batch admitted by the final-head estimate failed with GPU OOM; retain the production estimate.
+- [x] Confirm upstream selects the larger DRIVE ResEnc M batch and fits it on one T4: batch 13 completed three short epochs with 12.08 GiB of sampled peak device use.
 
 ### Preprocessing And Patch Loading
 
@@ -47,7 +48,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
-- [ ] Recheck the ACDC class-wise cleanup after retaining all tied largest components. The previous replay had two probability values outside `1e-5` and two explicit cleanup differences; local 2D and 3D component regressions pass.
+- [x] Retain all tied largest components and verify the tie case locally in 2D/3D. A fresh ACDC fold matched all four class-wise replay masks, with no ties in those real masks.
+- [ ] Investigate ACDC probability resampling on archived logits. The fresh fold matched all ten hard masks and geometries, but 55 probability values exceeded `1e-5` (maximum `1.54e-5`).
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
 - [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
