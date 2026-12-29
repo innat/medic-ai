@@ -3,6 +3,7 @@
 import argparse
 import json
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -177,7 +178,17 @@ class FitMemoryTimeline(FitProgress):
 def run(args: argparse.Namespace) -> None:
     """Run one full-fit arm with the same checkpoints, schedule, and epoch lengths."""
     gpu = args.device == "gpu"
-    report = {"stage": args.stage, "batch": args.batch, "epochs": [], "memory": {}}
+    model_jit = gpu and not args.no_model_jit
+    reader_threads = 1 if args.serial_reader else THREADS
+    report = {
+        "stage": args.stage,
+        "batch": args.batch,
+        "model_jit": model_jit,
+        "reader_threads": reader_threads,
+        "prefetch_buffer_size": 1 if args.serial_reader else None,
+        "epochs": [],
+        "memory": {},
+    }
     report["last_event"] = {"stage": "setup"}
     try:
         if keras.config.backend() != "jax" or (gpu and not keras.distribution.list_devices("gpu")):
@@ -191,7 +202,12 @@ def run(args: argparse.Namespace) -> None:
             with keras.device("cpu"):
                 report["protocol"] = freeze_batches(pipeline, fixture, directory, args)
         else:
-            pipeline.output_path = args.work / "fit_runs" / f"{args.batch}_{args.stage}"
+            run_name = f"{args.batch}_{args.stage}"
+            if args.no_model_jit:
+                run_name += "_no_model_jit"
+            if args.serial_reader:
+                run_name += "_serial_reader"
+            pipeline.output_path = args.work / "fit_runs" / run_name
             override = nullcontext()
             if args.stage.startswith("frozen"):
                 builder, meta = replay_builder(
@@ -200,17 +216,25 @@ def run(args: argparse.Namespace) -> None:
                 report["protocol"] = meta
                 override = patch.object(pipeline, "_build_datasets", builder)
             monitor = _profile_fit(report["memory"], monitor_host=True) if gpu else nullcontext()
+            reader_override = nullcontext()
+            if args.serial_reader:
+                reader_override = patch.object(
+                    pipeline_module,
+                    "build_pygrain_dataset",
+                    partial(pipeline_module.build_pygrain_dataset, prefetch_buffer_size=1),
+                )
             with (
                 keras.device("gpu:0" if gpu else "cpu"),
                 patch.multiple(
                     pipeline_module,
                     _DEFAULT_STEPS_PER_EPOCH=args.steps,
-                    _DEFAULT_NUM_THREADS=THREADS,
+                    _DEFAULT_NUM_THREADS=reader_threads,
                 ),
                 override,
+                reader_override,
                 monitor,
             ):
-                pipeline.compile(jit_compile=gpu)
+                pipeline.compile(jit_compile=model_jit)
                 pipeline.fit(
                     cross_validation=CrossValidationConfig(**fixture["split"]),
                     epochs=args.epochs,
@@ -251,9 +275,15 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--validation-steps", type=int, default=2)
+    parser.add_argument("--no-model-jit", action="store_true", help="Disable only model-step JIT.")
+    parser.add_argument(
+        "--serial-reader", action="store_true", help="Use one Grain reader and prefetch one batch."
+    )
     args = parser.parse_args()
     if min(args.epochs, args.steps, args.validation_steps) < 1:
         parser.error("Set positive epoch and batch counts.")
+    if args.serial_reader and args.stage not in {"live", "live_sync"}:
+        parser.error("--serial-reader is only supported for live fit.")
     run(args)
 
 

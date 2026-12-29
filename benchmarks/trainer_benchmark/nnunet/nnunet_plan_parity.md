@@ -547,3 +547,10 @@ peak VRAM). Both frozen arms stopped before training because a replay guard
 mistook the reordered validation list for a different split. Do not use
 those arms to attribute the OOM to live loading. Retry the frozen arms with
 an order-independent membership check; the loader selects files by case ID.
+
+To investigate in parallel, run `live_sync --epochs 1 --steps 3
+--validation-steps 1` in fresh processes: batch 12, batch 13, and batch 13
+with each of `--no-model-jit` or `--serial-reader` separately.
+`--no-model-jit` leaves augmentation JIT unchanged; `--serial-reader`
+uses one Grain reader and a one-batch prefetch buffer. A passing variant is
+diagnostic only if the short batch-13 control still reproduces the OOM.

@@ -67,12 +67,20 @@ def test_frozen_fit_replays_the_live_grain_epoch_sequence(tmp_path, monkeypatch)
         return pipeline, fixture
 
     monkeypatch.setattr(benchmark, "open_drive", open_smoke)
+    read_options = []
+    build_dataset = benchmark.pipeline_module.build_pygrain_dataset
+
+    def record_read_options(*args, **kwargs):
+        read_options.append((kwargs["num_threads"], kwargs.get("prefetch_buffer_size")))
+        return build_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(benchmark.pipeline_module, "build_pygrain_dataset", record_read_options)
     reports = {}
-    for stage in ("freeze", "live", "frozen_sync"):
-        output = tmp_path / f"{stage}.json"
+    for arm in ("freeze", "live", "frozen_sync", "serial"):
+        output = tmp_path / f"{arm}.json"
         benchmark.run(
             Namespace(
-                stage=stage,
+                stage="live" if arm == "serial" else arm,
                 work=root,
                 output=output,
                 device="cpu",
@@ -80,18 +88,22 @@ def test_frozen_fit_replays_the_live_grain_epoch_sequence(tmp_path, monkeypatch)
                 steps=2,
                 epochs=2,
                 validation_steps=1,
+                no_model_jit=False,
+                serial_reader=arm == "serial",
             )
         )
-        reports[stage] = json.loads(output.read_text(encoding="utf-8"))
+        reports[arm] = json.loads(output.read_text(encoding="utf-8"))
 
     frozen = reports["freeze"]["protocol"]["batches"]
     assert len(frozen["train"]) == 4
     assert len({row["sha256"] for row in frozen["train"]}) == 4
-    for stage in ("live", "frozen_sync"):
-        assert [row["optimizer_updates"] for row in reports[stage]["epochs"]] == [2, 2]
-    for metric in ("loss", "val_loss"):
-        np.testing.assert_allclose(
-            [row[metric] for row in reports["live"]["epochs"]],
-            [row[metric] for row in reports["frozen_sync"]["epochs"]],
-            atol=1e-6,
-        )
+    assert (benchmark.THREADS, None) in read_options
+    assert (1, 1) in read_options
+    for arm in ("live", "frozen_sync", "serial"):
+        assert [row["optimizer_updates"] for row in reports[arm]["epochs"]] == [2, 2]
+        for metric in ("loss", "val_loss"):
+            np.testing.assert_allclose(
+                [row[metric] for row in reports[arm]["epochs"]],
+                [row[metric] for row in reports["live"]["epochs"]],
+                atol=1e-6,
+            )
