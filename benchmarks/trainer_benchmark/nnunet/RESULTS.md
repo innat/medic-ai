@@ -854,11 +854,31 @@ The native networks, mixed-precision behavior, and optimizer update counts
 were not held equal. Raw loss values also differ by the Dice-loss convention
 (`1 - Dice` versus `-Dice`).
 
-Next, replay a larger shared stream that covers all training patients and
-matches the long-fold schedule. Measure per-class patch Dice and score the
-same held-out volumes. If upstream's lead persists, compare initial
-weights and logits and control for mixed precision and optimizer updates
-before changing the default training recipe.
+The larger replay captured 64 unaugmented training batches covering all
+20 training frames (10 patients), plus eight fixed validation batches.
+Both engines used the same checked batch bytes, target heads, per-epoch
+order, and polynomial learning-rate schedule for eight epochs of 64
+steps. The same ten held-out source volumes as the longer native run were
+scored from the final models, without TTA.
+
+| Engine | Applied updates | RV Dice | Myocardium Dice | LV Dice | Mean foreground Dice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MedicAI / JAX | 507 / 512 | 0.478 | 0.658 | 0.788 | 0.642 |
+| Upstream / PyTorch | 512 / 512 | 0.002 | 0.463 | 0.747 | 0.404 |
+
+MedicAI recovered all three classes on this replay, whereas upstream
+barely recovered RV. That class gap was also visible on fixed validation
+patches (RV Dice 0.447 versus 0.001), before source-space prediction and
+export. Upstream's lead in the live run did not persist here. The replay
+reused the same 64 batches each epoch, omitted live augmentation, and was
+not a matched-initialization or matched-precision experiment. The result
+does not establish native-workflow quality parity or identify augmentation
+as the cause of the original gap.
+
+Next, capture an epoch-varying stream from each native workflow and replay
+both streams through both engines. Check whether the gap follows the
+training inputs or persists when the engines see those same inputs. Keep
+the same held-out fold, schedule, and final-checkpoint scorer.
 
 # nnU-Net Backend Comparison
 
