@@ -3,7 +3,8 @@
 import argparse
 import json
 import os
-from contextlib import ExitStack
+import shutil
+from contextlib import ExitStack, contextmanager
 from itertools import repeat
 from pathlib import Path
 from statistics import median
@@ -133,6 +134,34 @@ def profile_resident_steps(model: keras.Model, batch, steps: int) -> dict:
     }
 
 
+@contextmanager
+def profile_recovery_callback(epochs: dict[int, float]):
+    """Time the real epoch recovery callback, including metadata writes."""
+    backup = keras.callbacks.BackupAndRestore
+    original = backup.on_epoch_end
+
+    def timed(self, epoch, logs=None):
+        started = perf_counter()
+        try:
+            return original(self, epoch, logs)
+        finally:
+            epochs[epoch] = perf_counter() - started
+
+    with patch.object(backup, "on_epoch_end", timed):
+        yield
+
+
+def checkpoint_kind(path: Path) -> str:
+    """Distinguish selection, periodic weights, and epoch recovery artifacts."""
+    if path.parent.name == "training_backup":
+        return "recovery"
+    if path.name == "best_model.pending.weights.h5":
+        return "best"
+    if path.name == "checkpoint_latest.weights.h5":
+        return "periodic"
+    return "other"
+
+
 class ObserveDistributedFit(FitProgress):
     """Record Dice and epoch phases, optionally observing live Keras input reads."""
 
@@ -147,17 +176,29 @@ class ObserveDistributedFit(FitProgress):
         self.validation_ended = 0.0
         self.resident_batch = None
         self.checkpoint_saves = []
+        self.recovery_seconds = {}
+        self.snapshots = {}
+        self.fit_started = 0.0
         self.records = report.setdefault("warm_steps", []) if probe is not None else None
 
     def on_train_begin(self, logs=None) -> None:
+        self.fit_started = perf_counter()
         self.original_save_weights = self.model.save_weights
 
-        def save_weights(*args, **kwargs):
+        def save_weights(filepath, *args, **kwargs):
             started = perf_counter()
-            try:
-                return self.original_save_weights(*args, **kwargs)
-            finally:
-                self.checkpoint_saves.append(perf_counter() - started)
+            result = self.original_save_weights(filepath, *args, **kwargs)
+            seconds = perf_counter() - started
+            path = Path(filepath)
+            self.checkpoint_saves.append(
+                {
+                    "kind": checkpoint_kind(path),
+                    "path": str(path),
+                    "seconds": seconds,
+                    "bytes": path.stat().st_size,
+                }
+            )
+            return result
 
         self.model.save_weights = save_weights
         if self.probe is None:
@@ -205,8 +246,10 @@ class ObserveDistributedFit(FitProgress):
             training_seconds=self.training_seconds,
             validation_seconds=self.validation_seconds,
             epoch_end_seconds=end - self.validation_ended,
-            checkpoint_save_seconds=sum(self.checkpoint_saves),
+            checkpoint_save_seconds=sum(row["seconds"] for row in self.checkpoint_saves),
             checkpoint_saves=len(self.checkpoint_saves),
+            checkpoint_writes=list(self.checkpoint_saves),
+            recovery_callback_seconds=self.recovery_seconds.get(epoch, 0.0),
             phase_timestamps=[
                 {"name": name, "start": start, "end": stop}
                 for name, start, stop in (
@@ -219,11 +262,55 @@ class ObserveDistributedFit(FitProgress):
         for name in ("final_foreground_dice", "val_final_foreground_dice"):
             value = float(logs.get(name, float("nan")))
             self.rows[-1][name] = value if np.isfinite(value) else None
+        if epoch + 1 in getattr(self.args, "score_epochs", ()):
+            self.capture_snapshot(epoch + 1, end)
+
+    def capture_snapshot(self, completed_epoch: int, epoch_end: float) -> None:
+        """Copy an existing recovery file without issuing another model save."""
+        (source,) = (
+            Path(row["path"]) for row in self.checkpoint_saves if row["kind"] == "recovery"
+        )
+        destination = source.parent.parent / f"benchmark_epoch_{completed_epoch}.weights.h5"
+        started = perf_counter()
+        shutil.copyfile(source, destination)
+        self.snapshots[completed_epoch] = destination
+        row = self.rows[-1]
+        row["elapsed_to_snapshot_seconds"] = (
+            epoch_end
+            - self.fit_started
+            - sum(item.get("snapshot_copy_seconds", 0.0) for item in self.rows[:-1])
+        )
+        row["snapshot_copy_seconds"] = perf_counter() - started
 
     def on_train_end(self, logs=None) -> None:
         self.model.save_weights = self.original_save_weights
         if self.probe is not None:
             self.model.train_function = self.original_train_function
+
+
+def score_snapshots(pipeline, observer: ObserveDistributedFit, device: str, report: dict) -> None:
+    """Score source-space held-out images after fit, on one device and without TTA."""
+    report["held_out_curve"] = []
+    with keras.device(device):
+        for epoch, path in observer.snapshots.items():
+            row = report["epochs"][epoch - 1]
+            started = perf_counter()
+            scores = pipeline.evaluate(
+                fold=0,
+                checkpoint=path.resolve(),
+                output_path=path.parent / f"benchmark_epoch_{epoch}_evaluation",
+                tta=[],
+            )
+            report["held_out_curve"].append(
+                {
+                    "epoch": epoch,
+                    "fit_seconds": row["elapsed_to_snapshot_seconds"],
+                    "updates": sum(item["optimizer_updates"] for item in report["epochs"][:epoch]),
+                    "evaluation_seconds": perf_counter() - started,
+                    "foreground_mean": scores["foreground_mean"],
+                    "case_ids": sorted(item["case_id"] for item in scores["metric_per_case"]),
+                }
+            )
 
 
 def run(args: argparse.Namespace) -> None:
@@ -236,6 +323,7 @@ def run(args: argparse.Namespace) -> None:
         "devices": devices,
         "visible_logical_cpus": os.cpu_count(),
         "warmup_epochs": args.warmup_epochs,
+        "resume": args.resume,
         "epochs": [],
         "memory": {},
     }
@@ -250,7 +338,7 @@ def run(args: argparse.Namespace) -> None:
         pipeline.output_path = (
             args.work
             / "distributed"
-            / f"{args.arm}_{args.threads}_{args.steps}_{args.validation_steps}"
+            / f"{args.arm}_{args.threads}_{args.steps}_{args.validation_steps}_{'recovery' if args.resume else 'no_recovery'}"
         )
         report["cache_sha256"] = fixture["cache_sha256"]
         scope = (
@@ -288,8 +376,11 @@ def run(args: argparse.Namespace) -> None:
                     )
                 )
             pipeline.compile(jit_compile=True)
+            if args.resume:
+                stack.enter_context(profile_recovery_callback(observer.recovery_seconds))
             pipeline.fit(
                 epochs=args.epochs,
+                resume=args.resume,
                 validation_steps=args.validation_steps,
                 cross_validation=CrossValidationConfig(**fixture["split"]),
                 batch_policy="per_device" if args.arm == "per_device" else "global",
@@ -331,8 +422,31 @@ def run(args: argparse.Namespace) -> None:
         report["median_warm_epoch_seconds"] = median(row["elapsed_s"] for row in warm)
         report["median_warm_phase_seconds"] = {
             phase: median(row[f"{phase}_seconds"] for row in warm)
-            for phase in ("training", "validation", "epoch_end", "checkpoint_save")
+            for phase in (
+                "training",
+                "validation",
+                "epoch_end",
+                "checkpoint_save",
+                "recovery_callback",
+            )
         }
+        report["warm_checkpoint_writes"] = {
+            kind: durations(
+                [
+                    write["seconds"]
+                    for row in warm
+                    for write in row["checkpoint_writes"]
+                    if write["kind"] == kind
+                ]
+            )
+            for kind in ("best", "periodic", "recovery")
+        }
+        if any(
+            sum(write["kind"] == "recovery" for write in row["checkpoint_writes"])
+            != int(args.resume)
+            for row in rows
+        ):
+            raise RuntimeError("Recovery weight writes do not match the requested policy.")
         report["training_patches_per_epoch"] = args.steps * observed_batch
         report["validation_patches_per_epoch"] = args.validation_steps * observed_batch
         report["warm_training_patches_per_epoch_second"] = median(
@@ -372,6 +486,10 @@ def run(args: argparse.Namespace) -> None:
                 not device["training"]["samples"] for device in report["gpu_utilization"].values()
             ):
                 raise RuntimeError("No warm training utilization samples were collected.")
+        if args.score_epochs:
+            if set(observer.snapshots) != set(args.score_epochs):
+                raise RuntimeError("One or more requested evaluation snapshots are missing.")
+            score_snapshots(pipeline, observer, devices[0], report)
         report["result"] = "complete"
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
@@ -391,6 +509,16 @@ def main() -> None:
     parser.add_argument("--validation-steps", type=int, default=2)
     parser.add_argument("--warmup-epochs", type=int, default=1)
     parser.add_argument("--threads", type=int, default=4, help="Training Grain reader threads.")
+    parser.add_argument(
+        "--resume", action="store_true", help="Enable the stock epoch recovery callback."
+    )
+    parser.add_argument(
+        "--score-epochs",
+        nargs="*",
+        type=int,
+        default=(),
+        help="Completed epochs to score on the held-out fold; requires --resume.",
+    )
     parser.add_argument("--profile-loader", action="store_true")
     parser.add_argument(
         "--profile-gpu", action="store_true", help="Sample per-device NVML utilization."
@@ -406,6 +534,10 @@ def main() -> None:
         parser.error("Use positive step and reader counts and at least one warm epoch.")
     if args.resident_steps < 0 or (args.resident_steps and not args.profile_loader):
         parser.error("Use a nonnegative replay step count; replay requires --profile-loader.")
+    if args.score_epochs and (
+        not args.resume or min(args.score_epochs) < 1 or max(args.score_epochs) > args.epochs
+    ):
+        parser.error("Snapshot scoring requires --resume and completed epochs within the run.")
     run(args)
 
 

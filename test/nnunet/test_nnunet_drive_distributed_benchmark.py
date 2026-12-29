@@ -6,6 +6,7 @@ import pytest
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_drive_distributed import (
     ObserveDistributedFit,
+    profile_recovery_callback,
     profile_resident_steps,
     summarize_utilization,
 )
@@ -73,3 +74,42 @@ def test_resident_control_uses_staged_batch_without_mutating_fit_state(tmp_path)
     assert len(report["warm_steps"]) == 2
     assert warm["checkpoint_saves"] == 1
     assert 0 < warm["checkpoint_save_seconds"] <= warm["epoch_end_seconds"]
+
+
+@pytest.mark.integration
+def test_recovery_probe_separates_writes_and_keeps_scoring_snapshots(tmp_path):
+    if keras.config.backend() != "jax":
+        pytest.skip("The DRIVE benchmark uses the JAX Keras trainer.")
+    report = {"epochs": []}
+    observer = ObserveDistributedFit(report, Namespace(score_epochs=[1, 2]), None)
+    backup_dir = tmp_path / "training_backup"
+    x = np.arange(8, dtype=np.float32).reshape(4, 2) / 10
+    y = x.sum(axis=-1, keepdims=True)
+    model = keras.Sequential([keras.Input((2,)), keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+    with profile_recovery_callback(observer.recovery_seconds):
+        model.fit(
+            x,
+            y,
+            epochs=2,
+            validation_data=(x, y),
+            verbose=0,
+            callbacks=[
+                keras.callbacks.ModelCheckpoint(
+                    tmp_path / "best_model.pending.weights.h5", save_weights_only=True
+                ),
+                keras.callbacks.BackupAndRestore(backup_dir),
+                observer,
+            ],
+        )
+    assert not backup_dir.exists()
+    assert set(observer.snapshots) == {1, 2}
+    for row in report["epochs"]:
+        best, recovery = row["checkpoint_writes"]
+        assert [best["kind"], recovery["kind"]] == ["best", "recovery"]
+        assert row["recovery_callback_seconds"] >= recovery["seconds"] > 0
+        assert observer.snapshots[row["epoch"] + 1].stat().st_size == recovery["bytes"]
+    assert (
+        report["epochs"][0]["elapsed_to_snapshot_seconds"]
+        < report["epochs"][1]["elapsed_to_snapshot_seconds"]
+    )

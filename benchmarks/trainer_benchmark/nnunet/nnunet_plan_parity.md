@@ -729,3 +729,20 @@ order. The equal-patch batch-24 arm applied only 31 updates over the run,
 versus 62 in each batch-12 arm. This compares throughput, not time to
 equivalent validation quality. A longer run scored on the same held-out
 images is needed for that comparison.
+
+#### Recovery Cost And Held-Out Dice
+
+The GPU scaling controls used `resume=False`. Their one weight save per
+epoch was the best-model checkpoint, not `BackupAndRestore`. To profile
+recovery, pair one- and two-GPU fits at global batch 12 with recovery on
+and off, holding the patch budget and schedule fixed. Record bytes and
+write time separately for best-model, periodic, and recovery checkpoints.
+The recovery callback timer includes the recovery weight write; the two
+timings should not be added.
+
+Run 12 epochs of 192 training and 24 validation patches; also include a
+two-GPU batch-24 recovery arm. Copy the existing recovery files at epochs
+4, 8, and 12, then score the same held-out images without TTA after fit.
+The Dice curve reports elapsed fit time including compilation and normal
+checkpoints, but excludes evaluation and benchmark-only snapshot copy
+time. The equal-patch batch-24 arm still makes fewer optimizer updates.
