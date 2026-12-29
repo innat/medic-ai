@@ -227,6 +227,7 @@ def _profile_fit(
     sample_interval_seconds: float = 0.2,
     monitor_host: bool = False,
     gpu_index: int = 0,
+    utilization_samples: list[tuple[float, int, int]] | None = None,
 ):
     # Compare sampled total device usage, not framework-specific allocator counters.
     import pynvml as nvml
@@ -248,6 +249,11 @@ def _profile_fit(
         def sample():
             while not stop.wait(sample_interval_seconds):
                 samples.append(int(nvml.nvmlDeviceGetMemoryInfo(handle).used))
+                if utilization_samples is not None:
+                    utilization = nvml.nvmlDeviceGetUtilizationRates(handle)
+                    utilization_samples.append(
+                        (perf_counter(), int(utilization.gpu), int(utilization.memory))
+                    )
                 if monitor_host:
                     rss.append(process.memory_info().rss)
 

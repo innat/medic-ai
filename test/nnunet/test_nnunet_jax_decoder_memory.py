@@ -1,5 +1,6 @@
 import sys
 from contextlib import contextmanager
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +29,28 @@ def test_device_samples_are_preserved_when_a_training_phase_fails(monkeypatch):
     assert report["gpu"]["peak_sampled_device_bytes"] == 200
     assert report["gpu"]["end_device_bytes"] == 200
     assert report["gpu"]["memory_samples"] == 2
+
+
+def test_gpu_utilization_poll_records_compute_and_memory_activity(monkeypatch):
+    sampled = Event()
+
+    def utilization(_):
+        sampled.set()
+        return SimpleNamespace(gpu=87, memory=54)
+
+    nvml = SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlShutdown=lambda: None,
+        nvmlDeviceGetHandleByIndex=lambda _: object(),
+        nvmlDeviceGetName=lambda _: "T4",
+        nvmlDeviceGetMemoryInfo=lambda _: SimpleNamespace(used=200, total=1024),
+        nvmlDeviceGetUtilizationRates=utilization,
+    )
+    monkeypatch.setitem(sys.modules, "pynvml", nvml)
+    samples = []
+    with _profile_fit({}, sample_interval_seconds=0.001, utilization_samples=samples):
+        assert sampled.wait(timeout=2)
+    assert samples and all(time > 0 and (gpu, memory) == (87, 54) for time, gpu, memory in samples)
 
 
 def test_memory_phases_do_not_reset_the_training_trajectory():

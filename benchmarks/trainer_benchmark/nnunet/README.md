@@ -55,7 +55,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_planner_fit_memory.py` | Compare sampled GPU memory for current and final-head-estimate boundary plans, using real deep-supervision training steps on resident synthetic inputs. |
 | `nnunet_real_planner_memory.py` | Sweep real ACDC and native DRIVE fingerprints for patch/batch changes, then profile isolated fits on the selected real-data plans. |
-| `nnunet_drive_distributed.py` | Compare the verified DRIVE ResEnc M batch-12 plan on one GPU and two GPUs with global batches 12 and 24. Use `--profile-loader` for warm input waits and batch production, `--threads` to vary training Grain readers only, and `--warmup-epochs` to exclude startup. |
+| `nnunet_drive_distributed.py` | Compare the DRIVE ResEnc M batch-12 plan on one GPU and two GPUs. Use `--profile-loader` for input waits, `--profile-gpu` for per-device activity by phase, and `--resident-steps` with the loader probe to replay already-staged data through the same compiled training step. Vary `--steps` and `--validation-steps` to match step or patch budgets. |
 | `nnunet_drive_upstream.py` | Plan the same losslessly staged DRIVE training images in upstream and measure a short native ResEnc M fit on its selected batch. |
 | `nnunet_drive_memory_stages.py` | Freeze real DRIVE patches and profile loader, model training, validation, and validation after training in separate JAX processes. |
 | `nnunet_drive_fit_replay.py` | Compare live and frozen Grain streams under the same full DRIVE fit, with and without per-batch synchronization. |

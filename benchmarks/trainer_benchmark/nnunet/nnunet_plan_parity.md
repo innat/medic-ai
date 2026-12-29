@@ -681,3 +681,20 @@ the slightly higher patch Dice does not establish a time-to-quality gain.
 A fixed patch-budget fit (16 steps at batch 12 versus eight at batch 24)
 would directly test the wall-time tradeoff, but runs fewer optimizer
 updates at batch 24 and should still report held-out Dice separately.
+
+#### GPU Scaling Controls
+
+Match 192 training and 24 validation patches per epoch: 16 training and
+two validation steps at batch 12, or eight training and one validation
+step at batch 24. Also measure batch 24 at 16 steps to compare equal
+optimizer-step budgets. Keep four Grain readers for each stream.
+
+The benchmark samples NVML utilization on each T4 during warm training,
+validation, and epoch-end work. It also times weight checkpoint writes
+inside epoch-end work. GPU utilization is sampled device activity, not
+occupancy or a breakdown by kernel; memory activity is not VRAM usage.
+After the live fit, a separate control replays an already device-staged
+batch through the same compiled training step, using copied fit state and
+no loader or per-step input copies. The control still includes the loss,
+metrics, optimizer, host dispatch, and any cross-device synchronization;
+it does not time communication on its own.

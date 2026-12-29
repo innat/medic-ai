@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from contextlib import ExitStack
+from itertools import repeat
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -59,6 +60,79 @@ def summarize_warm_input(records: list[dict]) -> dict:
     }
 
 
+def summarize_utilization(samples: list[tuple[float, int, int]], phases: list[dict]) -> dict:
+    """Group device-wide NVML samples by the phase containing the poll timestamp."""
+    result = {}
+    for phase in phases:
+        selected = result.setdefault(phase["name"], [])
+        selected.extend(
+            (gpu, memory) for time, gpu, memory in samples if phase["start"] <= time < phase["end"]
+        )
+
+    def summarize(values):
+        return dict(mean_pct=float(np.mean(values)), median_pct=median(values), max_pct=max(values))
+
+    return {
+        name: {
+            "samples": len(values),
+            **(
+                {
+                    "gpu": summarize([gpu for gpu, _ in values]),
+                    "memory_activity": summarize([memory for _, memory in values]),
+                }
+                if values
+                else {}
+            ),
+        }
+        for name, values in result.items()
+    }
+
+
+def profile_resident_steps(model: keras.Model, batch, steps: int) -> dict:
+    """Replay the fit's compiled Keras step on an already staged batch, after fit."""
+    # Fit's JAX train function donates state. Copy the buffers so model weights
+    # and optimizer state saved by the real fit remain intact.
+    state = keras.tree.map_structure(
+        keras.ops.copy,
+        model._get_jax_state(
+            trainable_variables=True,
+            non_trainable_variables=True,
+            optimizer_variables=True,
+            metrics_variables=True,
+        ),
+    )
+    iteration_index = next(
+        i
+        for i, variable in enumerate(model.optimizer.variables)
+        if variable is model.optimizer.iterations
+    )
+
+    def completed_updates() -> int:
+        return int(keras.ops.convert_to_numpy(state[2][iteration_index]))
+
+    batches = repeat(batch)
+    for _ in range(2):
+        _, state = model.train_function(state, batches)
+    trials = []
+    for _ in range(2):
+        before = completed_updates()
+        started = perf_counter()
+        for _ in range(steps):
+            _, state = model.train_function(state, batches)
+        updates = completed_updates() - before
+        stopped = perf_counter()
+        if updates < 1:
+            raise RuntimeError("No updates applied in the resident control.")
+        trials.append(
+            {"start": started, "end": stopped, "seconds": stopped - started, "updates": updates}
+        )
+    return {
+        "steps_per_trial": steps,
+        "trials": trials,
+        "median_seconds_per_step": median(t["seconds"] / steps for t in trials),
+    }
+
+
 class ObserveDistributedFit(FitProgress):
     """Record Dice and epoch phases, optionally observing live Keras input reads."""
 
@@ -70,18 +144,36 @@ class ObserveDistributedFit(FitProgress):
         self.training_seconds = 0.0
         self.validation_seconds = 0.0
         self.validation_started = 0.0
+        self.validation_ended = 0.0
+        self.resident_batch = None
+        self.checkpoint_saves = []
         self.records = report.setdefault("warm_steps", []) if probe is not None else None
 
     def on_train_begin(self, logs=None) -> None:
+        self.original_save_weights = self.model.save_weights
+
+        def save_weights(*args, **kwargs):
+            started = perf_counter()
+            try:
+                return self.original_save_weights(*args, **kwargs)
+            finally:
+                self.checkpoint_saves.append(perf_counter() - started)
+
+        self.model.save_weights = save_weights
         if self.probe is None:
             return
         self.original_train_function = self.model.train_function
+
+        def capture(batch):
+            self.resident_batch = batch
+
         timed = probe_jax_steps(
             self.original_train_function,
             self.records,
             limit=(self.args.epochs - self.args.warmup_epochs) * self.args.steps,
             ready=None,
             input_context=self.probe.input_read,
+            observe_first_input=capture if self.args.resident_steps else None,
         )
 
         def train_step(state, iterator):
@@ -95,6 +187,7 @@ class ObserveDistributedFit(FitProgress):
 
     def on_epoch_begin(self, epoch, logs=None) -> None:
         self.epoch = epoch
+        self.checkpoint_saves.clear()
         super().on_epoch_begin(epoch, logs)
 
     def on_test_begin(self, logs=None) -> None:
@@ -102,19 +195,33 @@ class ObserveDistributedFit(FitProgress):
         self.training_seconds = self.validation_started - self.started
 
     def on_test_end(self, logs=None) -> None:
-        self.validation_seconds = perf_counter() - self.validation_started
+        self.validation_ended = perf_counter()
+        self.validation_seconds = self.validation_ended - self.validation_started
 
     def on_epoch_end(self, epoch, logs=None) -> None:
         super().on_epoch_end(epoch, logs)
+        end = self.started + self.rows[-1]["elapsed_s"]
         self.rows[-1].update(
             training_seconds=self.training_seconds,
             validation_seconds=self.validation_seconds,
+            epoch_end_seconds=end - self.validation_ended,
+            checkpoint_save_seconds=sum(self.checkpoint_saves),
+            checkpoint_saves=len(self.checkpoint_saves),
+            phase_timestamps=[
+                {"name": name, "start": start, "end": stop}
+                for name, start, stop in (
+                    ("training", self.started, self.validation_started),
+                    ("validation", self.validation_started, self.validation_ended),
+                    ("epoch_end", self.validation_ended, end),
+                )
+            ],
         )
         for name in ("final_foreground_dice", "val_final_foreground_dice"):
             value = float(logs.get(name, float("nan")))
             self.rows[-1][name] = value if np.isfinite(value) else None
 
     def on_train_end(self, logs=None) -> None:
+        self.model.save_weights = self.original_save_weights
         if self.probe is not None:
             self.model.train_function = self.original_train_function
 
@@ -140,7 +247,11 @@ def run(args: argparse.Namespace) -> None:
         keras.utils.set_random_seed(57)
         keras.mixed_precision.set_global_policy("mixed_float16")
         pipeline, fixture = open_drive(args.work, batch=12)
-        pipeline.output_path = args.work / "distributed" / f"{args.arm}_{args.threads}"
+        pipeline.output_path = (
+            args.work
+            / "distributed"
+            / f"{args.arm}_{args.threads}_{args.steps}_{args.validation_steps}"
+        )
         report["cache_sha256"] = fixture["cache_sha256"]
         scope = (
             keras.device(devices[0])
@@ -151,6 +262,9 @@ def run(args: argparse.Namespace) -> None:
             pipeline_module.build_pygrain_dataset, num_threads=args.threads, report=report
         )
         probe = LoaderStageProbe() if args.profile_loader else None
+        observer = ObserveDistributedFit(report, args, probe)
+        live_samples = {device: [] for device in devices} if args.profile_gpu else {}
+        resident_samples = {device: [] for device in devices} if args.profile_gpu else {}
         with (
             scope,
             patch.multiple(
@@ -165,16 +279,41 @@ def run(args: argparse.Namespace) -> None:
                 stack.enter_context(probe.install())
             for index, device in enumerate(devices):
                 memory = report["memory"].setdefault(str(device), {})
-                stack.enter_context(_profile_fit(memory, gpu_index=index, monitor_host=index == 0))
+                stack.enter_context(
+                    _profile_fit(
+                        memory,
+                        gpu_index=index,
+                        monitor_host=index == 0,
+                        utilization_samples=live_samples.get(device),
+                    )
+                )
             pipeline.compile(jit_compile=True)
             pipeline.fit(
                 epochs=args.epochs,
-                validation_steps=2,
+                validation_steps=args.validation_steps,
                 cross_validation=CrossValidationConfig(**fixture["split"]),
                 batch_policy="per_device" if args.arm == "per_device" else "global",
-                callbacks=[PerFoldFactory(lambda: ObserveDistributedFit(report, args, probe))],
+                callbacks=[PerFoldFactory(lambda: observer)],
                 verbose=2,
             )
+            stack.close()
+            if args.resident_steps:
+                if observer.resident_batch is None:
+                    raise RuntimeError("No device-staged fit batch was captured.")
+                with ExitStack() as control:
+                    report["resident_memory"] = {}
+                    for index, device in enumerate(devices):
+                        memory = report["resident_memory"].setdefault(device, {})
+                        control.enter_context(
+                            _profile_fit(
+                                memory,
+                                gpu_index=index,
+                                utilization_samples=resident_samples.get(device),
+                            )
+                        )
+                    report["resident"] = profile_resident_steps(
+                        observer.model, observer.resident_batch, args.resident_steps
+                    )
         (path,) = pipeline.output_path.rglob("training_run.json")
         report["fit_configuration"] = json.loads(path.read_text(encoding="utf-8"))["run_metadata"]
         observed_batch = report["fit_configuration"]["batch_size"]
@@ -190,6 +329,12 @@ def run(args: argparse.Namespace) -> None:
         if not any(row["optimizer_updates"] > 0 for row in warm):
             raise RuntimeError("No warm optimizer update completed.")
         report["median_warm_epoch_seconds"] = median(row["elapsed_s"] for row in warm)
+        report["median_warm_phase_seconds"] = {
+            phase: median(row[f"{phase}_seconds"] for row in warm)
+            for phase in ("training", "validation", "epoch_end", "checkpoint_save")
+        }
+        report["training_patches_per_epoch"] = args.steps * observed_batch
+        report["validation_patches_per_epoch"] = args.validation_steps * observed_batch
         report["warm_training_patches_per_epoch_second"] = median(
             row["batches"] * observed_batch / row["elapsed_s"] for row in warm
         )
@@ -200,6 +345,33 @@ def run(args: argparse.Namespace) -> None:
             ):
                 raise RuntimeError("The loader trace did not match the warm training schedule.")
             report["loader"] = summarize_warm_input(records)
+        if args.profile_gpu:
+            phases = [phase for row in warm for phase in row["phase_timestamps"]]
+            control_phases = [
+                {"name": "resident_training", "start": trial["start"], "end": trial["end"]}
+                for trial in report.get("resident", {}).get("trials", ())
+            ]
+            report["gpu_utilization"] = {
+                device: {
+                    **summarize_utilization(live_samples[device], phases),
+                    **summarize_utilization(resident_samples[device], control_phases),
+                }
+                for device in devices
+            }
+            report["gpu_warm_utilization_trace"] = {
+                device: [
+                    {"time": time, "gpu_pct": gpu, "memory_activity_pct": memory}
+                    for time, gpu, memory in (*live_samples[device], *resident_samples[device])
+                    if any(
+                        phase["start"] <= time < phase["end"] for phase in phases + control_phases
+                    )
+                ]
+                for device in devices
+            }
+            if any(
+                not device["training"]["samples"] for device in report["gpu_utilization"].values()
+            ):
+                raise RuntimeError("No warm training utilization samples were collected.")
         report["result"] = "complete"
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
@@ -216,12 +388,24 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--steps", type=int, default=8)
+    parser.add_argument("--validation-steps", type=int, default=2)
     parser.add_argument("--warmup-epochs", type=int, default=1)
     parser.add_argument("--threads", type=int, default=4, help="Training Grain reader threads.")
     parser.add_argument("--profile-loader", action="store_true")
+    parser.add_argument(
+        "--profile-gpu", action="store_true", help="Sample per-device NVML utilization."
+    )
+    parser.add_argument(
+        "--resident-steps", type=int, default=0, help="Steps in each device-resident replay trial."
+    )
     args = parser.parse_args()
-    if not 1 <= args.warmup_epochs < args.epochs or min(args.steps, args.threads) < 1:
+    if (
+        not 1 <= args.warmup_epochs < args.epochs
+        or min(args.steps, args.validation_steps, args.threads) < 1
+    ):
         parser.error("Use positive step and reader counts and at least one warm epoch.")
+    if args.resident_steps < 0 or (args.resident_steps and not args.profile_loader):
+        parser.error("Use a nonnegative replay step count; replay requires --profile-loader.")
     run(args)
 
 
