@@ -698,3 +698,34 @@ batch through the same compiled training step, using copied fit state and
 no loader or per-step input copies. The control still includes the loss,
 metrics, optimizer, host dispatch, and any cross-device synchronization;
 it does not time communication on its own.
+
+Each arm completed four epochs. The table reports warm median wall times
+from epochs three and four, with mean per-device utilization during the
+training phase. The resident control ran separately after the live fit.
+
+| T4s / global batch / steps | Training / validation patches | Training + validation | Full epoch | Weight save | Training GPU activity | Resident step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 / 12 / 16 | 192 / 24 | 12.31 s | 15.15 s | 2.57 s | 96.4% | 708 ms |
+| 2 / 12 / 16 | 192 / 24 | 8.89 s | 11.68 s | 2.50 s | 94.4% / 93.3% | 499 ms |
+| 2 / 24 / 16 | 384 / 48 | 13.90 s | 16.67 s | 2.53 s | 94.8% / 95.6% | 770 ms |
+| 2 / 24 / 8 | 192 / 24 | 7.15 s | 9.96 s | 2.60 s | 94.5% / 93.7% | Not repeated |
+
+At equal patch counts, batch 24 cut training plus validation time by 42%
+and full epoch time by 34% (1.52x throughput). The one weight save per
+epoch continued to take about 2.5-2.6 s, roughly a quarter of the fastest
+epoch. In the matched-patch batch-24 arm, Grain adapter wait peaked at
+1.73 ms, and Keras input wait including staging submission totaled 0.25 s
+across two warm epochs.
+
+With the same 12 patches per GPU and already-staged inputs, the resident
+batch-24 step still took about 62 ms (8.7%) more than the single-GPU step.
+This remaining difference is in the compiled step and its dispatch or
+synchronization, not a Grain wait or per-step input transfer. Both GPUs
+were comparably busy; utilization alone cannot separate collective
+communication, kernel execution, and other synchronization.
+
+Final sampled validation Dice was 0.699, 0.700, 0.710, and 0.462 in table
+order. The equal-patch batch-24 arm applied only 31 updates over the run,
+versus 62 in each batch-12 arm. This compares throughput, not time to
+equivalent validation quality. A longer run scored on the same held-out
+images is needed for that comparison.
