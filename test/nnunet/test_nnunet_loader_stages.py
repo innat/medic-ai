@@ -6,6 +6,7 @@ from weakref import ref
 import numpy as np
 import pytest
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_drive_distributed import summarize_warm_input
 from benchmarks.trainer_benchmark.nnunet.nnunet_fit_batches import probe_jax_steps
 from benchmarks.trainer_benchmark.nnunet.nnunet_loader_stages import (
     LoaderStageProbe,
@@ -108,6 +109,36 @@ def test_unused_keras_probe_batch_does_not_retain_a_host_array():
     gc.collect()
     assert weak_image() is None
     assert not probe._produced
+
+
+def test_native_batch_augmentation_and_consumer_stall_are_counted_separately():
+    now = 0
+    probe = LoaderStageProbe(clock=lambda: now)
+
+    def duration(seconds):
+        nonlocal now
+        now += seconds
+
+    augment = probe._producer_stage(
+        "native_2d_augmentation_seconds", lambda: duration(7), patch=False
+    )
+
+    def sample(dataset, index, *, seed):
+        augment()
+        duration(2)
+        return np.zeros((2, 2)), None
+
+    prefetched = probe._producer(sample)(None, 0, seed=13)
+    adapter = probe._adapter(lambda: iter([prefetched]))()
+    with probe.input_read() as read:
+        next(adapter)
+    producer = read["adapter_reads"][0]["producer"]
+    assert producer["batch_assembly_seconds"] == 2
+    summaries = summarize_warm_input([{"loader_reads": [read], "input_wait_seconds": 0}])
+    assert summaries["batch_producer"]["max_seconds"] == 9
+    assert summaries["native_2d_augmentation"]["max_seconds"] == 7
+    assert summaries["grain_adapter_wait"]["max_seconds"] == 0
+    assert summaries["transfer_submission"]["samples"] == 0
 
 
 @pytest.mark.parametrize("mode", ["async", "aug-ready", "substage-ready"])

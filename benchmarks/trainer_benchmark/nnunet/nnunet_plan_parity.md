@@ -636,3 +636,13 @@ versus 1.13011 on one GPU), with 22 optimizer updates in both arms.
 Per-device scaling doubled throughput on this short sample while
 processing twice as many patches per epoch; its 23 updates and larger
 batch are a different training recipe, not a time-to-quality comparison.
+Final foreground Dice on sampled validation patches was 0.4095 on one
+GPU, 0.4098 with fixed global batch on two GPUs, and 0.4143 with global
+batch 24. The short run did not measure full-image validation Dice.
+
+Training and validation each used four Grain reader threads per host,
+not per GPU. The initial run did not isolate input wait or batch
+production from epoch time. The follow-up profiles both, including native
+2D batch augmentation, and compares two, four, and eight training reader
+threads at global batch 24. These timings can overlap; producer time,
+consumer wait, and device transfer submission time are not additive.

@@ -67,6 +67,7 @@ class LoaderStageProbe:
                 - start
                 - sum(p["patch_seconds"] for p in row["patches"])
                 - row.get("target_pyramid_seconds", 0.0)
+                - row.get("native_2d_augmentation_seconds", 0.0)
             )
             image = batch[0]
             # Do not hold on to large arrays, including probes Keras never trains on.
@@ -246,6 +247,7 @@ class LoaderStageProbe:
         from medicai.trainers.nnunet.sampling import dataset as sampling
         from medicai.trainers.nnunet.sampling.dataset import nnUNetDataset
         from medicai.trainers.nnunet.transforms.augmentation import AugmentationPipeline
+        from medicai.trainers.nnunet.transforms.native_2d_batch import Native2DBatchAugmentor
         from medicai.transforms import Compose
 
         with ExitStack() as hooks:
@@ -277,6 +279,17 @@ class LoaderStageProbe:
                     AugmentationPipeline,
                     "__call__",
                     self._augmentation(AugmentationPipeline.__call__),
+                )
+            )
+            hooks.enter_context(
+                patch.object(
+                    Native2DBatchAugmentor,
+                    "__call__",
+                    self._producer_stage(
+                        "native_2d_augmentation_seconds",
+                        Native2DBatchAugmentor.__call__,
+                        patch=False,
+                    ),
                 )
             )
             hooks.enter_context(patch.object(Compose, "__call__", self._compose(Compose.__call__)))
@@ -346,6 +359,9 @@ def summarize_producers(producers: list[dict]) -> dict:
         "augmented_patches": len(augmented),
         "numpy_conversion_calls": sum(patch.get("numpy_conversion_calls", 0) for patch in patches),
         "batch_assembly_seconds": sum(batch["batch_assembly_seconds"] for batch in producers),
+        "native_2d_augmentation_seconds": sum(
+            batch.get("native_2d_augmentation_seconds", 0.0) for batch in producers
+        ),
         "target_pyramid_seconds": sum(
             batch.get("target_pyramid_seconds", 0) for batch in producers
         ),

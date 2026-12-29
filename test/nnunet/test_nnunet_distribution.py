@@ -44,32 +44,42 @@ class ObserveFit(keras.callbacks.Callback):
         ]
 
 
-def make_pipeline(root, monkeypatch):
+def make_pipeline(root, monkeypatch, spatial_dims):
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 1)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
     cases = []
     rng = np.random.default_rng(17)
+    configuration = "2d" if spatial_dims == 2 else "3d_fullres"
+    layout = "HW" if spatial_dims == 2 else "DHW"
     for index in range(3):
-        mask = np.zeros((24, 28), dtype=np.int16)
-        mask[5:15, 4 + index : 13 + index] = 1
-        mask[: 4 + index, :6] = 2
+        shape = (24, 28) if spatial_dims == 2 else (16, 16, 16)
+        mask = np.zeros(shape, dtype=np.int16)
+        mask[..., 5:15, 4 + index : 13 + index] = 1
+        mask[..., : 4 + index, :6] = 2
+        if spatial_dims == 3:
+            mask[:2] = 0
+            mask[-2:] = 0
         image_path, label_path = root / f"image_{index}.npy", root / f"label_{index}.npy"
         np.save(image_path, rng.normal(size=mask.shape).astype(np.float32) + mask)
         np.save(label_path, mask)
-        cases.append(CaseRecord(f"case_{index}", image_path, label_path))
+        cases.append(
+            CaseRecord(f"case_{index}", image_path, label_path, spacing=(1.0,) * spatial_dims)
+        )
     pipeline = nnUNetPipeline(root)
     DatasetManifest(
         TaskSpec("binary", ["MRI"], {"background": 0, "object": 1}, ignore_class_ids=[2]),
         cases,
-        spatial_dims=2,
-        input_layout="HW",
+        spatial_dims=spatial_dims,
+        input_layout=layout,
     ).to_json(pipeline.manifest_file)
     plan = pipeline.plan()
-    plan.plan_2d.base_filters = 4
-    plan.plan_2d.max_filters = 8
-    plan.plan_2d.batch_size = 2
+    network = plan.get_configuration(configuration)
+    network.base_filters = 4
+    network.max_filters = 8
+    network.batch_size = 2
+    plan.selected_configuration = configuration
     plan.to_json(pipeline.plan_path)
-    pipeline.preprocess(num_workers=1)
+    pipeline.preprocess(configurations=configuration, num_workers=1)
     return pipeline
 
 
@@ -92,14 +102,15 @@ def test_global_and_per_device_batches_use_equal_shards():
 
 
 @pytest.mark.integration
-def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("spatial_dims", [2, 3], ids=["native-2d", "native-3d"])
+def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial_dims):
     if keras.config.backend() != "jax":
         pytest.skip("nnU-Net data-parallel training currently requires JAX.")
     devices = keras.distribution.list_devices()
     if len(devices) < 2:
         pytest.skip("Two JAX devices are required, including virtual CPU devices.")
     pytest.importorskip("grain")
-    pipeline = make_pipeline(tmp_path, monkeypatch)
+    pipeline = make_pipeline(tmp_path, monkeypatch, spatial_dims)
     cv = CrossValidationConfig(n_folds=3)
     fit = dict(cross_validation=cv, epochs=2, resume=True, verbose=0)
     distribution = keras.distribution.DataParallel(devices=devices[:2])
@@ -128,7 +139,8 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch):
     assert metadata["batch_size"] == 4
     assert metadata["distribution"]["per_device_batch_size"] == 2
     assert metadata["distribution"]["devices"] == devices[:2]
-    assert nnUNetPlan.from_json(pipeline.plan_path).plan_2d.batch_size == 2
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    assert plan.get_configuration(plan.selected_configuration).batch_size == 2
 
     reopened = nnUNetPipeline(tmp_path)
     with distribution.scope():
