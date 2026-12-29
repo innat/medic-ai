@@ -19,6 +19,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Isolate DRIVE batch-13 loader, training, and validation capacity on JAX. All completed, including validation after training at 10.60 GiB sampled peak. The original full `fit()` failure remains unresolved; keep the production estimate.
 - [x] Reproduce the DRIVE batch-13 `fit()` OOM on frozen batches without live sampling or augmentation. Loss synchronization located the failure on the first compiled training step; the exact allocation remains unidentified.
 - [x] Test whether disabling model-step JIT or reducing Grain reader concurrency and prefetch prevents the DRIVE batch-13 OOM. Neither change prevented it; the batch-12 control passed.
+- [x] Retest DRIVE with Keras Nightly and compare a plain UNet with Grain on TensorFlow, Torch, and JAX. Nightly reproduced the DRIVE OOM; the plain model passed batch 13 on all three backends.
 
 ### Preprocessing And Patch Loading
 

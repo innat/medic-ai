@@ -590,3 +590,26 @@ mixed-FP16 SGD at the same `512 x 512` patch and batch sizes. Compare
 TensorFlow, JAX, and Torch with model JIT disabled, plus JAX with model
 JIT enabled. The regular UNet has a different topology, a single output,
 and no nnU-Net augmentation; a pass does not prove the ResEnc M fit should fit.
+
+The matched DRIVE run with Keras Nightly `3.17.0.dev2026122904` and JAX
+`0.12.1` used the same preprocessed cache as the stable run. Batch 12
+passed (11.52 GiB sampled peak), and batch 13 failed on the first step
+with the same 7.05 GiB allocation request in `jit_train_step`.
+
+All eight plain UNet arms on a single 15 GiB T4 completed three optimizer
+updates. They used Keras `3.16.0`, Grain `0.2.18`, and the same
+14.34-million-parameter model. Values are sampled device usage in GiB,
+including allocator reservations:
+
+| Backend | Model JIT | Batch 12 | Batch 13 |
+| --- | --- | ---: | ---: |
+| TensorFlow 2.21.0 | Off | 4.57 | 8.57 |
+| Torch 2.11.0+cu130 | Off | 6.96 | 7.49 |
+| JAX 0.12.1 | Off | 11.49 | 11.49 |
+| JAX 0.12.1 | On | 4.57 | 7.07 |
+
+Grain and the input dimensions are not sufficient to reproduce the OOM.
+This is not a cross-backend test of the original ResEnc M graph, loss,
+deep-supervision targets, or full fit lifecycle. The short runs are
+capacity checks, not throughput comparisons. Keep DRIVE ResEnc M at
+batch 12.
