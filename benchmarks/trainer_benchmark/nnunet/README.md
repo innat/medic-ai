@@ -63,6 +63,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_paired_acdc.py` | Compare native 2D and 3D plans and small multiclass fits on the same patient-grouped ACDC split. |
 | `nnunet_acdc_long_fold.py` | Run a longer paired 3D ACDC fold with the same source files and patient split. Run MedicAI `start` and `resume` in separate processes using the same scratch cache; record held-out scores, resumed state, epoch timings, and sampled VRAM. |
+| `nnunet_acdc_frozen_fit.py` | Capture two unaugmented ACDC training batches containing all foreground classes, then replay the same input and deep-supervision targets through both native training steps at a fixed learning rate. Record per-class Dice, prediction counts, and updates. |
 | `nnunet_resident_step.py` | Measure synchronized forward and update time with matched patches already on the accelerator. |
 | `nnunet_matched_backend.py` | Compare the same MedicAI network, inputs, and objective across Keras backends. |
 | `nnunet_backend_training.py` | Compare backend training using live Grain or prebuilt batches; can isolate Keras version effects. |

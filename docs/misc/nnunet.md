@@ -166,6 +166,14 @@ the cause; compare class exposure, matched training batches, and early
 optimizer updates before drawing a conclusion. Epoch timings include
 validation and use each engine's own timing boundary.
 
+The follow-up frozen-batch benchmark uses two unaugmented training batches
+with RV, myocardium, and LV present. Both engines repeat identical arrays
+and deep-supervision targets at a fixed learning rate. Class overlaps,
+prediction volumes, and optimizer updates are recorded from initialization
+through 128 steps. This removes preprocessing and sampling differences
+from the fit comparison, but keeps each engine's architecture,
+initialization, and native mixed-precision training math.
+
 A shared-logit ACDC replay produced identical source-space masks and
 geometry for ten resampled volumes. Two individual probability values
 exceeded the `1e-5` comparison tolerance, without changing any mask voxel.
