@@ -646,3 +646,38 @@ production from epoch time. The follow-up profiles both, including native
 2D batch augmentation, and compares two, four, and eight training reader
 threads at global batch 24. These timings can overlap; producer time,
 consumer wait, and device transfer submission time are not additive.
+
+#### Warm Loader Profile
+
+The follow-up ran four epochs of 16 training and two validation batches
+per arm, measuring epochs three and four. The host exposed four logical
+CPUs. Validation used four Grain readers throughout; both streams used a
+prefetch buffer setting of 500. All five distribution tests passed on
+two T4s, including exact model and optimizer restoration in both native
+2D and native 3D.
+
+| Devices / global batch | Training readers | Warm epoch | Training patches/s | Final patch validation Dice | Input wait p95 / max | Peak host RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| One T4 / 12 | 4 | 16.02 s | 11.99 | 0.6990 | 16.98 / 27.80 ms | 8.86 GiB |
+| Two T4s / 12 | 4 | 11.45 s | 16.76 | 0.6985 | 22.42 / 39.09 ms | 9.42 GiB |
+| Two T4s / 24 | 2 | 18.68 s | 20.56 | 0.7106 | 24.74 / 38.91 ms | 12.89 GiB |
+| Two T4s / 24 | 4 | 18.02 s | 21.31 | 0.7099 | 26.05 / 40.91 ms | 13.34 GiB |
+| Two T4s / 24 | 8 | 17.86 s | 21.51 | 0.7114 | 21.03 / 29.65 ms | 15.75 GiB |
+
+At batch 24 with four readers, Grain's adapter wait peaked at 1.55 ms
+across 31 observed adapter reads. The broader Keras input timing includes
+device-staging submission and totaled 0.45 s across 32 training steps and
+about 29 s of training wall time. Batch production itself peaked at
+6.77 s in a worker but overlapped training. It did not translate to a
+6.77 s training stall. These host timers do not isolate GPU compute or
+collective communication. The warm training portion averaged 8.41 s at
+global batch 12 and 14.49 s at global batch 24 with four readers, accounting
+for most of the epoch difference.
+
+Eight readers added about 1% throughput over four, with 2.41 GiB more
+peak process RSS. That does not justify increasing the default for this
+workload. Batch 24 processed twice as many patches per epoch as batch 12;
+the slightly higher patch Dice does not establish a time-to-quality gain.
+A fixed patch-budget fit (16 steps at batch 12 versus eight at batch 24)
+would directly test the wall-time tradeoff, but runs fewer optimizer
+updates at batch 24 and should still report held-out Dice separately.
