@@ -499,3 +499,24 @@ optimizer state resident when switching to validation. Synchronize every
 step and write the result, sampled memory, and active stage even if a CUDA
 call raises. These are capacity probes; a passing isolated arm alone
 does not reproduce asynchronous `fit()` behavior or prove that batch 13 fits.
+
+All seven stages completed on one 15 GiB T4, including the batch-12
+controls. The loader stages showed no increase over the 0.54 GiB device
+baseline. The isolated batch-13 train and validation arms reused exactly
+the same frozen batches as the combined arm. Each train arm completed eight
+optimizer updates; validation completed two steps without updating weights.
+
+| Workload | Peak sampled VRAM | Peak host RSS |
+| --- | ---: | ---: |
+| Batch 13 augmented loader | 0.54 GiB | 4.17 GiB |
+| Batch 13 train on frozen batch | 10.60 GiB | 3.67 GiB |
+| Batch 13 validation alone | 4.57 GiB | 2.85 GiB |
+| Batch 13 validation after training | 10.60 GiB | 3.71 GiB |
+| Batch 12 validation after training | 10.60 GiB | 3.69 GiB |
+
+No isolated stage reproduced the full `fit()` OOM at batch 13. The
+diagnostic repeats a single frozen batch and synchronizes every model step;
+it does not reproduce live Grain, Keras `fit()` scheduling, or the original
+multi-epoch callback lifecycle. Keep batch 12 on this workload. If pursuing
+the OOM, compare full `fit()` on frozen batches versus live Grain, then
+change synchronization or callbacks one at a time.

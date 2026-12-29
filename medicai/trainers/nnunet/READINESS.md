@@ -16,6 +16,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
 - [x] Measure native DRIVE and anisotropic ACDC plain and ResEnc M fits on one T4. The larger DRIVE ResEnc M batch admitted by the final-head estimate failed with GPU OOM; retain the production estimate.
 - [x] Confirm upstream selects the larger DRIVE ResEnc M batch and fits it on one T4: batch 13 completed three short epochs with 12.08 GiB of sampled peak device use.
+- [x] Isolate DRIVE batch-13 loader, training, and validation capacity on JAX. All completed, including validation after training at 10.60 GiB sampled peak. The original full `fit()` failure remains unresolved; keep the production estimate.
 
 ### Preprocessing And Patch Loading
 
