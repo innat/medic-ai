@@ -4,7 +4,8 @@ import argparse
 import json
 import os
 import shutil
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 from itertools import repeat
 from pathlib import Path
 from statistics import median
@@ -89,7 +90,7 @@ def summarize_utilization(samples: list[tuple[float, int, int]], phases: list[di
     }
 
 
-def profile_resident_steps(model: keras.Model, batch, steps: int) -> dict:
+def profile_resident_steps(model: keras.Model, batch, steps: int, *, trace=nullcontext) -> dict:
     """Replay the fit's compiled Keras step on an already staged batch, after fit."""
     # Fit's JAX train function donates state. Copy the buffers so model weights
     # and optimizer state saved by the real fit remain intact.
@@ -115,13 +116,14 @@ def profile_resident_steps(model: keras.Model, batch, steps: int) -> dict:
     for _ in range(2):
         _, state = model.train_function(state, batches)
     trials = []
-    for _ in range(2):
+    for trial in range(2):
         before = completed_updates()
-        started = perf_counter()
-        for _ in range(steps):
-            _, state = model.train_function(state, batches)
-        updates = completed_updates() - before
-        stopped = perf_counter()
+        with trace() if trial == 0 else nullcontext():
+            started = perf_counter()
+            for _ in range(steps):
+                _, state = model.train_function(state, batches)
+            updates = completed_updates() - before
+            stopped = perf_counter()
         if updates < 1:
             raise RuntimeError("No updates applied in the resident control.")
         trials.append(
@@ -391,6 +393,11 @@ def run(args: argparse.Namespace) -> None:
             if args.resident_steps:
                 if observer.resident_batch is None:
                     raise RuntimeError("No device-staged fit batch was captured.")
+                trace = nullcontext
+                if args.resident_nvtx:
+                    import nvtx
+
+                    trace = partial(nvtx.annotate, "resident_trial", domain="medicai")
                 with ExitStack() as control:
                     report["resident_memory"] = {}
                     for index, device in enumerate(devices):
@@ -403,7 +410,7 @@ def run(args: argparse.Namespace) -> None:
                             )
                         )
                     report["resident"] = profile_resident_steps(
-                        observer.model, observer.resident_batch, args.resident_steps
+                        observer.model, observer.resident_batch, args.resident_steps, trace=trace
                     )
         (path,) = pipeline.output_path.rglob("training_run.json")
         report["fit_configuration"] = json.loads(path.read_text(encoding="utf-8"))["run_metadata"]
@@ -526,6 +533,11 @@ def main() -> None:
     parser.add_argument(
         "--resident-steps", type=int, default=0, help="Steps in each device-resident replay trial."
     )
+    parser.add_argument(
+        "--resident-nvtx",
+        action="store_true",
+        help="Mark only the first warm resident trial for external CUDA tracing.",
+    )
     args = parser.parse_args()
     if (
         not 1 <= args.warmup_epochs < args.epochs
@@ -534,6 +546,8 @@ def main() -> None:
         parser.error("Use positive step and reader counts and at least one warm epoch.")
     if args.resident_steps < 0 or (args.resident_steps and not args.profile_loader):
         parser.error("Use a nonnegative replay step count; replay requires --profile-loader.")
+    if args.resident_nvtx and not args.resident_steps:
+        parser.error("The NVTX marker requires positive --resident-steps.")
     if args.score_epochs and (
         not args.resume or min(args.score_epochs) < 1 or max(args.score_epochs) > args.epochs
     ):

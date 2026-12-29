@@ -1,0 +1,60 @@
+import sqlite3
+
+import numpy as np
+import pytest
+
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_cache_audit import compare_case
+from benchmarks.trainer_benchmark.nnunet.nnunet_cuda_trace import summarize_trace
+
+pytestmark = pytest.mark.unit
+
+
+def test_cache_audit_compares_only_corresponding_voxels():
+    labels = np.arange(4, dtype=np.int16).reshape(1, 2, 2)
+    image = labels[..., None].astype(np.float32)
+    geometry = dict(
+        shape=[1, 2, 2],
+        source_shape=[1, 2, 2],
+        bbox=[[0, 1], [0, 2], [0, 2]],
+        axes=[0, 1, 2],
+        spacing=[3, 1, 1],
+    )
+    left = (image, labels, geometry)
+    right = (image + 1, np.where(labels == 0, -1, labels), dict(geometry))
+    matched = compare_case(left, right)
+    assert matched["same_grid"] and matched["foreground_image_mae"] == 1.0
+    assert matched["categorical_agreement"] == 1.0
+    assert matched["outside_label_voxels"] == {"medicai": 0, "upstream": 1}
+    assert matched["label_dice"] == {"RV": 1.0, "MYO": 1.0, "LV": 1.0}
+    right[-1]["bbox"] = [[1, 2], [0, 2], [0, 2]]
+    unmatched = compare_case(left, right)
+    assert not unmatched["same_grid"] and "image_mae" not in unmatched
+
+
+def test_cuda_trace_does_not_double_count_overlap_between_streams(tmp_path):
+    path = tmp_path / "profile.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE StringIds(id INT, value TEXT)")
+        connection.executemany(
+            "INSERT INTO StringIds VALUES (?, ?)", [(0, "conv"), (1, "ncclDevKernel")]
+        )
+        connection.execute(
+            "CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(deviceId INT, start INT, end INT, demangledName INT)"
+        )
+        connection.executemany(
+            "INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?, ?, ?, ?)",
+            [
+                (0, 0, 5_000_000, 0),
+                (0, 3_000_000, 7_000_000, 1),
+                (0, 6_000_000, 8_000_000, 1),
+                (1, 0, 8_000_000, 0),
+            ],
+        )
+    report = summarize_trace(path)["devices"]
+    assert report["0"] == {
+        "kernels": {"nccl": 2, "other": 1},
+        "active_ms": {"nccl": 5.0, "other": 5.0},
+        "both_active_ms": 2.0,
+        "kernel_span_ms": 8.0,
+    }
+    assert report["1"]["active_ms"] == {"nccl": 0.0, "other": 8.0}
