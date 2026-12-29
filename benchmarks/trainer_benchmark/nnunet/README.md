@@ -49,11 +49,13 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_mirror_scaling.py` | Compare one versus eight mirror views using upstream and MedicAI on the same preprocessed BraTS volume and eight-tile grid. |
 | `nnunet_upstream_stitch_profile.py` | Time native upstream no-TTA prediction and replay frozen resident tile scores through the same stitcher. |
 | `nnunet_acdc_export_replay.py` | Freeze one upstream ACDC fold's held-out multiclass logits and replay export and patient-disjoint cleanup. |
+| `nnunet_acdc_logit_precision.py` | Use archived ACDC logits to separate interpolation errors from softmax and compare a high-precision reference grid. |
 | `nnunet_keras_stitching.py` | Benchmark-only compiled Keras loop for full-volume FP32 blending; used by the trained inference runner. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_planner_fit_memory.py` | Compare sampled GPU memory for current and final-head-estimate boundary plans, using real deep-supervision training steps on resident synthetic inputs. |
 | `nnunet_real_planner_memory.py` | Sweep real ACDC and native DRIVE fingerprints for patch/batch changes, then profile isolated fits on the selected real-data plans. |
 | `nnunet_drive_upstream.py` | Plan the same losslessly staged DRIVE training images in upstream and measure a short native ResEnc M fit on its selected batch. |
+| `nnunet_drive_memory_stages.py` | Freeze real DRIVE patches and profile loader, model training, validation, and validation after training in separate JAX processes. |
 | `nnunet_planner_full_fit.py` | Test the same boundary plans through shared volumetric caches, Grain, default augmentation, and `pipeline.fit()`; isolate loader-only RSS. |
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_paired_acdc.py` | Compare native 2D and 3D plans and small multiclass fits on the same patient-grouped ACDC split. |

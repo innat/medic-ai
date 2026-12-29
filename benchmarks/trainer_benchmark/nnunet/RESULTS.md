@@ -697,6 +697,24 @@ a maximum difference of `1.54e-5` and no changed hard-label voxels. The new
 logits, source references, and geometry were archived for targeted replay;
 do not loosen the tolerance before investigating the resampling difference.
 
+`nnunet_acdc_logit_precision.py` ran the native resampler and the MedicAI
+JAX CPU path in separate processes on all ten archived inputs. It reproduced
+all 55 probability outliers without involving NIfTI writing. The maximum
+pre-softmax logit error was `1.06e-4`. Holding the resampled logits fixed
+changed softmax scores by at most `2.38e-7`; holding softmax fixed reproduced
+the `1.54e-5` maximum probability discrepancy. An independent FP64
+half-pixel linear grid, with edge extension and nearest on the coarse axis,
+matched the upstream FP32 logits exactly in each case. This isolates the
+difference to MedicAI's in-plane resize numerics, not softmax or geometry.
+The strict tolerance and the production resampler remain unchanged.
+
+A benchmark-only Keras candidate computes half-pixel coordinate fractions
+as integers before converting blend weights to FP32. On the same ten cases,
+it removed all 55 outliers: maximum probability error was `3.58e-7`,
+maximum logit error was `1.91e-6`, and no hard-label voxels changed. This
+is stage-level evidence on JAX CPU. Check full exports and other geometry
+paths before changing the production resampler.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

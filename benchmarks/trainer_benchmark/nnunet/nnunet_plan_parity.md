@@ -488,3 +488,14 @@ batch-13 arm failed. This establishes that the upstream plan fits on the
 tested GPU, not that the two runtimes allocate memory the same way. The
 fits used separate sessions and native training paths. Keep the current
 MedicAI planning estimate.
+
+The follow-up `nnunet_drive_memory_stages.py` keeps the `512 x 512` patch
+and deep supervision and compares batch 12 and 13. `prepare` builds the
+shared DRIVE cache. `loader` reads real augmented training batches and
+unaugmented validation batches, then freezes one of each. The `train`,
+`validation`, and `train_then_validation` stages consume these snapshots
+without a Grain iterator. The combined stage keeps the compiled model and
+optimizer state resident when switching to validation. Synchronize every
+step and write the result, sampled memory, and active stage even if a CUDA
+call raises. These are capacity probes; a passing isolated arm alone
+does not reproduce asynchronous `fit()` behavior or prove that batch 13 fits.

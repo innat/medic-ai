@@ -49,7 +49,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
 - [x] Retain all tied largest components and verify the tie case locally in 2D/3D. A fresh ACDC fold matched all four class-wise replay masks, with no ties in those real masks.
-- [ ] Investigate ACDC probability resampling on archived logits. The fresh fold matched all ten hard masks and geometries, but 55 probability values exceeded `1e-5` (maximum `1.54e-5`).
+- [x] Isolate the ACDC probability discrepancy on all ten archived inputs. The FP64 half-pixel reference reproduced upstream logits exactly; softmax alone differed by at most `2.38e-7`.
+- [ ] Close the `1e-5` ACDC probability gate without changing geometry or mask parity. A benchmark-only integer-coordinate blend passed all ten archived cases (`3.58e-7` maximum probability error); verify full exports and other geometries before adopting it.
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
 - [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
