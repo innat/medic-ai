@@ -828,6 +828,38 @@ permutations and unmasked MR z-score normalization. This audit compared
 the computed fingerprints and plan choices; it did not compare voxel-level
 preprocessing output or establish quality parity.
 
+#### ACDC Longer Fold And Frozen Fit
+
+After eight epochs of 64 steps, the same patient-grouped `3d_fullres`
+validation fold had mean foreground Dice of 0.224 in MedicAI and 0.692
+upstream. MedicAI recovered LV (0.671), but RV and myocardium were both
+zero. Upstream scored 0.590, 0.674, and 0.813 on RV, myocardium, and LV.
+
+The frozen replay removed online sampling and augmentation. Both engines
+alternated the same two checksummed training batches (`20 x 256 x 224`,
+batch size 2) with identical deep-supervision targets and fixed LR 0.01.
+All three foreground classes were present in both batches. These Dice
+scores are on the replayed **training** patches, not held-out volumes.
+
+| Engine | Updates at step 128 | RV Dice | Myocardium Dice | LV Dice |
+| --- | ---: | ---: | ---: | ---: |
+| MedicAI / JAX | 125 | 0.000 | 0.000 | 0.712 |
+| Upstream / PyTorch | 128 | 0.000 | 0.000 | 0.003 |
+
+Both engines predicted only background at step 32. The two-batch replay
+therefore shows that collapse can occur without online augmentation, but
+does not reproduce upstream's lead on held-out cases or identify the cause
+of the gap. Initialization was seeded separately, not weight-matched.
+The native networks, mixed-precision behavior, and optimizer update counts
+were not held equal. Raw loss values also differ by the Dice-loss convention
+(`1 - Dice` versus `-Dice`).
+
+Next, replay a larger shared stream that covers all training patients and
+matches the long-fold schedule. Measure per-class patch Dice and score the
+same held-out volumes. If upstream's lead persists, compare initial
+weights and logits and control for mixed precision and optimizer updates
+before changing the default training recipe.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
