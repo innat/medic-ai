@@ -56,6 +56,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_real_planner_memory.py` | Sweep real ACDC and native DRIVE fingerprints for patch/batch changes, then profile isolated fits on the selected real-data plans. |
 | `nnunet_drive_upstream.py` | Plan the same losslessly staged DRIVE training images in upstream and measure a short native ResEnc M fit on its selected batch. |
 | `nnunet_drive_memory_stages.py` | Freeze real DRIVE patches and profile loader, model training, validation, and validation after training in separate JAX processes. |
+| `nnunet_drive_fit_replay.py` | Compare live and frozen Grain streams under the same full DRIVE fit, with and without per-batch synchronization. |
 | `nnunet_planner_full_fit.py` | Test the same boundary plans through shared volumetric caches, Grain, default augmentation, and `pipeline.fit()`; isolate loader-only RSS. |
 | `nnunet_paired_brats.py` | Compare upstream and MedicAI on bounded matched BraTS folds; common fixture, timing, and provenance utilities. |
 | `nnunet_paired_acdc.py` | Compare native 2D and 3D plans and small multiclass fits on the same patient-grouped ACDC split. |

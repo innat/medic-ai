@@ -1,0 +1,77 @@
+import json
+from argparse import Namespace
+
+import keras
+import numpy as np
+import pytest
+
+from benchmarks.trainer_benchmark.nnunet import nnunet_drive_fit_replay as benchmark
+from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(keras.config.backend() != "jax", reason="The DRIVE fit probe is JAX-only.")
+def test_frozen_fit_replays_the_live_grain_epoch_sequence(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    root = tmp_path / "run"
+    setup = nnUNetPipeline(root)
+    cases = []
+    rng = np.random.default_rng(17)
+    for index in range(4):
+        label = np.zeros((24, 28), dtype=np.uint8)
+        label[6:15, 4 + index : 13 + index] = 1
+        image = rng.normal(size=(24, 28)).astype(np.float32) + label
+        path = tmp_path / f"image_{index}.npy"
+        mask = tmp_path / f"mask_{index}.npy"
+        np.save(path, image)
+        np.save(mask, label)
+        cases.append(CaseRecord(f"case_{index}", path, mask))
+    manifest = DatasetManifest(
+        TaskSpec("binary", ["MRI"], {"background": 0, "object": 1}),
+        cases,
+        spatial_dims=2,
+        input_layout="HW",
+    )
+    manifest.to_json(setup.manifest_file)
+    plan = setup.plan()
+    plan.plan_2d.base_filters = 4
+    plan.plan_2d.max_filters = 8
+    plan.plan_2d.batch_size = 2
+    plan.to_json(setup.plan_path)
+    setup.preprocess(num_workers=1)
+    fixture = {"split": {"n_folds": 2}, "cache_sha256": {"smoke": "fixture"}}
+
+    def open_smoke(_work, _batch):
+        pipeline = nnUNetPipeline(root)
+        pipeline.set_configuration("2d")
+        return pipeline, fixture
+
+    monkeypatch.setattr(benchmark, "open_drive", open_smoke)
+    reports = {}
+    for stage in ("freeze", "live", "frozen_sync"):
+        output = tmp_path / f"{stage}.json"
+        benchmark.run(
+            Namespace(
+                stage=stage,
+                work=root,
+                output=output,
+                device="cpu",
+                batch=2,
+                steps=2,
+                epochs=2,
+                validation_steps=1,
+            )
+        )
+        reports[stage] = json.loads(output.read_text(encoding="utf-8"))
+
+    frozen = reports["freeze"]["protocol"]["batches"]
+    assert len(frozen["train"]) == 4
+    assert len({row["sha256"] for row in frozen["train"]}) == 4
+    for stage in ("live", "frozen_sync"):
+        assert [row["optimizer_updates"] for row in reports[stage]["epochs"]] == [2, 2]
+    for metric in ("loss", "val_loss"):
+        np.testing.assert_allclose(
+            [row[metric] for row in reports["live"]["epochs"]],
+            [row[metric] for row in reports["frozen_sync"]["epochs"]],
+            atol=1e-6,
+        )

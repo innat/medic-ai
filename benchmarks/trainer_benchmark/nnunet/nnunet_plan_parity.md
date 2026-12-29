@@ -520,3 +520,20 @@ it does not reproduce live Grain, Keras `fit()` scheduling, or the original
 multi-epoch callback lifecycle. Keep batch 12 on this workload. If pursuing
 the OOM, compare full `fit()` on frozen batches versus live Grain, then
 change synchronization or callbacks one at a time.
+
+The `nnunet_drive_fit_replay.py` follow-up captures the production fold's
+full three-epoch stream (`freeze`): 24 augmented training batches and two
+validation batches. The frozen arms verify the cache, split, and file
+hashes before replaying them in order through a Grain `IterDataset` with
+four readers. This keeps the Keras adapter, model, schedule, checkpointing,
+and epoch lengths unchanged; the replay replaces live patch generation
+with reads of the same configured input sequence. It can change loader
+timing, so differences are not proof of a GPU allocation inside augmentation.
+
+Run `live`, `frozen`, `live_sync`, and `frozen_sync` for batch 13 in fresh
+processes, plus a batch-12 `live` control. The sync arms read the scalar
+loss after each training and validation batch; the other arms do not add
+this synchronization. Each report records the last callback stage,
+completed epochs and updates, and sampled memory even if a CUDA call raises.
+The reported event locates where the failure surfaced, which need not be
+where an asynchronous allocation was requested.
