@@ -129,6 +129,13 @@ device use was 2.28 GiB upstream versus 4.57 GiB for MedicAI JAX. Different
 checkpoints, final downsampling strides, and accumulation policies limit
 what this comparison can attribute to the backend.
 
+Twelve additional warm pairs on the same BraTS fixture measured **7.92 s**
+for MedicAI JAX and **7.71 s** for upstream with mirrors. Post-volume GPU
+memory remained flat across all 24 observations for each engine (4.57 GiB
+and 0.72 GiB, respectively). The isolated upstream no-TTA stitch replay
+took about **54 ms**, including tile handling and result return, compared
+with **0.95 s** for its native no-TTA pass.
+
 On anisotropic ACDC MRI, both implementations chose the same recorded 2D
 and 3D plan settings and scored all ten holdout frames per configuration
 after the benchmark fixture reconciled contradictory NIfTI headers. This
@@ -136,6 +143,13 @@ was one short epoch; it verified the workflow, not segmentation quality.
 In a separate CPU audit, both engines matched per-case spacing, cropped
 shape, and retained fraction on all 30 frames. Foreground intensity
 statistics were close, not exact; the native MRI sampling policies differ.
+
+A shared-logit ACDC replay produced identical source-space masks and
+geometry for ten resampled volumes. Two individual probability values
+exceeded the `1e-5` comparison tolerance, without changing any mask voxel.
+Learned cleanup agreed on selecting no rules. Explicit class-wise cleanup
+differed by two voxels on each of two held-out frames, so exact class-wise
+parity remains open.
 
 ## What to measure next
 

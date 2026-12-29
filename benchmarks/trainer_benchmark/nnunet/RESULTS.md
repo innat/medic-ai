@@ -647,6 +647,35 @@ Replay includes tile staging, score copies, stitching, and host output; it
 is not a pure blend-kernel timer. A separate trace fences on a single score
 per tile. These clocks do not add up to an uninstrumented native pass.
 
+The T4 regression and ACDC replay completed all five subprocesses. The
+three BraTS reports used the same case, input hash, and window starts.
+Both engines reproduced their own scores exactly in both TTA modes.
+
+| Warm BraTS window | No TTA | Eight mirror views | Sampled peak VRAM | Post-volume VRAM (24 observations) |
+| --- | ---: | ---: | ---: | ---: |
+| Upstream Torch | 1.003 s | 7.711 s | 2.37 GiB | 0.72 GiB, unchanged |
+| MedicAI JAX | 1.251 s | 7.916 s | 4.57 GiB | 4.57 GiB, unchanged |
+
+MedicAI JAX was 2.7% slower with mirrors and 24.7% slower without TTA on
+this repeat. Memory plateaued across the tested 24 warm volumes, not
+necessarily across different shapes or longer sessions. In the isolated
+upstream no-TTA diagnostic, the native window took 0.953 s, frozen tile
+replay took 0.054 s and reproduced exact FP16 scores, and the separately
+synchronized tile-ready trace took 0.914 s across eight tiles. Keep the
+existing production inference policy.
+
+All ten held-out ACDC volumes exercised resampling and produced identical
+source-space masks, shapes, and affines. Eight cases passed the `1e-5`
+probability tolerance outright. Two frames from one patient each had one
+probability value above tolerance (overall maximum `1.48e-5`, zero changed
+mask voxels). Both learners selected no cleanup rules from the six fit
+frames. Explicit class-wise cleanup passed on two of four replay frames;
+the other two, from the same patient as the probability outliers, differed
+by two mask voxels each without a geometry change. The cleanup comparison
+uses shared upstream masks, so the export discrepancies cannot cause those
+cleanup differences. Preserve the tolerance and investigate the component
+choices before signing off exact class-wise parity.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

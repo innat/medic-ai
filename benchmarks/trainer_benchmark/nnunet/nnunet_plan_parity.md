@@ -450,3 +450,22 @@ directories. Run each reported arm as `--fit-arm <arm> --work <path>
 capacity checks because neither estimate changed its workload. DRIVE tests
 the plain baseline and both ResEnc M batches. Compare measured GPU use, fit
 RSS, actual optimizer updates, and warm epoch timings before changing defaults.
+
+The real-data capacity run on a 15 GiB T4 completed four fits; the larger
+DRIVE ResEnc M batch failed. Each completed arm exercised the default
+augmentation path and completed optimizer updates in both warm epochs.
+
+| Dataset and plan | Patch | Batch | Peak sampled VRAM | Peak fit RSS | Median warm epoch |
+| --- | --- | ---: | ---: | ---: | ---: |
+| DRIVE plain | 640 x 640 | 2 | 4.58 GiB | 5.02 GiB | 3.59 s |
+| DRIVE ResEnc M current | 512 x 512 | 12 | 11.54 GiB | 7.28 GiB | 15.04 s |
+| DRIVE ResEnc M final-head estimate | 512 x 512 | 13 | OOM | Not recorded | Not recorded |
+| ACDC plain | 20 x 256 x 224 | 2 | 8.57 GiB | 5.21 GiB | 6.37 s |
+| ACDC ResEnc M | 20 x 256 x 224 | 3 | 11.52 GiB | 6.13 GiB | 11.62 s |
+
+The failed arm reported a 7.05 GiB allocation request from a JAX `where`
+executable, surfaced at epoch-end metric readback. That synchronization
+point alone does not identify the failing high-level operation. Neither
+ACDC arm crossed an estimate boundary. DRIVE demonstrates why a closer
+planning match does not establish fit capacity: keep the production
+activation estimate unchanged.

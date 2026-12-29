@@ -14,6 +14,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Measure resident-batch GPU fit memory for the larger plain-planner boundary patch and batch. Both fit on a 15 GiB T4 and completed eight measured updates with deep supervision.
 - [x] Verify the larger plain-planner boundary plans in synthetic full fits with Grain and the default augmentation recipe. The slice-based 2D and volumetric 3D candidates completed 24 updates each on one T4, with 5.44 and 3.50 GiB of sampled GPU headroom, respectively. This does not change the production estimate.
 - [ ] Broaden exact plan comparisons across real native 2D datasets, residual-encoder presets, and additional anisotropic and extreme 3D geometries. Check actual memory headroom separately from the planner's activation estimate.
+- [x] Measure native DRIVE and anisotropic ACDC plain and ResEnc M fits on one T4. The larger DRIVE ResEnc M batch admitted by the final-head estimate failed with GPU OOM; retain the production estimate.
 
 ### Preprocessing And Patch Loading
 
@@ -23,7 +24,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare experimental native 2D JAX batch augmentation against keyed per-patch augmentation on local CPU, including target parity, warm loader time, and host RAM.
 - [x] Verify native 2D batch augmentation on matched synthetic T4 fits (v2): lower warm epoch time in both recipes, with higher peak loader RSS and matching updates per epoch.
 - [x] Enable batch augmentation by default for native 2D JAX training. Keep volumetric and slice-based inputs on the per-patch path.
-- [ ] Measure the default native 2D batch augmentation path on representative real data.
+- [x] Measure the default native 2D batch augmentation path in real DRIVE fits on JAX with the plain and ResEnc M presets.
 - [x] Use all seven intensity stages and cubic image resampling by default. Remove the temporary public spatial-only and linear-resampling switches; retain comparison recipes in benchmarks.
 - [ ] Sign off the full default recipe on representative real workloads and across backends. Compare pre-warp crop margins, border behavior, and their effect on host memory.
 
@@ -46,7 +47,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
-- [ ] Extend real shared-artifact coverage to class-wise cleanup and export with anisotropic resampling.
+- [ ] Investigate remaining ACDC tolerances: all ten source-space masks and geometries matched, but two probability values exceeded `1e-5` and explicit class-wise cleanup differed by two voxels on each of two held-out frames.
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
 - [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
@@ -72,6 +73,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare host-backed and resident inputs through the same production tile predictor. The paired mirror run matched scores exactly and saved only 75 ms in Keras before counting preload time; keep the existing path.
 - [x] Separate score-ready execution from full FP32 readback in the production compiled predictor. All four BraTS arms preserved exact in-process scores; resident mirror execution took 6.42 s through the fence and only 0.11 s after it.
 - [x] Compare mirror scaling on the same BraTS volume, tile grid, and GPU against upstream and Keras Torch. MedicAI JAX was 5% slower than upstream with eight views; weights, final stride, and stitch precision were not matched.
+- [x] Verify a stable post-volume VRAM plateau across 24 synchronized BraTS predictions and isolate upstream no-TTA stitching by replaying frozen resident logits through its native path.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
