@@ -75,14 +75,17 @@ def test_balanced_capture_covers_each_training_frame_without_foreground_filterin
 
 
 @pytest.mark.unit
-def test_epoch_replay_shares_order_rate_and_reports_held_out_scores(tmp_path):
+@pytest.mark.parametrize("crossover", (False, True), ids=("repeat-bank", "successive-batches"))
+def test_epoch_replay_shares_order_rate_and_reports_held_out_scores(tmp_path, crossover):
     def make_batch(value):
         values = np.full((2, 2, 2, 2, 1), value, dtype=np.int32)
         return values.astype(np.float32), {"final": values}
 
     directory = tmp_path / "batches"
-    records = store_replay_batches([([str(i)], make_batch(i)) for i in range(3)], directory)
-    validation = store_replay_batches([(["val"], make_batch(3))], directory / "validation")
+    values = [0, 1, 2, 3, 2, 1, 2, 0, 3] if crossover else [0, 1, 2]
+    records = store_replay_batches([([str(i)], make_batch(i)) for i in values], directory)
+    validation_directory = tmp_path / "validation"
+    validation = store_replay_batches([(["val"], make_batch(3))], validation_directory)
     frozen = {
         "batches": records,
         "validation_batches": validation,
@@ -107,13 +110,25 @@ def test_epoch_replay_shares_order_rate_and_reports_held_out_scores(tmp_path):
         )
         report = {}
         args = Namespace(seed=1234, epochs=3, output=tmp_path / f"{name}.json")
-        replay_epochs(args, engine, directory, frozen, report)
+        order = [[0, 1, 2], [3, 4, 5], [6, 7, 8]] if crossover else None
+        replay_epochs(
+            args,
+            engine,
+            directory,
+            frozen,
+            report,
+            epoch_orders=order,
+            validation_directory=validation_directory,
+        )
         assert report["epochs"][-1]["updates"] == 9
         assert report["epochs"][-1]["validation_patches"]["LV"]["dice"] == 1.0
         assert report["held_out_scores"] == {"cases": {"val": 1.0}}
         assert rates == pytest.approx([0.01 * (1 - epoch / 3) ** 0.9 for epoch in range(3)])
-        assert all(sorted(trained[i : i + 3]) == [0, 1, 2] for i in (0, 3, 6))
-        assert [i for row in report["epochs"] for i in row["batch_order"]] == trained
+        if crossover:
+            assert trained == values
+        else:
+            assert all(sorted(trained[i : i + 3]) == values for i in (0, 3, 6))
+        assert [values[i] for row in report["epochs"] for i in row["batch_order"]] == trained
         return trained, rates
 
     assert run_replay("medicai") == run_replay("upstream")

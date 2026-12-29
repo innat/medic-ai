@@ -875,10 +875,22 @@ not a matched-initialization or matched-precision experiment. The result
 does not establish native-workflow quality parity or identify augmentation
 as the cause of the original gap.
 
-Next, capture an epoch-varying stream from each native workflow and replay
-both streams through both engines. Check whether the gap follows the
-training inputs or persists when the engines see those same inputs. Keep
-the same held-out fold, schedule, and final-checkpoint scorer.
+The crossover protocol captures 512 successive batches from each native
+workflow (eight epochs of 64), including its own preprocessing, sampling,
+and augmentation. Each engine fits both captured streams in order, with
+no reshuffling or added augmentation during replay. All four fits use the
+same polynomial schedule, common unaugmented validation patches, and
+the same held-out source-space scorer without TTA. Capture records the
+foreground voxel counts, validates deep-supervision shapes and IDs, and
+stores one checksummed batch per file so replay does not need to keep
+the full streams in memory. The upstream capture uses the stock spatial
+and intensity transforms with its augmentation worker pool disabled for
+deterministic capture; that setting does not disable augmentation.
+
+If the Dice gap follows the stream, the result points to the combined
+input path, not specifically augmentation. If it follows the engine
+across both streams, control for initialization, precision, and updates
+before attributing it to the optimizer or network.
 
 # nnU-Net Backend Comparison
 

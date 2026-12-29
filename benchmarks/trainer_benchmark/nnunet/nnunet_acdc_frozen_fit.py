@@ -94,6 +94,15 @@ def checksum_array(array: np.ndarray) -> str:
     return sha256(np.ascontiguousarray(array)).hexdigest()
 
 
+def weight_digest(weights: Iterable[np.ndarray]) -> str:
+    """Fingerprint initialization within one engine without retaining its host weights."""
+    digest = sha256()
+    for weight in weights:
+        digest.update(f"{weight.dtype.str}:{weight.shape}:".encode("ascii"))
+        digest.update(np.ascontiguousarray(weight))
+    return digest.hexdigest()
+
+
 def read_batches(directory: Path, records: list[dict]) -> list[tuple[np.ndarray, dict]]:
     """Read each verified replay batch in its recorded head order."""
     return [read_batch(directory, record) for record in records]
@@ -143,8 +152,10 @@ def balanced_samples(
     return chain(guaranteed, pooled)
 
 
-def freeze(args: argparse.Namespace, report: dict) -> None:
-    """Plan the cohort and sample patches from fold zero's training cases."""
+def medicai_streams(
+    args: argparse.Namespace, cases: dict, folds: list, *, validation_batches: int, num_threads: int
+) -> tuple[dict, list[Path], list, Callable]:
+    """Preprocess once and return the production Grain split and stream factory."""
     from medicai.trainers.nnunet import (
         CaseRecord,
         CrossValidationConfig,
@@ -154,7 +165,6 @@ def freeze(args: argparse.Namespace, report: dict) -> None:
     )
     from medicai.trainers.nnunet.utils.config import TrainingConfig
 
-    cases, folds = read_fixture(args.fixture)
     pipeline = nnUNetPipeline(args.work / "medicai")
     DatasetManifest(
         task=TaskSpec("multi_class", ["cineMRI"], LABELS),
@@ -166,21 +176,37 @@ def freeze(args: argparse.Namespace, report: dict) -> None:
     pipeline.preprocess(configurations=CONFIGURATION, num_workers=1)
     files, splits, create_dataset, _ = pipeline._build_datasets(
         plan,
-        TrainingConfig(),
+        TrainingConfig(n_epochs=args.epochs or 1, iters_per_epoch=args.steps),
         cross_validation=CrossValidationConfig(splits=folds),
-        num_threads=1,
+        num_threads=num_threads,
+        validation_batches=validation_batches,
+    )
+    network = plan.get_configuration(CONFIGURATION)
+    return (
+        dict(
+            patch_size=list(network.patch_size),
+            batch_size=network.batch_size,
+            spacing=list(network.target_spacing),
+        ),
+        files,
+        splits,
+        create_dataset,
+    )
+
+
+def freeze(args: argparse.Namespace, report: dict) -> None:
+    """Plan the cohort and sample patches from fold zero's training cases."""
+    cases, folds = read_fixture(args.fixture)
+    network, files, splits, create_dataset = medicai_streams(
+        args,
+        cases,
+        folds,
         validation_batches=max(16, args.batches, args.validation_batches),
+        num_threads=1,
     )
     train = set(splits[0]["train"])
     train_files = [path for path in files if path.stem in train]
-    network = plan.get_configuration(CONFIGURATION)
-    report.update(
-        fixture_sha256=checksum(args.fixture),
-        patch_size=list(network.patch_size),
-        batch_size=network.batch_size,
-        spacing=list(network.target_spacing),
-        augmentation=False,
-    )
+    report.update(fixture_sha256=checksum(args.fixture), augmentation=False, **network)
     directory = args.work / "frozen"
     if args.epochs is None:
         stream = create_dataset(train_files, augment=False)
@@ -275,6 +301,10 @@ def medicai_steps(args: argparse.Namespace, report: dict):
         report["parameters"] = model.count_params()
         report["runtime"] = keras.__version__
         report["loss_convention"] = "cross_entropy_plus_one_minus_dice"
+        if getattr(args, "upstream_prepared", False):
+            report["initial_weight_sha256"] = weight_digest(
+                keras.ops.convert_to_numpy(weight) for weight in model.weights
+            )
 
         def train(batch):
             if args.epochs is not None:
@@ -287,7 +317,11 @@ def medicai_steps(args: argparse.Namespace, report: dict):
         def evaluate():
             cases, folds = read_fixture(args.fixture)
             return evaluate_medicai(
-                pipeline, model, cases, folds[0]["val"], args.work / "medicai_exports"
+                pipeline,
+                model,
+                cases,
+                folds[0]["val"],
+                getattr(args, "exports", None) or args.work / "medicai_exports",
             )
 
         yield ReplayEngine(
@@ -299,28 +333,48 @@ def medicai_steps(args: argparse.Namespace, report: dict):
         )
 
 
-@contextmanager
-def upstream_steps(args: argparse.Namespace, frozen: dict, report: dict):
-    """Exercise a native nnU-Net trainer without its own data loader or schedule."""
-    cases, folds = read_fixture(args.fixture)
-    work = args.work / "upstream"
-    planning = argparse.Namespace(**vars(args))
-    planning.work, planning.fingerprint_only, planning.val_steps = work, True, 1
-    planning.epochs = args.epochs or 1
-    prepare_upstream(planning, cases, folds, report)
-    plans = report.pop("plan")
-    network = plans["configurations"][CONFIGURATION]
-    for key in ("patch_size", "batch_size", "spacing"):
-        if not np.allclose(network[key], frozen[key], rtol=1e-6, atol=1e-6):
-            raise ValueError(f"The upstream and frozen plans disagree on {key}.")
-    dataset = json.loads((work / "raw" / DATASET / "dataset.json").read_text())
-    paths = {
+def upstream_environment(work: Path) -> dict[str, str]:
+    """Set upstream's runtime paths for an isolated native reference workspace."""
+    return {
         "nnUNet_raw": str(work / "raw"),
         "nnUNet_preprocessed": str(work / "cache"),
         "nnUNet_results": str(work / "models"),
         "nnUNet_compile": "false",
     }
-    with patch.dict(os.environ, paths):
+
+
+def prepare_upstream_replay(
+    args: argparse.Namespace, work: Path, cases: dict, folds: list, report: dict
+) -> dict:
+    """Stage and plan the stock reference once, without starting a training run."""
+    planning = argparse.Namespace(
+        **{
+            **vars(args),
+            "work": work,
+            "epochs": args.epochs or 1,
+            "fingerprint_only": True,
+            "val_steps": 1,
+        }
+    )
+    prepare_upstream(planning, cases, folds, report)
+    return report.pop("plan")
+
+
+@contextmanager
+def upstream_steps(args: argparse.Namespace, frozen: dict, report: dict):
+    """Exercise a native nnU-Net trainer without its own data loader or schedule."""
+    cases, folds = read_fixture(args.fixture)
+    work = args.work / "upstream"
+    if getattr(args, "upstream_prepared", False):
+        plans = json.loads((work / "cache" / DATASET / "nnUNetPlans.json").read_text())
+    else:
+        plans = prepare_upstream_replay(args, work, cases, folds, report)
+    network = plans["configurations"][CONFIGURATION]
+    for key in ("patch_size", "batch_size", "spacing"):
+        if not np.allclose(network[key], frozen[key], rtol=1e-6, atol=1e-6):
+            raise ValueError(f"The upstream and frozen plans disagree on {key}.")
+    dataset = json.loads((work / "raw" / DATASET / "dataset.json").read_text())
+    with patch.dict(os.environ, upstream_environment(work)):
         import torch
         from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 
@@ -341,6 +395,10 @@ def upstream_steps(args: argparse.Namespace, frozen: dict, report: dict):
         report["parameters"] = sum(p.numel() for p in trainer.network.parameters())
         report["runtime"] = version("nnunetv2")
         report["loss_convention"] = "cross_entropy_minus_dice"
+        if getattr(args, "upstream_prepared", False):
+            report["initial_weight_sha256"] = weight_digest(
+                weight.detach().cpu().numpy() for weight in trainer.network.state_dict().values()
+            )
         actual = []
         hook = trainer.optimizer.register_step_post_hook(lambda *_: actual.append(None))
 
@@ -382,8 +440,8 @@ def upstream_steps(args: argparse.Namespace, frozen: dict, report: dict):
                 type(trainer).__name__,
                 None,
             )
-            destination = work / "exports"
-            destination.mkdir()
+            destination = getattr(args, "exports", None) or work / "exports"
+            destination.mkdir(parents=True)
             predictor.predict_from_files_sequential(
                 str(work / "raw" / DATASET / "holdout"), str(destination)
             )
@@ -404,12 +462,19 @@ def score_patches(engine: ReplayEngine, batches: list) -> dict:
 
 
 def replay_epochs(
-    args: argparse.Namespace, engine: ReplayEngine, directory: Path, frozen: dict, report: dict
+    args: argparse.Namespace,
+    engine: ReplayEngine,
+    directory: Path,
+    frozen: dict,
+    report: dict,
+    *,
+    epoch_orders: list[list[int]] | None = None,
+    validation_directory: Path | None = None,
 ) -> None:
     """Replay disk-backed batches with the long-fold polynomial LR schedule."""
     records = frozen["batches"]
     validation = frozen["validation_batches"]
-    val_batches = read_batches(directory / "validation", validation)
+    val_batches = read_batches(validation_directory or directory / "validation", validation)
     rng = np.random.default_rng(args.seed)
     report.update(
         epochs=[],
@@ -421,7 +486,11 @@ def replay_epochs(
     )
     for epoch in range(args.epochs):
         started = perf_counter()
-        order = rng.permutation(len(records)).tolist()
+        order = (
+            epoch_orders[epoch]
+            if epoch_orders is not None
+            else rng.permutation(len(records)).tolist()
+        )
         rate = 0.01 * (1 - epoch / args.epochs) ** 0.9
         engine.set_rate(rate)
         losses = [engine.train(read_batch(directory, records[index])) for index in order]
