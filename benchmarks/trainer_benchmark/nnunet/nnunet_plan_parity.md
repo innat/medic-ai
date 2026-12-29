@@ -543,10 +543,18 @@ live batch-13 arms. With no added synchronization the error surfaced in
 epoch-end callbacks. With synchronization it surfaced on the first training
 batch in the compiled train step, before validation. The live batch-12
 control completed all three epochs (22 optimizer updates, 11.54 GiB sampled
-peak VRAM). Both frozen arms stopped before training because a replay guard
-mistook the reordered validation list for a different split. Do not use
-those arms to attribute the OOM to live loading. Retry the frozen arms with
-an order-independent membership check; the loader selects files by case ID.
+peak VRAM). The initial frozen arms stopped before training because the
+replay guard compared validation list order rather than membership.
+
+After correcting the guard, both batch-13 frozen replays reproduced the
+7.05 GiB allocation failure on one T4, with 8.56 GiB of sampled peak VRAM.
+Neither completed an epoch. As with live loading, the asynchronous arm
+surfaced the failure during epoch-end callbacks, and the synchronized arm
+surfaced it on the first training batch in `jit_train_step`. Live patch
+sampling and augmentation are not required to trigger the failure. Frozen
+replay still uses the Grain adapter, so it does not isolate host-to-device
+staging or distinguish exact training-step allocations from other buffers
+already resident during `fit()`.
 
 To investigate in parallel, run `live_sync --epochs 1 --steps 3
 --validation-steps 1` in fresh processes: batch 12, batch 13, and batch 13
