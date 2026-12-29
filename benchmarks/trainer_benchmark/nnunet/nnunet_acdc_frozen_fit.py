@@ -3,9 +3,12 @@
 import argparse
 import json
 import os
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from importlib.metadata import version
+from itertools import chain, islice
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -19,8 +22,20 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
     SEED,
     checksum,
     prepare_upstream,
+    score_exports,
     write_json,
 )
+
+
+@dataclass
+class ReplayEngine:
+    """Native training and inference primitives for one replay arm."""
+
+    train: Callable[[tuple[np.ndarray, dict]], float]
+    predict: Callable[[np.ndarray], np.ndarray]
+    updates: Callable[[], int]
+    set_rate: Callable[[float], None]
+    evaluate: Callable[[], dict]
 
 
 def snapshot_scores(scores: list[np.ndarray], targets: list[np.ndarray]) -> dict:
@@ -81,14 +96,51 @@ def checksum_array(array: np.ndarray) -> str:
 
 def read_batches(directory: Path, records: list[dict]) -> list[tuple[np.ndarray, dict]]:
     """Read each verified replay batch in its recorded head order."""
-    batches = []
-    for record in records:
-        path = directory / record["file"]
-        if checksum(path) != record["sha256"]:
-            raise ValueError(f"Frozen batch bytes changed: {path}.")
-        with np.load(path, allow_pickle=False) as arrays:
-            batches.append((arrays["image"], {key: arrays[key] for key in arrays.files[1:]}))
-    return batches
+    return [read_batch(directory, record) for record in records]
+
+
+def read_batch(directory: Path, record: dict) -> tuple[np.ndarray, dict]:
+    """Read exactly one verified batch so training memory stays bounded."""
+    path = directory / record["file"]
+    if checksum(path) != record["sha256"]:
+        raise ValueError(f"Frozen batch bytes changed: {path}.")
+    with np.load(path, allow_pickle=False) as arrays:
+        return arrays["image"], {key: arrays[key] for key in arrays.files if key != "image"}
+
+
+def store_replay_batches(
+    samples: Iterable[tuple[list[str], tuple[np.ndarray, dict]]], directory: Path
+) -> list[dict]:
+    """Capture an ordered stream without filtering out rare or absent foreground."""
+    directory.mkdir(parents=True)
+    records = []
+    for index, (source_cases, (images, targets)) in enumerate(samples):
+        path = directory / f"batch_{index}.npz"
+        np.savez_compressed(path, image=images, **targets)
+        records.append(
+            {
+                "file": path.name,
+                "sha256": checksum(path),
+                "source_cases": source_cases,
+                "bytes": path.stat().st_size,
+            }
+        )
+    return records
+
+
+def balanced_samples(
+    paths: list[Path], create_dataset: Callable, count: int
+) -> Iterable[tuple[list[str], tuple[np.ndarray, dict]]]:
+    """Force one batch from every frame, then sample the training fold normally."""
+    if count < len(paths) or not paths:
+        raise ValueError("Capture needs at least one batch per training frame.")
+    guaranteed = (
+        ([path.stem], next(iter(create_dataset([path], augment=False)))) for path in paths
+    )
+    pooled = (
+        ([], batch) for batch in islice(create_dataset(paths, augment=False), count - len(paths))
+    )
+    return chain(guaranteed, pooled)
 
 
 def freeze(args: argparse.Namespace, report: dict) -> None:
@@ -117,10 +169,10 @@ def freeze(args: argparse.Namespace, report: dict) -> None:
         TrainingConfig(),
         cross_validation=CrossValidationConfig(splits=folds),
         num_threads=1,
-        validation_batches=16,
+        validation_batches=max(16, args.batches, args.validation_batches),
     )
     train = set(splits[0]["train"])
-    stream = create_dataset([path for path in files if path.stem in train], augment=False)
+    train_files = [path for path in files if path.stem in train]
     network = plan.get_configuration(CONFIGURATION)
     report.update(
         fixture_sha256=checksum(args.fixture),
@@ -128,13 +180,84 @@ def freeze(args: argparse.Namespace, report: dict) -> None:
         batch_size=network.batch_size,
         spacing=list(network.target_spacing),
         augmentation=False,
-        batches=freeze_batches(stream, args.work / "frozen", args.batches),
     )
-    write_json(args.work / "frozen" / "manifest.json", report)
+    directory = args.work / "frozen"
+    if args.epochs is None:
+        stream = create_dataset(train_files, augment=False)
+        report["batches"] = freeze_batches(stream, directory, args.batches)
+    else:
+        val = splits[0]["val"]
+        val_files = [path for path in files if path.stem in val]
+        report["batches"] = store_replay_batches(
+            balanced_samples(train_files, create_dataset, args.batches), directory
+        )
+        report["validation_batches"] = store_replay_batches(
+            (
+                ([], batch)
+                for batch in islice(
+                    create_dataset(val_files, augment=False), args.validation_batches
+                )
+            ),
+            directory / "validation",
+        )
+        if (len(report["batches"]), len(report["validation_batches"])) != (
+            args.batches,
+            args.validation_batches,
+        ):
+            raise RuntimeError("Capture did not yield the requested train and validation batches.")
+        report["training_frames"] = sorted(train)
+        report["training_patients"] = sorted({cases[key]["patient"] for key in train})
+        report["validation_frames"] = list(val)
+        report["capture_bytes"] = sum(
+            row["bytes"] for row in chain(report["batches"], report["validation_batches"])
+        )
+    write_json(directory / "manifest.json", report)
+
+
+def evaluate_medicai(pipeline, model, cases: dict, ids: list[str], destination: Path) -> dict:
+    """Run production source-space inference on the live final-epoch model."""
+    from medicai.trainers.nnunet import DatasetManifest
+    from medicai.trainers.nnunet.inference.predictor import (
+        FinalOutputPredictor,
+        export_prediction,
+        predict_volume,
+        prepare_volume,
+    )
+    from medicai.trainers.nnunet.inference.tta import TTAConfig
+    from medicai.trainers.nnunet.utils.config import DatasetFingerprint, nnUNetPlan
+
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    network = plan.get_configuration(CONFIGURATION)
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    predictor = FinalOutputPredictor(model, tta=TTAConfig.resolve([], network, {}))
+    destination.mkdir(parents=True)
+    for case_id in ids:
+        volume = prepare_volume(
+            [Path(cases[case_id]["image"])],
+            manifest=manifest,
+            plan=plan,
+            network=network,
+            fingerprint=fingerprint,
+            configuration=CONFIGURATION,
+        )
+        prediction = predict_volume(
+            predictor,
+            volume.image,
+            network,
+            overlap=0.5,
+            mode="gaussian",
+            padding_mode="constant",
+            cval=0,
+        )
+        export_prediction(
+            volume, prediction, manifest.task, destination / f"{case_id}.nii.gz", None
+        )
+    return score_exports(destination, cases, ids)
 
 
 @contextmanager
-def medicai_steps(args: argparse.Namespace, batches: list, report: dict):
+def medicai_steps(args: argparse.Namespace, report: dict):
     """Exercise the default Keras training objective and optimizer."""
     import keras
 
@@ -153,22 +276,37 @@ def medicai_steps(args: argparse.Namespace, batches: list, report: dict):
         report["runtime"] = keras.__version__
         report["loss_convention"] = "cross_entropy_plus_one_minus_dice"
 
-        def train(index):
-            return float(model.train_on_batch(*batches[index], return_dict=True)["loss"])
+        def train(batch):
+            if args.epochs is not None:
+                model.reset_metrics()
+            return float(model.train_on_batch(*batch, return_dict=True)["loss"])
 
-        def predict(index):
-            return np.asarray(model.predict_on_batch(batches[index][0])["final"])
+        def predict(images):
+            return np.asarray(model.predict_on_batch(images)["final"])
 
-        yield train, predict, lambda: int(keras.ops.convert_to_numpy(model.optimizer.iterations))
+        def evaluate():
+            cases, folds = read_fixture(args.fixture)
+            return evaluate_medicai(
+                pipeline, model, cases, folds[0]["val"], args.work / "medicai_exports"
+            )
+
+        yield ReplayEngine(
+            train,
+            predict,
+            lambda: int(keras.ops.convert_to_numpy(model.optimizer.iterations)),
+            model.optimizer.learning_rate.assign,
+            evaluate,
+        )
 
 
 @contextmanager
-def upstream_steps(args: argparse.Namespace, frozen: dict, batches: list, report: dict):
+def upstream_steps(args: argparse.Namespace, frozen: dict, report: dict):
     """Exercise a native nnU-Net trainer without its own data loader or schedule."""
     cases, folds = read_fixture(args.fixture)
     work = args.work / "upstream"
     planning = argparse.Namespace(**vars(args))
     planning.work, planning.fingerprint_only, planning.val_steps = work, True, 1
+    planning.epochs = args.epochs or 1
     prepare_upstream(planning, cases, folds, report)
     plans = report.pop("plan")
     network = plans["configurations"][CONFIGURATION]
@@ -205,37 +343,131 @@ def upstream_steps(args: argparse.Namespace, frozen: dict, batches: list, report
         report["loss_convention"] = "cross_entropy_minus_dice"
         actual = []
         hook = trainer.optimizer.register_step_post_hook(lambda *_: actual.append(None))
-        # Only the native reference needs this channels-first interface.
-        data = [
-            {
+
+        def train(batch):
+            images, targets = batch
+            # Only the native reference needs this channels-first interface.
+            data = {
                 "data": torch.from_numpy(np.ascontiguousarray(np.moveaxis(images, -1, 1))),
                 "target": [
                     torch.from_numpy(np.ascontiguousarray(np.moveaxis(target, -1, 1))).long()
                     for target in targets.values()
                 ],
             }
-            for images, targets in batches
-        ]
-
-        def train(index):
             trainer.network.train()
-            return float(trainer.train_step(data[index])["loss"])
+            return float(trainer.train_step(data)["loss"])
 
-        def predict(index):
+        def predict(images):
+            data = torch.from_numpy(np.ascontiguousarray(np.moveaxis(images, -1, 1)))
             trainer.network.eval()
             with torch.no_grad(), torch.autocast("cuda", enabled=args.device == "cuda"):
-                logits = trainer.network(data[index]["data"].to(device))[0]
+                logits = trainer.network(data.to(device))[0]
             return np.moveaxis(logits.float().cpu().numpy(), 1, -1)
 
+        def set_rate(rate):
+            for group in trainer.optimizer.param_groups:
+                group["lr"] = rate
+
+        def evaluate():
+            from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+
+            trainer.set_deep_supervision_enabled(False)
+            predictor = nnUNetPredictor(use_mirroring=False, device=device)
+            predictor.manual_initialization(
+                trainer.network,
+                trainer.plans_manager,
+                trainer.configuration_manager,
+                [trainer.network.state_dict()],
+                dataset,
+                type(trainer).__name__,
+                None,
+            )
+            destination = work / "exports"
+            destination.mkdir()
+            predictor.predict_from_files_sequential(
+                str(work / "raw" / DATASET / "holdout"), str(destination)
+            )
+            return score_exports(destination, cases, folds[0]["val"])
+
         try:
-            yield train, predict, lambda: len(actual)
+            yield ReplayEngine(train, predict, lambda: len(actual), set_rate, evaluate)
         finally:
             hook.remove()
 
 
+def score_patches(engine: ReplayEngine, batches: list) -> dict:
+    """Score a fixed patch set consistently for both native heads."""
+    return snapshot_scores(
+        [engine.predict(images) for images, _ in batches],
+        [labels["final"][..., 0] for _, labels in batches],
+    )
+
+
+def replay_epochs(
+    args: argparse.Namespace, engine: ReplayEngine, directory: Path, frozen: dict, report: dict
+) -> None:
+    """Replay disk-backed batches with the long-fold polynomial LR schedule."""
+    records = frozen["batches"]
+    validation = frozen["validation_batches"]
+    val_batches = read_batches(directory / "validation", validation)
+    rng = np.random.default_rng(args.seed)
+    report.update(
+        epochs=[],
+        frozen_validation=validation,
+        validation_frames=frozen["validation_frames"],
+        training_frames=frozen["training_frames"],
+        training_patients=frozen["training_patients"],
+        initial_validation=score_patches(engine, val_batches),
+    )
+    for epoch in range(args.epochs):
+        started = perf_counter()
+        order = rng.permutation(len(records)).tolist()
+        rate = 0.01 * (1 - epoch / args.epochs) ** 0.9
+        engine.set_rate(rate)
+        losses = [engine.train(read_batch(directory, records[index])) for index in order]
+        finite = np.isfinite(losses)
+        row = {
+            "epoch": epoch,
+            "batch_order": order,
+            "updates": engine.updates(),
+            "learning_rate": rate,
+            "training_loss": float(np.mean(np.asarray(losses)[finite])) if finite.any() else None,
+            "nonfinite_losses": int((~finite).sum()),
+            "validation_patches": score_patches(engine, val_batches),
+            "epoch_seconds": perf_counter() - started,
+        }
+        report["epochs"].append(row)
+        print(
+            json.dumps({key: value for key, value in row.items() if key != "batch_order"}),
+            flush=True,
+        )
+        write_json(args.output, report)
+    report["held_out_scores"] = engine.evaluate()
+
+
+def replay_short(
+    args: argparse.Namespace, engine: ReplayEngine, batches: list, report: dict
+) -> None:
+    """Preserve the original short, fixed-rate overfit diagnostic."""
+    report.update(checkpoints=[], learning_rate=0.01)
+    steps = {0, 1, 8, 32, 64, 128, args.steps}
+    for step in range(args.steps + 1):
+        loss = engine.train(batches[(step - 1) % len(batches)]) if step else None
+        if step in steps:
+            row = {
+                "steps": step,
+                "updates": engine.updates(),
+                "training_loss": loss if loss is not None and np.isfinite(loss) else None,
+                "classes": score_patches(engine, batches),
+            }
+            report["checkpoints"].append(row)
+            print(json.dumps(row), flush=True)
+            write_json(args.output, report)
+
+
 def run(args: argparse.Namespace) -> None:
     """Write per-class snapshots before training and at fixed replay steps."""
-    report = {"arm": args.arm, "seed": args.seed, "steps": args.steps}
+    report = {"arm": args.arm, "seed": args.seed, "steps": args.steps, "replay_epochs": args.epochs}
     started = perf_counter()
     try:
         if args.arm == "freeze":
@@ -246,34 +478,23 @@ def run(args: argparse.Namespace) -> None:
             if checksum(args.fixture) != frozen["fixture_sha256"]:
                 raise ValueError("The shared case fixture changed after patch capture.")
             records = frozen["batches"]
-            batches = read_batches(directory, records)
-            report.update(frozen_batches=records, checkpoints=[], learning_rate=0.01)
-            steps = {0, 1, 8, 32, 64, 128, args.steps}
-            engine = (
-                medicai_steps(args, batches, report)
+            if args.epochs is not None and (
+                len(records) != args.steps
+                or len(frozen.get("validation_batches", ())) != args.validation_batches
+            ):
+                raise ValueError("The replay schedule does not match the captured batch counts.")
+            report["frozen_batches"] = records
+            context = (
+                medicai_steps(args, report)
                 if args.arm == "medicai"
-                else upstream_steps(args, frozen, batches, report)
+                else upstream_steps(args, frozen, report)
             )
-            with engine as (train, predict, updates):
-                for step in range(args.steps + 1):
-                    loss = train((step - 1) % len(batches)) if step else None
-                    if step in steps:
-                        scores = snapshot_scores(
-                            [predict(i) for i in range(len(batches))],
-                            [labels["final"][..., 0] for _, labels in batches],
-                        )
-                        row = {
-                            "steps": step,
-                            "updates": updates(),
-                            "training_loss": (
-                                loss if loss is not None and np.isfinite(loss) else None
-                            ),
-                            "classes": scores,
-                        }
-                        report["checkpoints"].append(row)
-                        print(json.dumps(row), flush=True)
-                        write_json(args.output, report)
-                if updates() < 1:
+            with context as engine:
+                if args.epochs is None:
+                    replay_short(args, engine, read_batches(directory, records), report)
+                else:
+                    replay_epochs(args, engine, directory, frozen, report)
+                if engine.updates() < 1:
                     raise RuntimeError("No optimizer update completed.")
         report["complete"] = True
     except Exception as exc:
@@ -293,10 +514,14 @@ def main() -> None:
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--batches", type=int, default=2)
     parser.add_argument("--steps", type=int, default=128)
+    parser.add_argument("--epochs", type=int, help="Replay the whole shared stream once per epoch.")
+    parser.add_argument("--validation-batches", type=int, default=8)
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
-    if min(args.steps, args.batches) < 1:
-        parser.error("--steps and --batches must be positive.")
+    if min(args.steps, args.batches, args.validation_batches) < 1:
+        parser.error("Train and validation batch counts must be positive.")
+    if args.epochs is not None and (args.epochs < 1 or args.batches != args.steps):
+        parser.error("Epoch replay needs positive epochs and matching --batches and --steps.")
     run(args)
 
 
