@@ -1063,7 +1063,8 @@ parity, not dataset preparation.
 
 `fit()` follows the Keras fit pattern with `epochs`, `callbacks`, `x`,
 `validation_data`, and additional Keras `Model.fit()` keyword arguments. The
-pipeline owns patch batch size and steps per epoch; neither can be overridden.
+pipeline owns patch batch size and steps per epoch; neither takes a numeric
+override. Data-parallel fits can select how to interpret the planned batch.
 Internally generated random-patch streams default to 250 training batches
 and 50 validation batches per epoch, not `number_of_cases // batch_size`.
 Pass `validation_steps` to change the validation count. Use callbacks to
@@ -1079,6 +1080,40 @@ Keras's full progress display.
 The sampler can retain up to two decompressed cases per stream to avoid
 reopening archives for every patch. If both cases would exceed 256 MiB of
 retained arrays, it keeps only the most recent one.
+
+### Single-Host Data Parallel
+
+With JAX, a single process can train a fold across a Keras `DataParallel`
+mesh. Preprocess before entering the scope. Select the devices explicitly
+and enter the scope before compiling or fitting:
+
+```python
+import keras
+
+distribution = keras.distribution.DataParallel(devices=["gpu:0", "gpu:1"])
+with distribution.scope():
+    pipeline.compile(jit_compile=True)  # Optional unless overriding Keras defaults.
+    history = pipeline.fit(fold=0, epochs=10, batch_policy="global")
+```
+
+With a planned batch of 12, `batch_policy="global"` (the default) gives
+each of two GPUs 6 patches. `batch_policy="per_device"` gives each GPU
+12 patches for a global batch of 24. The global batch must divide evenly
+across the mesh. Use per-device scaling only if each selected GPU can hold
+that batch, including its replicated model and optimizer. Memory is not
+pooled or automatically balanced between devices.
+
+Grain produces one global batch and Keras shards it across devices. Patch
+size, steps per epoch, and the learning-rate schedule remain unchanged;
+scaling the batch changes how many patches an epoch sees. The saved plan
+and `pipeline.dataset()` preview keep the original batch size. The fold's
+`training_run.json` records the effective batch, per-device batch, and mesh;
+an interrupted run must resume with the same policy and layout.
+
+This path requires the built-in training and validation Grain streams.
+Multi-process and multi-host training are not supported. Run `evaluate()`,
+`load_model()`, and `predict()` outside the mesh scope for single-device
+full-volume inference.
 
 ### Cross-Validation Strategies
 

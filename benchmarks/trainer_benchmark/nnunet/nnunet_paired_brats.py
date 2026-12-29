@@ -221,7 +221,13 @@ def _audit_plain_unet(features, kernels, strides, inputs, outputs, *, conv_bias,
 
 
 @contextmanager
-def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2, monitor_host: bool = False):
+def _profile_fit(
+    report: dict,
+    *,
+    sample_interval_seconds: float = 0.2,
+    monitor_host: bool = False,
+    gpu_index: int = 0,
+):
     # Compare sampled total device usage, not framework-specific allocator counters.
     import pynvml as nvml
 
@@ -233,7 +239,7 @@ def _profile_fit(report: dict, *, sample_interval_seconds: float = 0.2, monitor_
 
     nvml.nvmlInit()
     try:
-        handle = nvml.nvmlDeviceGetHandleByIndex(0)
+        handle = nvml.nvmlDeviceGetHandleByIndex(gpu_index)
         name = nvml.nvmlDeviceGetName(handle)
         first = nvml.nvmlDeviceGetMemoryInfo(handle)
         samples = [int(first.used)]

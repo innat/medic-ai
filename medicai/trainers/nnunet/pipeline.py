@@ -67,6 +67,12 @@ from medicai.trainers.nnunet.splits import (
     save_splits,
     validate_splits,
 )
+from medicai.trainers.nnunet.training.distribution import (
+    BatchPolicy,
+    active_data_parallel,
+    host_sampling_scope,
+    resolve_training_batch,
+)
 from medicai.trainers.nnunet.training.provenance import (
     snapshot_training_inputs,
     snapshot_validation_sources,
@@ -676,6 +682,7 @@ class nnUNetPipeline:
         seed=_DEFAULT_SEED,
         validation_batches=None,
         cascade_inputs=None,
+        effective_batch_size: int | None = None,
     ):
         if validation_batches is None:
             validation_batches = _DEFAULT_VALIDATION_STEPS
@@ -789,7 +796,7 @@ class nnUNetPipeline:
 
         net_cfg = plan.get_configuration(configuration)
         patch_size = net_cfg.patch_size
-        batch_size = net_cfg.batch_size
+        batch_size = net_cfg.batch_size if effective_batch_size is None else effective_batch_size
         if not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer.")
         if num_threads < 1:
@@ -808,22 +815,26 @@ class nnUNetPipeline:
             label_ids = (0, 1, *plan.ignore_class_ids)
         else:
             label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
-        augmentor = AugmentationPipeline(
-            augmentation_config,
-            patch_size=patch_size,
-            spacing=net_cfg.target_spacing,
-            seed=seed,
-            cascade=previous_stage is not None,
-            normalization_mask_channels=mask_channels,
-            label_ids=label_ids,
-            previous_stage_ids=(0, *net_cfg.cascade_labels) if previous_stage is not None else None,
-            center_output=configuration == "3d_fullres",
-            shared_neighbor_vote=self._uses_jax_fast_training(configuration, net_cfg),
-        )
+        with host_sampling_scope():
+            augmentor = AugmentationPipeline(
+                augmentation_config,
+                patch_size=patch_size,
+                spacing=net_cfg.target_spacing,
+                seed=seed,
+                cascade=previous_stage is not None,
+                normalization_mask_channels=mask_channels,
+                label_ids=label_ids,
+                previous_stage_ids=(
+                    (0, *net_cfg.cascade_labels) if previous_stage is not None else None
+                ),
+                center_output=configuration == "3d_fullres",
+                shared_neighbor_vote=self._uses_jax_fast_training(configuration, net_cfg),
+            )
 
         validation_cfg = copy(train_cfg)
         validation_cfg.iters_per_epoch = validation_batches
 
+        @host_sampling_scope()
         def create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):
             if augment and mask_channels:
                 missing_masks = [path.stem for path in file_list if path not in cases_with_masks]
@@ -992,6 +1003,8 @@ class nnUNetPipeline:
         resume: bool = False,
         x=None,
         validation_data=None,
+        *,
+        batch_policy: BatchPolicy = "global",
         **fit_kwargs: Any,
     ) -> dict[str, Any]:
         """Fit the compiled model using an internal cross-validation fold.
@@ -1010,6 +1023,12 @@ class nnUNetPipeline:
         first with :meth:`prepare_cascade`. The cascade uses the recorded
         low-resolution folds and requires the internal patch streams.
 
+        To fit on multiple devices on one host, enter a Keras
+        ``DataParallel.scope()`` before compiling or fitting on JAX. Keep
+        preprocessing and full-volume evaluation or prediction outside that
+        scope. This path requires the built-in Grain streams. The plan,
+        epoch length and learning-rate schedule are not changed.
+
         Args:
             fold: Generated cross-validation fold to train.
             cross_validation: Fold-generation strategy. Defaults to deterministic
@@ -1023,6 +1042,12 @@ class nnUNetPipeline:
             x: Optional custom Keras training input. If omitted, the selected
                 cross-validation training partition is sampled internally.
             validation_data: Optional custom validation data used with ``x``.
+            batch_policy: Interpretation of the planned patch batch size.
+                ``"global"`` (default) splits the planned total evenly across
+                the mesh. ``"per_device"`` uses the planned size on every
+                selected device, multiplying the total by the device count.
+                Scaling requires an active JAX DataParallel scope.
+                Restore interrupted training with the same policy and mesh.
             **fit_kwargs: Additional supported Keras ``Model.fit`` keyword
                 arguments. ``batch_size`` and ``steps_per_epoch`` are managed
                 internally and cannot be overridden. The built-in streams
@@ -1049,6 +1074,9 @@ class nnUNetPipeline:
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         if not isinstance(resume, bool):
             raise ValueError("resume must be a boolean.")
+        distribution = active_data_parallel(batch_policy)
+        if distribution is not None and (x is not None or validation_data is not None):
+            raise ValueError("Distributed nnU-Net fit requires the built-in Grain patch streams.")
         if x is not None and self._jax_fast_training:
             raise ValueError("jax_fast_training requires the built-in training patch stream.")
 
@@ -1062,6 +1090,10 @@ class nnUNetPipeline:
         train_config = trainer.cfg
         train_config.n_epochs = epochs
         train_config.iters_per_epoch = _DEFAULT_STEPS_PER_EPOCH
+        net_config = plan.configurations[configuration]
+        batch_size, distribution_metadata = resolve_training_batch(
+            net_config.batch_size, batch_policy, distribution
+        )
 
         external_x = x is not None
         cascade_inputs = None
@@ -1086,6 +1118,7 @@ class nnUNetPipeline:
                 num_threads=_DEFAULT_NUM_THREADS,
                 seed=_DEFAULT_SEED,
                 cascade_inputs=cascade_inputs,
+                effective_batch_size=batch_size,
                 validation_batches=(
                     fit_kwargs.get("validation_steps") if validation_data is None else None
                 ),
@@ -1115,15 +1148,13 @@ class nnUNetPipeline:
         elif validation_data is None:
             raise ValueError("Provide validation_data when supplying a custom x dataset.")
 
-        net_config = plan.configurations[configuration]
-        planned_batch_size = net_config.batch_size
         if not external_x:
             # The repeated training iterator spans all epochs, not one epoch.
             inferred_steps = train_config.iters_per_epoch
         elif isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape"):
-            inferred_steps = math.ceil(int(x[0].shape[0]) / planned_batch_size)
+            inferred_steps = math.ceil(int(x[0].shape[0]) / batch_size)
         elif hasattr(x, "shape"):
-            inferred_steps = math.ceil(int(x.shape[0]) / planned_batch_size)
+            inferred_steps = math.ceil(int(x.shape[0]) / batch_size)
         else:
             try:
                 inferred_steps = len(x)
@@ -1136,7 +1167,7 @@ class nnUNetPipeline:
             raise ValueError("Training data must contain at least one batch.")
         train_config.iters_per_epoch = inferred_steps
         if (isinstance(x, (tuple, list)) and x and hasattr(x[0], "shape")) or hasattr(x, "shape"):
-            fit_kwargs["batch_size"] = planned_batch_size
+            fit_kwargs["batch_size"] = batch_size
 
         trainer.fold = fold
         trainer.run_metadata["trainer_class"] = (
@@ -1155,9 +1186,11 @@ class nnUNetPipeline:
             {
                 "n_folds": len(splits) if fold_split is not None else None,
                 "steps_per_epoch": train_config.iters_per_epoch,
-                "batch_size": planned_batch_size,
+                "batch_size": batch_size,
             }
         )
+        if distribution_metadata is not None:
+            trainer.run_metadata["distribution"] = distribution_metadata
         if self._uses_jax_fast_training(configuration, net_config):
             trainer.run_metadata["jax_shuffle_decoder"] = "all_stages_v1"
         if fold_split is not None:

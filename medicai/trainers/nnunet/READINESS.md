@@ -39,6 +39,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
+- [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.
+- [ ] Verify the complete single-host data-parallel path on two real GPUs. Compare one GPU, a fixed global batch, and per-device scaling for warm throughput and per-GPU memory, and extend numerical and recovery coverage to representative 3D workloads.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
@@ -85,10 +87,9 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
-The multi-device follow-up is to validate Keras `DataParallel` with the JAX
-trainer, global Dice and batch reductions, Grain sharding, and resume.
-Automatic hardware memory probing and importing upstream CLI artifacts are
-outside the current release checklist. Matching upstream's
+Multi-host training, uneven device shards, automatic hardware memory probing,
+and importing upstream CLI artifacts are outside the current release
+checklist. Matching upstream's
 public API or reproducing its RNG bit-for-bit is not a workflow requirement.
 
 ## Evidence

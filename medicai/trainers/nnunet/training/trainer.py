@@ -641,7 +641,8 @@ class nnUNetTrainer:
                 raise ValueError(
                     "Cannot resume because training settings differ from the interrupted run. "
                     "Keep epochs, steps_per_epoch, batch size, patch size, optimizer, learning "
-                    "rate schedule, loss weights, dataset split, and augmentation unchanged. "
+                    "rate schedule, loss weights, dataset split, augmentation, and distribution "
+                    "unchanged. "
                     "Use a new output directory if the previous effective weights were not saved."
                 )
         elif resume and has_backup:
