@@ -581,3 +581,12 @@ Keep batch 12 for this workload. To isolate the remaining fit/step
 difference, compare `fit()` on a single frozen host-array batch with
 `train_on_batch()` on the same arrays and model setup, without Grain in
 either arm.
+
+The two DRIVE fit probes used Keras 3.16.0. Retest the short live batch-12
+and batch-13 arms with Keras Nightly and the same JAX and workload settings.
+Separately, `benchmarks.trainer_benchmark.unet_grain_fit` runs a regular
+ResNet18-backed MedicAI UNet with synthetic RGB patches, Grain, and
+mixed-FP16 SGD at the same `512 x 512` patch and batch sizes. Compare
+TensorFlow, JAX, and Torch with model JIT disabled, plus JAX with model
+JIT enabled. The regular UNet has a different topology, a single output,
+and no nnU-Net augmentation; a pass does not prove the ResEnc M fit should fit.
