@@ -537,3 +537,13 @@ this synchronization. Each report records the last callback stage,
 completed epochs and updates, and sampled memory even if a CUDA call raises.
 The reported event locates where the failure surfaced, which need not be
 where an asynchronous allocation was requested.
+
+The first full-fit run reproduced the 7.05 GiB allocation failure in both
+live batch-13 arms. With no added synchronization the error surfaced in
+epoch-end callbacks. With synchronization it surfaced on the first training
+batch in the compiled train step, before validation. The live batch-12
+control completed all three epochs (22 optimizer updates, 11.54 GiB sampled
+peak VRAM). Both frozen arms stopped before training because a replay guard
+mistook the reordered validation list for a different split. Do not use
+those arms to attribute the OOM to live loading. Retry the frozen arms with
+an order-independent membership check; the loader selects files by case ID.

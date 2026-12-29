@@ -102,7 +102,9 @@ def replay_builder(build, directory: Path, args: argparse.Namespace, cache_sha25
 
     def build_with_replay(*values, **kwargs):
         cases, splits, _, augmentor = build(*values, **kwargs)
-        if splits[0] != meta["fold"]:
+        # Cached splits are sorted on load. The sampler selects from the
+        # ordered case-file list by membership, not by split-list order.
+        if any(sorted(splits[0][mode]) != sorted(meta["fold"][mode]) for mode in ("train", "val")):
             raise ValueError("The live and frozen splits differ.")
 
         def create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):

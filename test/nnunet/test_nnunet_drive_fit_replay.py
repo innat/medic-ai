@@ -9,6 +9,26 @@ from benchmarks.trainer_benchmark.nnunet import nnunet_drive_fit_replay as bench
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
 
 
+def test_replay_accepts_cached_case_order_but_rejects_different_membership(tmp_path):
+    args = Namespace(epochs=3, steps=8, validation_steps=2)
+    fold = {"train": ["drive_21", "drive_22"], "val": ["drive_34", "drive_29"]}
+    cache = {"case": "hash"}
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({**vars(args), "cache_sha256": cache, "fold": fold, "batches": {}}),
+        encoding="utf-8",
+    )
+
+    def make_builder(validation):
+        def build():
+            return [], [{"train": fold["train"], "val": validation}], None, None
+
+        return benchmark.replay_builder(build, tmp_path, args, cache)[0]
+
+    make_builder(sorted(fold["val"]))()
+    with pytest.raises(ValueError, match="splits differ"):
+        make_builder(["drive_29", "drive_37"])()
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(keras.config.backend() != "jax", reason="The DRIVE fit probe is JAX-only.")
 def test_frozen_fit_replays_the_live_grain_epoch_sequence(tmp_path, monkeypatch):
