@@ -613,3 +613,26 @@ This is not a cross-backend test of the original ResEnc M graph, loss,
 deep-supervision targets, or full fit lifecycle. The short runs are
 capacity checks, not throughput comparisons. Keep DRIVE ResEnc M at
 batch 12.
+
+### Two-Device DRIVE Fit
+
+The JAX data-parallel comparison reused the same native DRIVE ResEnc M
+plan (`512 x 512`, planned batch 12) and byte-identical preprocessed cache
+on one or two 15 GiB T4s. Each arm completed three epochs of eight
+training and two validation batches. All four distribution tests passed
+on the same two GPUs, including exact recovery of model and optimizer
+state in the separate synthetic native-2D integration test.
+
+| Devices and batch | Median warm epoch | Median warm training patches/s | Peak sampled VRAM per GPU | Peak host RSS |
+| --- | ---: | ---: | ---: | ---: |
+| One T4, batch 12 | 17.37 s | 6.36 | 11.54 GiB | 7.18 GiB |
+| Two T4s, global batch 12 (`6 + 6`) | 14.20 s | 8.41 | 8.70 / 8.69 GiB | 7.74 GiB |
+| Two T4s, global batch 24 (`12 + 12`) | 16.41 s | 12.71 | 11.63 / 11.62 GiB | 9.57 GiB |
+
+Patch throughput divides the number of training patches by elapsed
+epoch time, including validation. The first epoch is excluded. Fixed
+global batch reached a similar final patch validation loss (1.13029
+versus 1.13011 on one GPU), with 22 optimizer updates in both arms.
+Per-device scaling doubled throughput on this short sample while
+processing twice as many patches per epoch; its 23 updates and larger
+batch are a different training recipe, not a time-to-quality comparison.

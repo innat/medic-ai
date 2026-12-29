@@ -42,7 +42,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.
-- [ ] Verify the complete single-host data-parallel path on two real GPUs. Compare one GPU, a fixed global batch, and per-device scaling for warm throughput and per-GPU memory, and extend numerical and recovery coverage to representative 3D workloads.
+- [x] Verify single-host data-parallel fit and recovery on two real T4s for native 2D. DRIVE ResEnc M completed at global batches 12 and 24, and synthetic native 2D restored exact model and optimizer state.
+- [ ] Extend single-host data-parallel coverage to representative 3D workloads, including matched numerical results, recovery, and per-device memory.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
