@@ -469,3 +469,13 @@ point alone does not identify the failing high-level operation. Neither
 ACDC arm crossed an estimate boundary. DRIVE demonstrates why a closer
 planning match does not establish fit capacity: keep the production
 activation estimate unchanged.
+
+The native upstream 2.8.1 planner on the same 20 DRIVE training images
+selected `640 x 640`, batch 2 for plain and `512 x 512`, batch 13 for
+ResEnc M. The latter matches MedicAI's benchmark-only final-head estimate.
+`nnunet_drive_upstream.py --plan-only` reproduces this comparison with
+lossless PNG channels and masks and no resizing. Without `--plan-only`, it
+uses the same five-fold split and runs three short native upstream ResEnc M
+epochs on the planned batch. Upstream uses two softmax heads for this
+binary task; MedicAI uses one sigmoid head. The fit comparison is about
+capacity, not identical training math or segmentation accuracy.

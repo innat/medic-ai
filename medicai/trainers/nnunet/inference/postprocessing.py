@@ -23,14 +23,16 @@ from medicai.trainers.nnunet.splits import normalize_case_id
 
 
 def keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
+    """Remove smaller components of selected labels, retaining all largest ties."""
     mask = np.isin(segmentation, labels)
     components, count = ndimage.label(mask, ndimage.generate_binary_structure(mask.ndim, mask.ndim))
     if count < 2:
         return segmentation
     sizes = np.bincount(components.ravel())
     sizes[0] = 0
+    keep = sizes == sizes.max()
     output = segmentation.copy()
-    output[mask & (components != sizes.argmax())] = 0
+    output[mask & ~keep[components]] = 0
     return output
 
 

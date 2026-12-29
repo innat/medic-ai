@@ -587,7 +587,8 @@ NIfTI or matching layout and spacing for NumPy and TIFF sources. `selected_confi
 still identifies the best standalone candidate; `selected_configurations`
 contains the actual winner's member or members. Postprocessing fits on that
 winner's held-out hard maps. It tries keeping the largest connected foreground
-component, then tries each class or region in order when there is more than one.
+components, retaining all ties, then tries each class or region in order when
+there is more than one.
 The foreground rule must improve macro Dice without reducing any defined target
 score; each class or region rule must improve its own Dice. The JSON recipe
 can be empty when cleanup is not helpful. It is saved under `postprocessing/`

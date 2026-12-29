@@ -676,6 +676,13 @@ uses shared upstream masks, so the export discrepancies cannot cause those
 cleanup differences. Preserve the tolerance and investigate the component
 choices before signing off exact class-wise parity.
 
+The component audit found that upstream retains every component tied for
+largest, while MedicAI selected only the first. The corrected rule retains
+all ties with the same connectivity. The follow-up logs component counts,
+largest sizes and tie counts, differences under the previous rule, and
+source XYZ/class coordinates for any probability values outside tolerance.
+It freezes a new fold because the earlier raw scores were not archived.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

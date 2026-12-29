@@ -4,10 +4,12 @@ import pytest
 
 from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_export_replay import (
     LABELS,
+    component_choices,
     partition_by_patient,
     replay_class_rules,
 )
 from medicai.trainers.nnunet import CaseRecord
+from medicai.trainers.nnunet.inference.postprocessing import keep_largest
 
 
 def test_cleanup_replay_keeps_acdc_ed_and_es_together():
@@ -40,3 +42,19 @@ def test_explicit_classwise_cleanup_changes_each_class_without_moving_grid(tmp_p
     )
     assert results["case"]["matches"]
     assert results["case"]["removed_voxels_by_class"] == {"RV": 1, "MYO": 1, "LV": 1}
+
+
+@pytest.mark.parametrize("rank", [2, 3], ids=["2d", "3d"])
+def test_largest_component_cleanup_retains_all_equal_largest_components(rank):
+    mask = np.zeros((12,) * rank, dtype=np.uint8)
+    plane = mask if rank == 2 else mask[..., 4]
+    plane[1:3, 1] = plane[6:8, 7] = plane[10, 2] = 1
+    plane[8, 2] = 2  # The RV cleanup must leave another class alone.
+    expected = mask.copy()
+    expected[(10, 2) if rank == 2 else (10, 2, 4)] = 0
+
+    np.testing.assert_array_equal(keep_largest(mask, [1]), expected)
+    audit = component_choices(mask == 1, expected == 1, keep_largest(mask, [1]) == 1)
+    assert audit["largest_tie_count"] == 2
+    assert audit["different_voxels"] == 0
+    assert audit["previous_single_winner_different_voxels"] == 2

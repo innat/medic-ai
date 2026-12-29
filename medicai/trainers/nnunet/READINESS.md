@@ -47,7 +47,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare upstream and MedicAI postprocessing on shared synthetic binary, multiclass, and overlapping-region masks, with disjoint replay cases.
 - [x] Compare upstream and MedicAI source-space export on shared synthetic binary, multiclass, and overlapping-region logits, including an anisotropic case and nonidentity axis permutations.
 - [x] Verify shared-artifact postprocessing and source-space export on one real upstream BraTS region-based fold, with a disjoint cleanup replay case.
-- [ ] Investigate remaining ACDC tolerances: all ten source-space masks and geometries matched, but two probability values exceeded `1e-5` and explicit class-wise cleanup differed by two voxels on each of two held-out frames.
+- [ ] Recheck the ACDC class-wise cleanup after retaining all tied largest components. The previous replay had two probability values outside `1e-5` and two explicit cleanup differences; local 2D and 3D component regressions pass.
 - [x] Verify sliding-window tile starts, padding, Gaussian weights, and matched float32 logits on a shared synthetic 3D patch model.
 - [x] Verify FP32 sliding-window parity on the frozen BraTS fold with no TTA.
 - [x] Verify inverse flip/quarter-turn mapping and distinct views for named TTA locally in 2D and 3D.
