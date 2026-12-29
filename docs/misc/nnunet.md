@@ -145,6 +145,27 @@ In a separate CPU audit, both engines matched per-case spacing, cropped
 shape, and retained fraction on all 30 frames. Foreground intensity
 statistics were close, not exact; the native MRI sampling policies differ.
 
+An eight-epoch paired follow-up on one T4 used the same 30-volume fixture,
+patient split, `20 x 256 x 224` patch, and batch of two. Each epoch used
+64 training and eight validation batches. MedicAI resumed in a fresh
+process after epoch three, reused all 30 cached cases, and matched the
+saved model and optimizer state exactly (187 updates at interruption,
+507 at completion).
+
+| Measurement | MedicAI JAX | Upstream nnU-Net |
+| --- | ---: | ---: |
+| Median warm epoch | 53.00 s | 29.88 s |
+| Peak sampled VRAM | 8.57 GiB | 4.53 GiB |
+| Held-out foreground Dice | 0.224 | 0.692 |
+| Held-out RV / MYO / LV Dice | 0.000 / 0.000 / 0.671 | 0.590 / 0.674 / 0.813 |
+
+This verifies recovery, not quality parity. MedicAI's final patch validation
+Dice was also about 0.22, so the gap was already visible before source-space
+export. The short run does not establish final model quality or identify
+the cause; compare class exposure, matched training batches, and early
+optimizer updates before drawing a conclusion. Epoch timings include
+validation and use each engine's own timing boundary.
+
 A shared-logit ACDC replay produced identical source-space masks and
 geometry for ten resampled volumes. Two individual probability values
 exceeded the `1e-5` comparison tolerance, without changing any mask voxel.

@@ -37,6 +37,8 @@ coverage does not constitute full upstream parity or release sign-off.
 
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
+- [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
+- [ ] Investigate the short paired ACDC quality gap. MedicAI scored zero Dice for RV and myocardium, and the gap was visible in patch validation before export. Compare class exposure and matched batches and updates before a longer quality run.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.
