@@ -752,6 +752,25 @@ The capture does not separate transfer from peer wait or prove a Keras
 regression. The 140M-parameter model uses instance normalization, not
 batch normalization, so synchronized BatchNorm is not an explanation.
 
+Re-exporting the same captures to SQLite matched all 216 NCCL kernel
+pairs at global batch 12 and all 204 at global batch 24 by repeated name
+and launch order. All pairs overlapped across devices. The following
+means are per training step and exclude overlap with other kernels on
+the same GPU.
+
+| T4s / local batch | Pre-peer activity (GPU 0 / 1) | Joint NCCL activity (GPU 0 / 1) |
+| --- | ---: | ---: |
+| 2 / 6 | 24.57 / 0.26 ms | 35.58 / 35.58 ms |
+| 2 / 12 | 165.95 / 0.43 ms | 36.83 / 36.82 ms |
+
+Joint activity changed little. The much longer NCCL interval on GPU 0
+at batch 24 was mostly time running before GPU 1 entered the matching
+kernel. Kernel timing does not establish why GPU 1 arrived later or
+separate transfer from reduction and protocol overhead. The next
+isolating control is resident batch 6 on each T4 separately. Halving the
+single-T4 batch-12 time assumes linear compute scaling, which this
+comparison did not measure.
+
 For the longer fixed-batch quality run below, the warm training phase
 alone took 130.13 s on one T4 and 90.05 s on two (30.8% less). Epoch-end
 work took 111.88 s and 110.84 s respectively, including roughly 84-85 s
