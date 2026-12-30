@@ -28,6 +28,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | --- | --- |
 | `nnunet_training_math.py` | Compare upstream and MedicAI loss, gradients, deep-supervision weighting, pooled Dice, and one SGD update on deterministic inputs. |
 | `nnunet_plan_parity.py` | Compare configurations and optional preprocessing on the same manifest; see the [planning audit](nnunet_plan_parity.md). |
+| `nnunet_prefit_parity.py` | Audit bounded real-data cohorts with both native fingerprints/planners and preprocessed caches (adapters in `nnunet_parity_inputs.py`). Report the first measured difference; compare voxel values only on matching output grids. |
 | `nnunet_planner_boundaries.py` | CPU-only planner sweeps on identical synthetic fingerprints; refine patch-budget and cascade transitions and report the two adjacent inputs. |
 | `nnunet_shared_brats_artifacts.py` | Train upstream once and freeze held-out logits, masks, geometry, and case identities for reproduction. |
 | `nnunet_sliding_window_parity.py` | Run both window plans on the same upstream network and compare stitched scores against an FP32 reference. |

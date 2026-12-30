@@ -94,9 +94,11 @@ coverage does not constitute full upstream parity or release sign-off.
 ### Paired Release Checks
 
 Use the same upstream revision, raw case bytes, source geometry, labels,
-and fold assignments for BraTS (regions), ACDC (anisotropic multiclass),
-and MSD Spleen (CT binary). BraTS and ACDC have partial stage-by-stage
-evidence; CT cascade tests on Lung do not substitute for the Spleen check.
+and fold assignments. The paired cohort matrix is BraTS, ACDC, MSD Spleen,
+BTCV abdomen, and MSD Heart for medical volumes; DRIVE, ISIC 2017, and BUSI
+ultrasound for native 2D; and Vesuvius for a nonmedical volume with ignored
+voxels. First audit bounded labeled cohorts on CPU without fitting a model.
+Existing BraTS, ACDC, and DRIVE evidence does not sign off the new matrix.
 
 - [ ] **Before training:** Compare fingerprint geometry, plans (spacing, axes, patches, batch and topology), and cached foreground masks, intensities, and sampling locations. Use shared foreground voxels to compare normalization math; report independent fingerprint sampling and capacity-driven plan differences separately. Compare discrete values exactly and floating-point values at stated tolerances.
 - [ ] **No-random and fixed transforms:** Send identical real crops through both native pipelines with random stages disabled, then replay the same explicit spatial and intensity parameters individually. Check images, masks, and auxiliary targets. Synthetic disabled/flip/zoom/rotation comparisons passed on matched-parity crops; real inputs, intensity transforms, and mixed-parity borders remain open.
