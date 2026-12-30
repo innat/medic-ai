@@ -892,6 +892,36 @@ input path, not specifically augmentation. If it follows the engine
 across both streams, control for initialization, precision, and updates
 before attributing it to the optimizer or network.
 
+The four crossover fits completed. Batch hashes, order, and learning
+rates matched within each stream, and weight initialization hashes matched
+within each engine. The table contains final source-space Dice on the
+same ten held-out volumes.
+
+| Training engine | Captured stream | RV Dice | Myocardium Dice | LV Dice | Mean foreground Dice |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MedicAI | MedicAI | 0.588 | 0.601 | 0.746 | 0.645 |
+| MedicAI | Upstream | 0.549 | 0.573 | 0.785 | 0.636 |
+| Upstream | MedicAI | 0.608 | 0.625 | 0.776 | 0.670 |
+| Upstream | Upstream | 0.000 | 0.000 | 0.673 | 0.224 |
+
+This is an engine-by-stream interaction, not a consistent advantage for
+either engine. The upstream fit on its own frozen stream also had zero
+RV and myocardium Dice on the common validation patches, before export.
+Both streams contained every foreground class in all 512 batches. The
+upstream stream had about 1.4% more RV voxels, so a simple shortage of
+foreground voxels does not explain the collapse. Upstream's original
+live fold reached 0.692; the single-threaded capture uses the same stock
+transforms but not the same sample order or augmentation draws as that run.
+
+The independent CPU cache audit found matching preprocessed grids for
+all 30 volumes (20 train, 10 validation). Median image MAE was
+`7.46e-8`, and mean cache-label Dice across matched grids was 0.99976
+(RV), 0.99929 (myocardium), and 0.99942 (LV). These are cache comparisons,
+not model scores, and make a large voxel-preprocessing discrepancy
+unlikely in this cohort. A useful next control is to freeze the same
+pre-augmentation crops and vary only the augmentation stage over more
+than one seed. Compare per-class learning before changing defaults.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,

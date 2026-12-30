@@ -746,3 +746,33 @@ two-GPU batch-24 recovery arm. Copy the existing recovery files at epochs
 The Dice curve reports elapsed fit time including compilation and normal
 checkpoints, but excludes evaluation and benchmark-only snapshot copy
 time. The equal-patch batch-24 arm still makes fewer optimizer updates.
+
+All five workloads completed with matched patch budgets. Recovery added
+roughly eight seconds per epoch, including its weight-file write, without
+materially changing the training or validation phases.
+
+| T4s / global batch | Warm epoch without recovery | Warm epoch with recovery | Recovery callback | Best-model save with recovery |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 12 | 16.22 s | 24.42 s | 8.08 s | 2.43 s |
+| 2 / 12 | 12.06 s | 20.47 s | 8.27 s | 2.39 s |
+| 2 / 24 | Not run | 19.45 s | 8.57 s | 2.52 s |
+
+Both save paths reported `1,681,479,808` bytes per file (1.57 GiB).
+The median recovery weight write itself was 7.77 s on one GPU and
+8.21 s on two at batch 12. The timing does not isolate filesystem,
+serialization, or device-to-host costs, and does not show a large
+two-GPU-specific recovery penalty. A checkpoint-only benchmark using
+identical model and optimizer state, alternating new-file and overwrite
+writes, would isolate the save-path difference without retraining.
+
+| T4s / global batch, recovery on | Epoch 4 Dice / fit time | Epoch 8 Dice / fit time | Epoch 12 Dice / fit time | Applied updates |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 12 | 0.7054 / 249 s | 0.7362 / 346 s | 0.7414 / 448 s | 188 |
+| 2 / 12 | 0.7051 / 222 s | 0.7359 / 306 s | 0.7413 / 384 s | 188 |
+| 2 / 24 | 0.4819 / 238 s | 0.6960 / 318 s | 0.7194 / 394 s | 94 |
+
+The fixed global batch reached nearly the same held-out Dice about
+64 s earlier on two GPUs by epoch 12. Batch 24 saved some warm epoch
+time but did not reach that Dice in the matched-patch run, which applied
+half as many updates. These are the sampled snapshots of one fold, not
+an interpolated estimate of time to a target Dice.
