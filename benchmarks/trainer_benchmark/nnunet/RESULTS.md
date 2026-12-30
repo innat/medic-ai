@@ -2,6 +2,28 @@
 
 Historical protocols and results. Start with the [benchmark index](README.md) for runnable entry points.
 
+## Paired Pre-fit Cohorts
+
+The CPU audit compared MedicAI (Keras 3.16.0/JAX) and nnU-Net 2.8.1 on
+67 cases across eight cohorts. All per-case cropped shapes and spacings
+matched, and all 35 sampled case/configuration pairs had the same cache grid.
+This does not require identical independently sampled intensity statistics.
+
+| Cohort | Result on the sampled cases |
+| --- | --- |
+| BraTS, MSD Heart, DRIVE, ISIC, BUSI | Checked plan fields matched. Cached images were identical and labels matched after cleaning synthetic `-1` padding. The BUSI cache sample contained only benign cases. |
+| MSD Spleen | Checked plan fields matched. Cache images were within `1e-5`; labels differed in four of six case/configuration pairs after padding cleanup. |
+| BTCV | Low-res patch was `80 x 160 x 160` in MedicAI versus `96 x 160 x 160` upstream. Cache images were within `1e-5`; labels differed in all six pairs. |
+| Vesuvius | Checked plan fields matched. CT mean from the fingerprint was `116.61` versus `107.26` upstream. Cache intensities differed in all six pairs (max absolute error `0.258`), and low-res labels differed in both pairs. |
+| ACDC | Not compared in this run. The 10-frame staging request supplied one patient per diagnostic group; the reused split helper requires two. |
+
+The separate deterministic training-math audit passed all 12 fixtures
+(loss/gradient, pooled Dice, deep-supervision weights and one SGD update).
+Disabled augmentation and fixed flip, zoom and rotation matched on three
+same-parity fixtures with JAX JIT. A mixed odd/even 2D crop differed even
+with augmentation disabled. These checks did not run a real-data fit or
+verify export, quality or speed parity.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.
