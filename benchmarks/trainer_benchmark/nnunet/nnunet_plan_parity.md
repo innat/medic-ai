@@ -811,6 +811,23 @@ be discovered as a completed epoch. Fault injection and an interrupted
 This is single-writer process-interruption recovery on a local
 filesystem, not mid-epoch resume or power-loss durability.
 
+The CPU follow-up measured six writes per path with Keras 3.16.0 and
+the same DRIVE model and optimizer state. The order rotated each trial.
+
+| JAX CPU devices | Median fresh-file write | Median overwrite | Median atomic recovery |
+| --- | ---: | ---: | ---: |
+| One | 1.84 s | 7.43 s | 7.44 s |
+| Two virtual devices | 1.83 s | 7.40 s | 9.32 s |
+
+The atomic files added 96 bytes for the epoch attribute and kept the
+same per-group tensor counts and storage bytes. Atomic publication did
+not speed up the recovery save in either arm. The fresh-file timer
+excluded the final rename, while the atomic timer included the HDF5
+reopen, attribute write and close, and replacement. These timings
+don't isolate which operation accounts for the difference. Keep the
+production callback unchanged and time those stages separately against
+a fresh write with a timed replacement before drawing a speed conclusion.
+
 | T4s / global batch, recovery on | Epoch 4 Dice / fit time | Epoch 8 Dice / fit time | Epoch 12 Dice / fit time | Applied updates |
 | --- | ---: | ---: | ---: | ---: |
 | 1 / 12 | 0.7054 / 249 s | 0.7362 / 346 s | 0.7414 / 448 s | 188 |
