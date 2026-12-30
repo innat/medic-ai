@@ -922,6 +922,17 @@ unlikely in this cohort. A useful next control is to freeze the same
 pre-augmentation crops and vary only the augmentation stage over more
 than one seed. Compare per-class learning before changing defaults.
 
+The fixed-crop follow-up passes copies of each enlarged pre-augmentation
+crop to three policies: center crop only, MedicAI augmentation, and stock
+upstream augmentation. Each augmented policy uses two seeds; the
+unaugmented control runs once. All views share categorical cleanup and
+deep-supervision target generation. The five fits use the same native
+upstream network and optimizer, initialization hash, learning-rate
+schedule, and held-out samples. This isolates augmentation for the engine
+that showed the largest stream-dependent effect; it does not measure
+the interaction for every engine or establish a better default across
+datasets.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,

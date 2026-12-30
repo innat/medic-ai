@@ -154,7 +154,7 @@ def balanced_samples(
 
 def medicai_streams(
     args: argparse.Namespace, cases: dict, folds: list, *, validation_batches: int, num_threads: int
-) -> tuple[dict, list[Path], list, Callable]:
+) -> tuple[dict, list[Path], list, Callable, Callable]:
     """Preprocess once and return the production Grain split and stream factory."""
     from medicai.trainers.nnunet import (
         CaseRecord,
@@ -174,7 +174,7 @@ def medicai_streams(
     plan = pipeline.plan()
     pipeline.set_configuration(CONFIGURATION)
     pipeline.preprocess(configurations=CONFIGURATION, num_workers=1)
-    files, splits, create_dataset, _ = pipeline._build_datasets(
+    files, splits, create_dataset, augmentor = pipeline._build_datasets(
         plan,
         TrainingConfig(n_epochs=args.epochs or 1, iters_per_epoch=args.steps),
         cross_validation=CrossValidationConfig(splits=folds),
@@ -191,13 +191,14 @@ def medicai_streams(
         files,
         splits,
         create_dataset,
+        augmentor,
     )
 
 
 def freeze(args: argparse.Namespace, report: dict) -> None:
     """Plan the cohort and sample patches from fold zero's training cases."""
     cases, folds = read_fixture(args.fixture)
-    network, files, splits, create_dataset = medicai_streams(
+    network, files, splits, create_dataset, _ = medicai_streams(
         args,
         cases,
         folds,

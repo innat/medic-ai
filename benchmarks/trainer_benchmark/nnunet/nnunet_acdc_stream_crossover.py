@@ -76,6 +76,26 @@ def batch_contract(batch: tuple[np.ndarray, dict]) -> dict:
     }
 
 
+def archive_batch(
+    path: Path, keys: list[str], batch: tuple[np.ndarray, dict], contract: dict
+) -> dict:
+    """Archive a verified patch batch with its exact tensor and class identities."""
+    if batch_contract(batch) != contract or not np.isfinite(batch[0]).all():
+        raise ValueError(f"{path.name} does not match the shared tensor contract.")
+    images, targets = batch
+    if any(target.min() < 0 or target.max() >= len(LABELS) for target in targets.values()):
+        raise ValueError(f"Unexpected label ID in {path.name}.")
+    counts = np.bincount(targets["final"].ravel(), minlength=len(LABELS))
+    np.savez_compressed(path, image=images, **targets)
+    return {
+        "file": path.name,
+        "sha256": checksum(path),
+        "bytes": path.stat().st_size,
+        "source_cases": keys,
+        "target_voxels": {name: int(counts[label]) for name, label in LABELS.items()},
+    }
+
+
 def capture_stream(
     stream: Iterable[tuple[list[str], tuple[np.ndarray, dict]]],
     directory: Path,
@@ -90,26 +110,9 @@ def capture_stream(
     for index, (keys, batch) in enumerate(islice(stream, count)):
         if keys and (len(keys) != batch[0].shape[0] or not set(keys) <= allowed_cases):
             raise ValueError(f"Unexpected cases in batch {index}: {keys}.")
-        shape = batch_contract(batch)
         if contract is None:
-            contract = shape
-        if shape != contract or not np.isfinite(batch[0]).all():
-            raise ValueError(f"Batch {index} does not match the shared tensor contract.")
-        images, targets = batch
-        if any(target.min() < 0 or target.max() >= len(LABELS) for target in targets.values()):
-            raise ValueError(f"Unexpected label ID in batch {index}.")
-        counts = np.bincount(targets["final"].ravel(), minlength=len(LABELS))
-        path = directory / f"batch_{index:04}.npz"
-        np.savez_compressed(path, image=images, **targets)
-        records.append(
-            {
-                "file": path.name,
-                "sha256": checksum(path),
-                "bytes": path.stat().st_size,
-                "source_cases": keys,
-                "target_voxels": {name: int(counts[label]) for name, label in LABELS.items()},
-            }
-        )
+            contract = batch_contract(batch)
+        records.append(archive_batch(directory / f"batch_{index:04}.npz", keys, batch, contract))
     if len(records) != count or contract is None:
         raise ValueError(f"Expected {count} successive batches, got {len(records)}.")
     return records, contract
@@ -122,7 +125,7 @@ def medicai_capture(args: argparse.Namespace, cases: dict, folds: list, report: 
     if keras.config.backend() != "jax":
         raise ValueError("Capture MedicAI's JAX augmentation path using the JAX backend.")
     keras.utils.set_random_seed(args.seed)
-    network, paths, splits, create = medicai_streams(
+    network, paths, splits, create, _ = medicai_streams(
         args, cases, folds, validation_batches=args.validation_batches, num_threads=2
     )
     train, val = (set(splits[0][key]) for key in ("train", "val"))

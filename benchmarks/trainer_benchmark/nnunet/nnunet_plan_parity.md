@@ -765,6 +765,13 @@ two-GPU-specific recovery penalty. A checkpoint-only benchmark using
 identical model and optimizer state, alternating new-file and overwrite
 writes, would isolate the save-path difference without retraining.
 
+The save-only probe builds a fresh DRIVE ResEnc M model and initializes
+the production optimizer slots. It alternates fresh-file and overwrite
+writes of that unchanged state on one or two devices and reports the
+file bytes alongside per-group HDF5 dataset count and storage bytes.
+The timings are for Keras save calls, not explicit disk flush or
+durability tests, and exclude the rest of the recovery callback.
+
 | T4s / global batch, recovery on | Epoch 4 Dice / fit time | Epoch 8 Dice / fit time | Epoch 12 Dice / fit time | Applied updates |
 | --- | ---: | ---: | ---: | ---: |
 | 1 / 12 | 0.7054 / 249 s | 0.7362 / 346 s | 0.7414 / 448 s | 188 |
