@@ -772,6 +772,26 @@ file bytes alongside per-group HDF5 dataset count and storage bytes.
 The timings are for Keras save calls, not explicit disk flush or
 durability tests, and exclude the rest of the recovery callback.
 
+The CPU-only save probe reproduced the gap on the same Kaggle scratch
+filesystem with no GPU transfers or model updates. Each arm alternated
+six fresh-file saves with six overwrites of the same state.
+
+| JAX CPU devices | Median fresh-file save | Median overwrite | Bytes per file |
+| --- | ---: | ---: | ---: |
+| One | 2.67 s | 9.93 s | 1,681,479,808 |
+| Two virtual devices | 2.74 s | 8.72 s | 1,681,479,808 |
+
+The model had 140,015,591 parameters (560,062,364 logical bytes). Its
+optimizer had 560,062,388 logical bytes but used 1,120,124,760 bytes in
+the HDF5 optimizer group. A small local Keras 3.16.0 reproduction
+confirmed that `LossScaleOptimizer` saves inner optimizer values both
+in the wrapper's variable list and under `inner_optimizer`. This
+explains the extra file payload, not the overwrite gap: both paths
+serialized the same bytes. The measurements do not isolate HDF5 from
+filesystem behavior. Test a same-directory temporary write and atomic
+replacement with interrupted-fit recovery checks before changing
+the default recovery callback.
+
 | T4s / global batch, recovery on | Epoch 4 Dice / fit time | Epoch 8 Dice / fit time | Epoch 12 Dice / fit time | Applied updates |
 | --- | ---: | ---: | ---: | ---: |
 | 1 / 12 | 0.7054 / 249 s | 0.7362 / 346 s | 0.7414 / 448 s | 188 |
