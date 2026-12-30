@@ -955,6 +955,30 @@ a seed-independent policy ranking or an explanation of the entire
 live-workflow gap. Inspect per-class learning over more draws or
 isolate spatial and intensity transforms before changing defaults.
 
+#### Deterministic Augmentation Tensor Comparison
+
+`nnunet_augmentation_parity.py` sends the same synthetic image and label
+arrays to both native transform paths on CPU. It compares the no-random
+path and a fixed flip, a 1.25 output-to-input zoom, and a 0.21-radian
+in-plane rotation separately. Crop, mask cleanup, and deep-supervision
+downsampling are applied by each library, not by a shared helper. The
+comparison converts upstream arrays to channel-last and checks image
+values at absolute tolerance `1e-5` and categorical targets exactly.
+
+Against nnU-Net 2.8.1 / batchgeneratorsv2 0.3.10, all 12 native 2D,
+3D, and anisotropic dummy-2D checks matched on Keras 3.16.0, both Torch
+eager and JAX JIT. Disabled augmentation and mirror produced exact
+images; zoom and rotation had maximum absolute image error `3.82e-6`.
+Every mask and deep-supervision output matched exactly in these cases.
+
+One deliberate mixed-parity crop differed: for `(34, 39)` to
+`(25, 28)`, MedicAI starts at `(4, 5)` and upstream starts at `(5, 5)`.
+The final mask differed at 41 of 700 pixels. MedicAI's normal enlarged
+patch sizing aligns source/target parity; this fixture does not show
+that the standard ACDC path hits the offset. This probe does not assess
+real-case transform distributions, intensity augmentation, or composed
+random pipelines. No production transforms changed.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,
