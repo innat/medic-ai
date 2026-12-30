@@ -97,7 +97,7 @@ def auxiliary_projection_elements(
     return elements
 
 
-def plan_medicai(scenario: Scenario, preset: str, *, final_head_only: bool = False) -> dict:
+def plan_medicai(scenario: Scenario, preset: str, *, final_head_only: bool = True) -> dict:
     """Run the real MedicAI planner on the synthetic fingerprint."""
     from medicai.trainers.nnunet.planning import planners
     from medicai.trainers.nnunet.utils.config import DatasetFingerprint
@@ -130,15 +130,15 @@ def plan_medicai(scenario: Scenario, preset: str, *, final_head_only: bool = Fal
         return config
 
     def estimate(patch_size, strides, output_channels, preset):
-        # Change only the planning proxy, not the model or training heads.
+        # Reproduce the historical estimate without changing the training heads.
         return patch_activation_count(
             patch_size, strides, output_channels, preset
-        ) - auxiliary_projection_elements(patch_size, strides, output_channels)
+        ) + auxiliary_projection_elements(patch_size, strides, output_channels)
 
     with patch.multiple(
         planners,
         plan_unet=observe,
-        patch_activation_count=estimate if final_head_only else patch_activation_count,
+        patch_activation_count=patch_activation_count if final_head_only else estimate,
     ):
         plan = planner.plan()
     configs = {
@@ -347,7 +347,8 @@ def run(
 
     def evaluate(scenario):
         if scenario not in cache:
-            target, official = plan_medicai(scenario, preset), upstream(scenario)
+            target = plan_medicai(scenario, preset, final_head_only=not compare_final_head_estimate)
+            official = upstream(scenario)
             cache[scenario] = {
                 "medicai": target,
                 "upstream": official,
@@ -402,7 +403,7 @@ def main() -> None:
     parser.add_argument(
         "--compare-final-head-estimate",
         action="store_true",
-        help="Compare an additional MedicAI planning estimate that counts only the final head.",
+        help="Compare the historical all-head estimate against the current final-head estimate.",
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

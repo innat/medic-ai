@@ -288,6 +288,15 @@ def test_activation_proxy_counts_encoder_decoder_and_supervision_heads():
     )
 
 
+def test_btcv_lowres_patch_fits_upstream_reference_activation_budget():
+    spacing = [3.0, 1.533201604269451, 1.533201604269451]
+    patch, strides, _ = planners.plan_patch_topology(
+        [140, 237, 237], spacing, 256**3, activation_limit=560_000_000, output_channels=14
+    )
+    assert patch == [96, 160, 160]
+    assert planners.patch_activation_count(patch, strides, 14) == 557_702_400
+
+
 def test_batch_uses_activation_headroom_when_dataset_coverage_allows_it():
     shape = [128, 128]
     spacing = [1.0, 1.0]

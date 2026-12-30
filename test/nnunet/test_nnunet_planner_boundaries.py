@@ -90,10 +90,10 @@ def test_final_head_only_benchmark_changes_estimate_without_changing_training_he
 
     monkeypatch.setattr(planners, "plan_unet", record_config)
     scenario = Scenario((192, 256, 256), (1.0, 1.0, 1.0), 10.125)
+    legacy = plan_medicai(scenario, "plain", final_head_only=False)
     current = plan_medicai(scenario, "plain")
-    adjusted = plan_medicai(scenario, "plain", final_head_only=True)
-    assert current["configurations"]["3d_fullres"]["patch"] == [112, 160, 160]
-    assert adjusted["configurations"]["3d_fullres"]["patch"] == [128, 160, 160]
+    assert legacy["configurations"]["3d_fullres"]["patch"] == [112, 160, 160]
+    assert current["configurations"]["3d_fullres"]["patch"] == [128, 160, 160]
     assert deep_supervision and all(deep_supervision)
     assert planners.patch_activation_count is original_estimate
     assert plan_medicai(scenario, "plain") == current

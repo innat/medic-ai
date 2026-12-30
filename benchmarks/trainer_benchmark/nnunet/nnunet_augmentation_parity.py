@@ -20,6 +20,8 @@ CASES = {
     "native_3d": ((28, 34, 38), (20, 24, 28), (1.0, 1.0, 1.0)),
     "dummy_2d": ((6, 34, 38), (6, 24, 28), (5.0, 1.0, 1.0)),
     "mixed_parity_2d": ((34, 39), (25, 28), (1.0, 1.0)),
+    "mixed_parity_3d": ((28, 34, 39), (21, 25, 28), (1.0, 1.0, 1.0)),
+    "mixed_parity_dummy_2d": ((6, 34, 39), (6, 25, 28), (5.0, 1.0, 1.0)),
 }
 MODES = ("disabled", "flip", "zoom", "rotate")
 
@@ -179,12 +181,12 @@ def run(jit_compile: bool) -> dict:
         "cases": {},
     }
     for name, (source, target, spacing) in CASES.items():
-        dummy = name == "dummy_2d"
+        dummy = name.endswith("dummy_2d")
         image, label = fixture(source)
         kernels, scales = target_contract(target, dummy)
         row = {"source": source, "target": target, "modes": {}}
         baseline = None
-        for mode in MODES if name != "mixed_parity_2d" else ("disabled",):
+        for mode in ("disabled",) if name.startswith("mixed_parity_") else MODES:
             med = medicai_outputs(
                 image, label, target, spacing, mode, kernels, jit_compile=jit_compile
             )

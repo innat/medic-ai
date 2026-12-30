@@ -14,6 +14,11 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import (
     COHORTS,
     stage_cohort,
 )
+from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_replay import (
+    LabelReplayConfiguration,
+    replay_ct_images,
+    replay_labels,
+)
 
 
 def write_report(path: Path, report: dict) -> None:
@@ -161,7 +166,17 @@ def cache_counts(label: np.ndarray) -> dict[str, int]:
     return dict(zip(map(str, values), map(int, counts)))
 
 
-def cache_cases(pipeline, fprint, plan, up_plan: dict, dataset: dict, count: int, native_2d: bool):
+def cache_cases(
+    pipeline,
+    fprint,
+    plan,
+    up_plan: dict,
+    dataset: dict,
+    count: int,
+    native_2d: bool,
+    *,
+    isolate_preprocessing: bool = False,
+):
     """Yield cache comparisons one at a time so a later case cannot hide earlier results."""
     from nnunetv2.preprocessing.preprocessors.default_preprocessor import DefaultPreprocessor
     from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
@@ -192,8 +207,9 @@ def cache_cases(pipeline, fprint, plan, up_plan: dict, dataset: dict, count: int
             )
             with np.load(base / f"{key}.npz", allow_pickle=False) as archive:
                 image, label = archive["image"], archive["label"]
+            capture = LabelReplayConfiguration(config) if isolate_preprocessing else None
             ref_image, ref_label, ref_props = preproc.run_case(
-                case["images"], case["label"], manager, config, dataset
+                case["images"], case["label"], manager, capture or config, dataset
             )
             ref_image, ref_label = np.moveaxis(ref_image, 0, -1), ref_label[0]
             box = ref_props["bbox_used_for_cropping"]
@@ -220,10 +236,46 @@ def cache_cases(pipeline, fprint, plan, up_plan: dict, dataset: dict, count: int
             }
             if report["same_grid"]:
                 report.update(compare_arrays(image, label, ref_image, ref_label))
+                if capture is not None:
+                    class_ids = tuple(
+                        sorted(
+                            {
+                                i
+                                for value in dataset["labels"].values()
+                                for i in (value if isinstance(value, (list, tuple)) else [value])
+                            }
+                        )
+                    )
+                    report["label_replay"] = replay_labels(
+                        capture, label, ref_label, plan, name, class_ids
+                    )
+                    if fprint.modalities == ["CT"]:
+                        report["shared_ct_statistics"] = replay_ct_images(
+                            manager.image_reader_writer_class(),
+                            case,
+                            box,
+                            up_axes,
+                            ref_image,
+                            plan,
+                            name,
+                            capture.inputs[-2:],
+                            manager.foreground_intensity_properties_per_channel["0"],
+                        )
+                    # A full crop may otherwise stay alive while the next case is resampled.
+                    del capture
             yield name, key, report
 
 
-def audit(name: str, root: Path, work: Path, output: Path, cases: int, cached_cases: int) -> None:
+def audit(
+    name: str,
+    root: Path,
+    work: Path,
+    output: Path,
+    cases: int,
+    cached_cases: int,
+    *,
+    isolate_preprocessing: bool = False,
+) -> None:
     """Run both libraries on one cohort and save the first error, if any."""
     import keras
 
@@ -232,7 +284,17 @@ def audit(name: str, root: Path, work: Path, output: Path, cases: int, cached_ca
     started = perf_counter()
     report = {
         "dataset": name,
-        "versions": {pkg: version(pkg) for pkg in ("nnunetv2", "keras", "batchgeneratorsv2")},
+        "versions": {
+            pkg: version(pkg)
+            for pkg in (
+                "nnunetv2",
+                "keras",
+                "batchgenerators",
+                "batchgeneratorsv2",
+                "scikit-image",
+                "dynamic-network-architectures",
+            )
+        },
         "keras_backend": keras.config.backend(),
         "complete": False,
         "stage": "staging",
@@ -295,7 +357,14 @@ def audit(name: str, root: Path, work: Path, output: Path, cases: int, cached_ca
         write_report(output, report)
         if cached_cases:
             for config, key, row in cache_cases(
-                pipeline, med, med_plan, up_plan, dataset, cached_cases, native_2d
+                pipeline,
+                med,
+                med_plan,
+                up_plan,
+                dataset,
+                cached_cases,
+                native_2d,
+                isolate_preprocessing=isolate_preprocessing,
             ):
                 report["cache"].setdefault(config, {})[key] = row
                 write_report(output, report)
@@ -319,9 +388,16 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cases", type=int, required=True)
     parser.add_argument("--cached-cases", type=int, default=2)
+    parser.add_argument(
+        "--isolate-preprocessing",
+        action="store_true",
+        help="Replay shared cropped labels and CT statistics for volume datasets.",
+    )
     args = parser.parse_args()
     if args.cases < 2 or not 0 <= args.cached_cases <= args.cases:
         parser.error("Use at least two cases and a cache count between zero and the case count.")
+    if args.isolate_preprocessing and args.dataset not in ("acdc", "spleen", "btcv", "vesuvius"):
+        parser.error("Use --isolate-preprocessing on ACDC, Spleen, BTCV, or Vesuvius.")
     if args.dataset == "acdc" and (
         args.cases < 2 * ACDC_FRAME_INCREMENT or args.cases % ACDC_FRAME_INCREMENT
     ):
@@ -336,6 +412,7 @@ def main() -> None:
         args.output.resolve(),
         args.cases,
         args.cached_cases,
+        isolate_preprocessing=args.isolate_preprocessing,
     )
 
 

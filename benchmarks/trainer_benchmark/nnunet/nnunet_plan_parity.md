@@ -287,18 +287,16 @@ difference in whether the trained models use deep supervision.
 
 ### Final-Head Planning Estimate
 
-Append `--compare-final-head-estimate` and use a separate output path to
-compare two MedicAI planning estimates against upstream on every sampled
-input. The extra estimate subtracts only the auxiliary segmentation
-projections from MedicAI's activation count. The sweep includes the
-original estimate when finding transitions, so the previous mismatches
-are still sampled. It compares the resulting plans, not peak memory.
-The experiment does not change production planning, deep supervision
-in the returned networks, or the training recipe.
+Production planning now counts only the final segmentation projection.
+Append `--compare-final-head-estimate` to reproduce the historical all-head
+estimate alongside the current estimate and upstream on every sampled input.
+The sweep includes both estimates when finding transitions, so the previous
+mismatches are still sampled. It compares plans, not peak memory. Neither
+estimate changes deep supervision in the trained network.
 
 Both local CPU sweeps completed against upstream 2.8.1:
 
-| Preset | Sweep entries | Plan mismatches: current estimate | Plan mismatches: final-head estimate |
+| Preset | Sweep entries | Plan mismatches: historical all-head estimate | Plan mismatches: final-head estimate |
 | --- | ---: | ---: | ---: |
 | Plain | 69 | 24 | 0 |
 | ResEnc M | 68 | 7 | 0 |

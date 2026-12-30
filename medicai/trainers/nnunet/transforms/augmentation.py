@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import keras
 from keras import ops
 
-from medicai.transforms import CenterCrop, Compose, RandomChoice, RandomFlip, TensorBundle
+from medicai.transforms import Compose, RandomChoice, RandomFlip, TensorBundle
 from medicai.transforms.base import _collect_seed_variables
 from medicai.transforms.utils import _validate_nonnegative_range
 
@@ -17,6 +17,7 @@ from .random.random_cascade_components import RandomCascadeComponentRemoval
 from .random.random_cascade_morphology import RandomCascadeMorphology
 from .random.random_intensity import image_transforms
 from .spatial.axes import dummy_2d_axes, validate_mirror_axes
+from .spatial.center_crop import PatchCenterCrop
 
 
 @dataclass
@@ -393,8 +394,8 @@ class AugmentationPipeline:
             return transform._apply_with_barriers(TensorBundle(data)).data
         return transform(data).data
 
-    def _make_patch_crop(self, output_size: tuple[int, ...]) -> CenterCrop:
-        return CenterCrop(
+    def _make_patch_crop(self, output_size: tuple[int, ...]) -> PatchCenterCrop:
+        return PatchCenterCrop(
             keys=("image", "label", "normalization_mask", "previous_stage"),
             crop_size=output_size,
             input_layout=self.input_layout,

@@ -47,10 +47,10 @@ def make_plan(
     def estimate(patch_size, strides, output_channels, planning_preset):
         return activation_count(
             patch_size, strides, output_channels, planning_preset
-        ) - auxiliary_projection_elements(patch_size, strides, output_channels)
+        ) + auxiliary_projection_elements(patch_size, strides, output_channels)
 
     planner = PRESETS[preset](fingerprint, gpu_memory_gb=budget_gib)
-    if not final_head_only:
+    if final_head_only:
         return planner.plan()
     with patch.object(planners, "patch_activation_count", estimate):
         return planner.plan()

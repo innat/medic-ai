@@ -187,8 +187,9 @@ def test_fixed_scale_samples_the_expected_centered_coordinate_grid(
 @pytest.mark.parametrize(
     ("shape", "target", "window"),
     [
-        pytest.param((8, 7), (3, 4), np.s_[2:5, 1:5], id="2d"),
-        pytest.param((6, 8, 7), (3, 3, 4), np.s_[1:4, 2:5, 1:5], id="3d"),
+        pytest.param((8, 7), (3, 4), np.s_[3:6, 1:5], id="2d"),
+        pytest.param((6, 8, 7), (3, 3, 4), np.s_[2:5, 3:6, 1:5], id="3d"),
+        pytest.param((8, 8), (4, 4), np.s_[2:6, 2:6], id="same-parity"),
     ],
 )
 def test_custom_center_crop_preserves_patch_alignment(shape, target, window):
@@ -519,17 +520,18 @@ def test_final_patch_intensity_only_then_joint_mirror(cascade):
     label = (np.arange(4 * 6 * 8) % 3).reshape(4, 6, 8).astype(np.int32)
     image = label[..., None].astype(np.float32)
     image[..., 0] += 1000
-    image[1:3, 1:5, 1:6, 0] -= 1000
+    window = np.s_[1:3, 1:5, 2:7]
+    image[window] -= 1000
     prior = (label == 2).astype(np.int32) if cascade else None
     image_out, label_out, *prior_out = map(
         ops.convert_to_numpy, augment(image, label, previous_stage=prior)
     )
-    cropped = image[1:3, 1:5, 1:6]
+    cropped = image[window]
     expected = (cropped + cropped.mean()) * 0.5
     np.testing.assert_allclose(image_out, np.flip(expected, axis=2), atol=1e-6)
-    np.testing.assert_array_equal(label_out, np.flip(label[1:3, 1:5, 1:6], axis=2))
+    np.testing.assert_array_equal(label_out, np.flip(label[window], axis=2))
     if cascade:
-        np.testing.assert_array_equal(prior_out[0], np.flip(prior[1:3, 1:5, 1:6], axis=2))
+        np.testing.assert_array_equal(prior_out[0], np.flip(prior[window], axis=2))
 
 
 @pytest.mark.parametrize("patch", [(8, 10), (4, 8, 10)], ids=["2d", "3d"])

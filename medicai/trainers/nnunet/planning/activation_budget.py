@@ -12,13 +12,15 @@ def count_conv_activations(
     max_filters: int,
     output_channels: int,
     encoder_blocks_per_stage: Sequence[int] | None = None,
+    deep_supervision: bool = True,
 ) -> int:
-    """Count convolution output elements for one patch with deep supervision.
+    """Count convolution output elements for one patch.
 
     Count two convolutions per plain encoder stage, or a separate stem and
     the planned residual blocks and shortcuts. The decoder includes
-    upsampling, one or two convolutions, and a segmentation projection at
-    each resolution. ``strides`` excludes the stride-one stem. This proxy
+    upsampling, one or two convolutions, and the final segmentation projection.
+    With ``deep_supervision``, it also counts auxiliary projections.
+    ``strides`` excludes the stride-one stem. This proxy
     does not estimate allocator bytes or peak runtime memory.
     """
     shape = tuple(patch_size)
@@ -46,10 +48,11 @@ def count_conv_activations(
         )
         decoder_convs = 1
     decoder = sum(
-        volume * ((1 + decoder_convs) * features + output_channels)
+        volume * (1 + decoder_convs) * features
         for volume, features in zip(stage_volumes[:-1], channels[:-1])
     )
-    return encoder + decoder
+    projected_volume = sum(stage_volumes[:-1]) if deep_supervision else stage_volumes[0]
+    return encoder + decoder + projected_volume * output_channels
 
 
 def conv_activation_budget(spatial_dims: int, gpu_gb: float, mixed_precision: bool) -> float:

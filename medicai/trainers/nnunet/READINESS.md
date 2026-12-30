@@ -110,10 +110,10 @@ deterministic parity separate from stochastic fit scores and speed.
 
 #### Pre-fit And Crop Gaps
 
-- [ ] Match the upstream planning proxy at the BTCV low-res patch boundary without changing deep supervision during training.
+- [ ] Sign off the final-head planning proxy on real BTCV and regression cohorts, and on plain/ResEnc M boundary sweeps. The BTCV boundary test now passes locally without changing training deep supervision.
 - [ ] Match categorical cache resampling on shared ACDC, Spleen, BTCV, and Vesuvius grids, including ties, source ignore IDs, and synthetic padding. Rerun BraTS and Heart as regression controls.
 - [ ] Match Vesuvius CT calibration against shared voxels, without making ignored locations trainable. Vesuvius is 3D; its `2d` configuration samples volume slices.
-- [ ] Match mixed odd/even crop origins in nnU-Net augmentation without changing generic `CenterCrop` behavior.
+- [ ] Verify mixed odd/even crop origins on JAX JIT and real patches. The nnU-Net-local integer crop matches the upstream synthetic reference in local eager 2D, 3D, and dummy-2D comparisons without changing generic `CenterCrop` behavior.
 - [ ] Verify cache invalidation after fingerprint, plan, or resampling changes. Finish the per-cohort matrix, including malignant and normal/empty BUSI cases, before sign-off.
 
 Multi-host (multiple machines), multi-process training, uneven device

@@ -800,8 +800,9 @@ patches (including dummy-2D), and non-JAX backends use per-patch augmentation.
 Validation patches are not augmented.
 Rotation and scaling are selected independently per patch. If both are
 selected, one resampling pass applies the combined operation. The standard
-path uses `CenterCrop` to return the enlarged image and label to the planned
-patch size. If neither is selected, only flips and the final crop run.
+path crops the enlarged image and label to the planned patch size, using
+nnU-Net's integer center for odd/even patch sizes. If neither is selected,
+only flips and the final crop run.
 TensorFlow augmentation stays eager while the RandomAffine XLA path is not
 validated on released versions.
 

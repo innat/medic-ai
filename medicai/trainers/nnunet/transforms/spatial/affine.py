@@ -6,11 +6,13 @@ from keras import ops
 
 from medicai.transforms.random.affine import _sample_batched_coordinates
 
+from .center_crop import patch_crop_start
+
 
 def center_window(source: Sequence[int], target: Sequence[int]) -> tuple[slice, ...]:
     if len(source) != len(target) or any(not 0 < out <= size for size, out in zip(source, target)):
         raise ValueError("The output patch must fit the source grid and have the same rank.")
-    starts = [(size - out) // 2 for size, out in zip(source, target)]
+    starts = [patch_crop_start(size, out) for size, out in zip(source, target)]
     return tuple(slice(start, start + size) for start, size in zip(starts, target))
 
 

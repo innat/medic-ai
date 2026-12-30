@@ -13,6 +13,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_parity import (
     first_difference,
     plan_comparison,
 )
+from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_replay import label_disagreements
 
 pytestmark = pytest.mark.unit
 
@@ -26,11 +27,15 @@ def test_acdc_cli_checks_frame_count_before_staging(count, tmp_path, monkeypatch
         ["prefit", "acdc", "--root", path, "--work", path, "--output", path, "--cases", str(count)],
     )
     calls = []
-    monkeypatch.setattr(nnunet_prefit_parity, "audit", lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        nnunet_prefit_parity, "audit", lambda *args, **kwargs: calls.append((args, kwargs))
+    )
 
     if count == 20:
         nnunet_prefit_parity.main()
-        assert calls == [("acdc", tmp_path, tmp_path, tmp_path, 20, 2)]
+        assert calls == [
+            (("acdc", tmp_path, tmp_path, tmp_path, 20, 2), {"isolate_preprocessing": False})
+        ]
     else:
         with pytest.raises(SystemExit) as exc:
             nnunet_prefit_parity.main()
@@ -57,6 +62,16 @@ def test_prefit_comparison_only_cleans_synthetic_padding():
     assert not report["labels_exact"] and report["labels_exact_after_padding_cleanup"]
     cleaned[1, 1] = 0
     assert not compare_arrays(image, labels, image, cleaned)["labels_exact_after_padding_cleanup"]
+
+
+def test_label_replay_counts_changed_ids_without_mutating_cache():
+    left = np.array([[-1, 2, 1, 1]])
+    right = np.array([[0, 0, 2, 2]])
+    report = label_disagreements(left, right)
+
+    assert report["class_changes"] == {"1->2": 2, "2->0": 1}
+    assert report["changed_voxels"] == 3
+    assert left[0, 0] == -1
 
 
 def test_prefit_plan_compares_values_not_container_types():

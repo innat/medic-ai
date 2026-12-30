@@ -159,6 +159,8 @@ def patch_activation_count(
     output_channels: int,
     preset: PlanningPreset = _PLAIN,
 ) -> int:
+    # Upstream sizes the reference network with the final head only; training
+    # still builds all of the planned auxiliary heads.
     return count_conv_activations(
         patch,
         strides,
@@ -166,6 +168,7 @@ def patch_activation_count(
         max_filters=preset.max_filters(len(patch)),
         output_channels=output_channels,
         encoder_blocks_per_stage=preset.block_counts(len(strides) + 1),
+        deep_supervision=False,
     )
 
 
