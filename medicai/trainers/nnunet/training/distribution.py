@@ -11,13 +11,15 @@ import keras
 BatchPolicy = Literal["global", "per_device"]
 
 
-def active_data_parallel(batch_policy: BatchPolicy) -> keras.distribution.DataParallel | None:
+def active_data_parallel(
+    batch_policy: BatchPolicy | None,
+) -> keras.distribution.DataParallel | None:
     """Validate the supported single-process JAX distribution scope."""
-    if batch_policy not in ("global", "per_device"):
-        raise ValueError("batch_policy must be 'global' or 'per_device'.")
+    if batch_policy not in (None, "global", "per_device"):
+        raise ValueError("batch_policy must be None, 'global', or 'per_device'.")
     distribution = keras.distribution.distribution()
     if distribution is None:
-        if batch_policy != "global":
+        if batch_policy == "per_device":
             raise ValueError(
                 "batch_policy='per_device' requires an active Keras DataParallel scope."
             )
@@ -34,7 +36,7 @@ def active_data_parallel(batch_policy: BatchPolicy) -> keras.distribution.DataPa
 
 def resolve_training_batch(
     planned_batch_size: int,
-    batch_policy: BatchPolicy,
+    batch_policy: BatchPolicy | None,
     distribution: keras.distribution.DataParallel | None,
 ) -> tuple[int, dict[str, Any] | None]:
     """Return the effective global batch and its resumable mesh metadata."""
@@ -43,6 +45,8 @@ def resolve_training_batch(
     if distribution is None:
         return planned_batch_size, None
 
+    if batch_policy is None:
+        batch_policy = "per_device"
     devices = [str(device) for device in distribution.device_mesh.devices]
     replicas = len(devices)
     batch_size = (

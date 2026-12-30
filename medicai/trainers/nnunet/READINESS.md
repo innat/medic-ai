@@ -43,6 +43,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.
 - [x] Verify single-host data-parallel fit and recovery on two real T4s for native 2D. DRIVE ResEnc M completed at global batches 12 and 24, and synthetic native 2D restored exact model and optimizer state.
+- [x] Use the planned batch per device by default inside the mesh. Odd planned batches multiply into equal shards without padding. An explicit fixed global batch must divide evenly; neither policy changes the learning-rate schedule.
 - [ ] Extend single-host data-parallel coverage to representative 3D workloads, including matched numerical results, recovery, and per-device memory.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
@@ -90,10 +91,23 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Decide whether to select the JAX shuffle/shared-vote path internally or retain the native path alone, then remove the temporary public benchmark switch.
 - [ ] Run longer matched folds for quality comparisons, finish the real-data usage examples, and sign off the full single-device workflow before leaving draft.
 
-Multi-host training, uneven device shards, automatic hardware memory probing,
-and importing upstream CLI artifacts are outside the current release
-checklist. Matching upstream's
-public API or reproducing its RNG bit-for-bit is not a workflow requirement.
+### Paired Release Checks
+
+Use the same upstream revision, raw case bytes, source geometry, labels,
+and fold assignments for BraTS (regions), ACDC (anisotropic multiclass),
+and MSD Spleen (CT binary). BraTS and ACDC have partial stage-by-stage
+evidence; CT cascade tests on Lung do not substitute for the Spleen check.
+
+- [ ] **Before training:** Compare fingerprint geometry, plans (spacing, axes, patches, batch and topology), and cached foreground masks, intensities, and sampling locations. Use shared foreground voxels to compare normalization math; report independent fingerprint sampling and capacity-driven plan differences separately. Compare discrete values exactly and floating-point values at stated tolerances.
+- [ ] **No-random and fixed transforms:** Send identical real crops through both native pipelines with random stages disabled, then replay the same explicit spatial and intensity parameters individually. Check images, masks, and auxiliary targets. Synthetic disabled/flip/zoom/rotation comparisons passed on matched-parity crops; real inputs, intensity transforms, and mixed-parity borders remain open.
+- [ ] **Training math:** Verify SGD, clipping, polynomial LR at each epoch, loss values and gradients, deep-supervision weights, and pooled Dice on the same batches and update schedule. Account for the documented Dice loss constant offset and different CE input conventions. Extend the passing fixed-logit and one-update checks to matched multi-step trajectories; compare stochastic fits across folds/seeds rather than requiring the same Dice at every epoch.
+- [ ] **Inference and cleanup:** Replay the same checkpoint outputs or frozen logits through window aggregation, TTA, source-space export, and postprocessing. Check shared geometry, logits/probabilities, hard masks, and selected cleanup on held-out cases. Keep the passing ACDC integer-grid export as a reference until the production tolerance passes.
+- [ ] **JAX fast-path default:** Before promoting the combined shuffle decoder and shared voting, verify held-out per-region Dice across matched runs plus warm fit speed and cold-start memory. Existing tensor and timing checks are not a full quality comparison.
+
+Multi-host (multiple machines), multi-process training, uneven device
+shards, and automatic hardware memory probing are outside the current
+checklist. MedicAI will not reproduce the upstream CLI. Matching its public
+API or reproducing its RNG bit-for-bit is not a workflow requirement.
 
 ## Evidence
 

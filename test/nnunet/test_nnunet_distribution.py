@@ -38,6 +38,7 @@ class ObserveFit(keras.callbacks.Callback):
 
     def on_epoch_end(self, epoch, logs=None):
         self.observations["epochs"].append(epoch)
+        self.observations["lr"].append(float(logs["learning_rate"]))
         self.observations["final"] = self.state()
         if self.interrupt:
             raise InterruptFit("stop after the epoch backup")
@@ -102,6 +103,10 @@ def test_global_and_per_device_batches_use_equal_shards():
     assert batch == 12 and metadata["per_device_batch_size"] == 6
     batch, metadata = resolve_training_batch(12, "per_device", mesh)
     assert batch == 24 and metadata["per_device_batch_size"] == 12
+    batch, metadata = resolve_training_batch(13, None, mesh)
+    assert batch == 26 and metadata["per_device_batch_size"] == 13
+    assert metadata["batch_policy"] == "per_device"
+    assert resolve_training_batch(13, None, None) == (13, None)
     with pytest.raises(ValueError, match="must be divisible"):
         resolve_training_batch(13, "global", mesh)
 
@@ -134,20 +139,20 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial
         return builder(dataset, **kwargs)
 
     monkeypatch.setattr(pipeline_module, "build_pygrain_dataset", record_stream)
-    before, after = {"epochs": []}, {"epochs": []}
+    before, after = {"epochs": [], "lr": []}, {"epochs": [], "lr": []}
     with distribution.scope():
         with pytest.raises(ValueError, match="built-in"):
             pipeline.fit(x=object())
         with pytest.raises(InterruptFit, match="epoch backup"):
             pipeline.fit(
                 **fit,
-                batch_policy="per_device",
                 callbacks=[PerFoldFactory(lambda: ObserveFit(before, interrupt=True))],
             )
     assert batch_sizes == [4, 4]
     (signature_path,) = pipeline.output_path.rglob("training_run.json")
     metadata = json.loads(signature_path.read_text())["run_metadata"]
     assert metadata["batch_size"] == 4
+    assert metadata["distribution"]["batch_policy"] == "per_device"
     assert metadata["distribution"]["per_device_batch_size"] == 2
     assert metadata["distribution"]["devices"] == devices[:2]
     plan = nnUNetPlan.from_json(pipeline.plan_path)
@@ -156,7 +161,11 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial
     reopened = nnUNetPipeline(tmp_path)
     with distribution.scope():
         with pytest.raises(ValueError, match="training settings differ"):
-            reopened.fit(**fit, callbacks=[PerFoldFactory(lambda: ObserveFit(after))])
+            reopened.fit(
+                **fit,
+                batch_policy="global",
+                callbacks=[PerFoldFactory(lambda: ObserveFit(after))],
+            )
         history = reopened.fit(
             **fit,
             batch_policy="per_device",
@@ -165,6 +174,7 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial
     assert batch_sizes == [4, 4, 2, 2, 4, 4, 4]
     assert stream_start_epochs == [0, 0, 0, 0, 0, 0, 1]
     assert before["epochs"] == [0] and after["epochs"] == [1]
+    assert before["lr"] + after["lr"] == pytest.approx([0.01, 0.01 * 0.5**0.9])
     for saved, restored in zip(before["final"], after["initial"], strict=True):
         np.testing.assert_array_equal(saved, restored)
     assert np.isfinite(history["val_loss"]).all()

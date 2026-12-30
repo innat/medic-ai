@@ -8,8 +8,8 @@ def padded_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     from jax import lax
     from jax import numpy as jnp
 
-    # TODO(release-cleanup): Remove the padded benchmark path after comparing with
-    # native JAX (jax-ml/jax#31662); explicit padding can cost memory.
+    # TODO(release-cleanup): Rebenchmark native Conv3DTranspose when
+    # https://github.com/jax-ml/jax/issues/31662 is fixed. Explicit padding can cost memory.
     kernel, bias = kernel.astype(image.dtype), bias.astype(image.dtype)
     # Insert zeros between input voxels and use a regular convolution instead
     # of lowering through JAX's transpose-convolution path.
@@ -29,8 +29,8 @@ def shuffle_conv3d_transpose(image: Any, kernel: Any, bias: Any) -> Any:
     """Project eight disjoint output voxels per input voxel, then interleave them."""
     from jax import numpy as jnp
 
-    # TODO(release-cleanup): Recheck the native backward path (jax-ml/jax#31662)
-    # on our decoder shapes before keeping this as an internal optimization.
+    # TODO(release-cleanup): Rebenchmark native Conv3DTranspose backward on
+    # nnU-Net decoder shapes when https://github.com/jax-ml/jax/issues/31662 is fixed.
     batch, depth, height, width, in_channels = image.shape
     out_channels = bias.shape[0]
     # Kernel and stride both equal 2 on each axis, so output blocks do not

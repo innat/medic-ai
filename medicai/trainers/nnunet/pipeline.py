@@ -118,8 +118,8 @@ class nnUNetPipeline:
         manifest_file: str | Path | None = None,
         trainer: type[nnUNetTrainer] | nnUNetTrainer = nnUNetTrainer,
         *,
-        # TODO(release-cleanup): Drop the public benchmark switch after deciding
-        # whether to select the fast path internally or keep the native path alone.
+        # TODO(release-cleanup): Revisit the default after matched held-out quality
+        # and cold-start memory checks of the combined decoder and voting path.
         jax_fast_training: bool = False,
     ) -> None:
         """Set up dataset paths and the built-in training recipe.
@@ -1004,7 +1004,7 @@ class nnUNetPipeline:
         x=None,
         validation_data=None,
         *,
-        batch_policy: BatchPolicy = "global",
+        batch_policy: BatchPolicy | None = None,
         **fit_kwargs: Any,
     ) -> dict[str, Any]:
         """Fit the compiled model using an internal cross-validation fold.
@@ -1042,11 +1042,11 @@ class nnUNetPipeline:
             x: Optional custom Keras training input. If omitted, the selected
                 cross-validation training partition is sampled internally.
             validation_data: Optional custom validation data used with ``x``.
-            batch_policy: Interpretation of the planned patch batch size.
-                ``"global"`` (default) splits the planned total evenly across
-                the mesh. ``"per_device"`` uses the planned size on every
-                selected device, multiplying the total by the device count.
-                Scaling requires an active JAX DataParallel scope.
+            batch_policy: How to interpret the planned batch on a JAX mesh.
+                By default, each selected device gets the planned size and
+                Grain emits their combined batch. Specify ``"global"`` to
+                keep the planned total; it must divide evenly across the mesh.
+                Outside a mesh, the default uses the planned size unchanged.
                 Restore interrupted training with the same policy and mesh.
             **fit_kwargs: Additional supported Keras ``Model.fit`` keyword
                 arguments. ``batch_size`` and ``steps_per_epoch`` are managed

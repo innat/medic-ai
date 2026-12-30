@@ -1093,22 +1093,27 @@ import keras
 distribution = keras.distribution.DataParallel(devices=["gpu:0", "gpu:1"])
 with distribution.scope():
     pipeline.compile(jit_compile=True)  # Optional unless overriding Keras defaults.
-    history = pipeline.fit(fold=0, epochs=10, batch_policy="global")
+    history = pipeline.fit(fold=0, epochs=10)
 ```
 
-With a planned batch of 12, `batch_policy="global"` (the default) gives
-each of two GPUs 6 patches. `batch_policy="per_device"` gives each GPU
-12 patches for a global batch of 24. The global batch must divide evenly
-across the mesh. Use per-device scaling only if each selected GPU can hold
-that batch, including its replicated model and optimizer. Memory is not
-pooled or automatically balanced between devices.
+The default treats the planned batch as a **per-device** batch. A plan of
+12 on two GPUs gives 12 patches per GPU and a global batch of 24; a plan
+of 13 gives 13 per GPU and a global batch of 26, without padding. Set
+`batch_policy="global"` to keep the planned total (12 gives 6 per GPU).
+An explicit global total must divide evenly across the mesh. Use a mesh
+on which each device can hold its local batch, model and optimizer.
+Memory is not pooled or automatically balanced between devices.
 
 Grain produces one global batch and Keras shards it across devices. Patch
 size, steps per epoch, and the learning-rate schedule remain unchanged;
-scaling the batch changes how many patches an epoch sees. The saved plan
-and `pipeline.dataset()` preview keep the original batch size. The fold's
-`training_run.json` records the effective batch, per-device batch, and mesh;
-an interrupted run must resume with the same policy and layout.
+scaling the batch changes how many patches an epoch sees, not the number
+of scheduled optimizer steps. Neither the pipeline nor Keras automatically
+scales the learning rate. Use `compile(optimizer=...)` or a learning-rate
+callback if you want a different schedule. For an equal-batch comparison
+with one GPU or upstream, use `batch_policy="global"`. The saved plan and
+`pipeline.dataset()` preview keep the original batch size. Resume with the
+same policy and mesh recorded in `training_run.json`; for interrupted
+runs started under the previous default, pass `batch_policy="global"`.
 
 This path requires the built-in training and validation Grain streams.
 Multi-process and multi-host training are not supported. Run `evaluate()`,
@@ -1248,6 +1253,10 @@ voting for center-output training patches. It requires the built-in network
 hook and the intensity recipe used in the benchmark. It applies only to
 `3d_fullres` plans with stride `(2, 2, 2)` at every decoder stage and no
 dummy-2D augmentation. Other plans and backends use the native path.
+The shuffle computes learned upsampling with the same transposed-convolution
+weights. Plain `UpSampling3D` repeats voxels and would change the decoder's
+behavior. Keep this path opt-in until the combined recipe passes matched
+held-out quality and cold-start memory checks.
 
 Reuse an existing compatible preprocessed cache. For comparisons, use a
 separate `output_path`. Resume with the same training options: the effective
