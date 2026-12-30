@@ -929,7 +929,8 @@ The more frequent scoring completed both fold-0 arms. Its summary
 initially stopped because the validation case IDs had different list
 orders, despite both checkpoints scoring the same four images. The
 comparison now checks validation membership while keeping the other
-fit and cache checks. Only fold 1 needs rerunning.
+fit and cache checks. The follow-up reused the two completed fold-0
+reports and trained fold 1 on a separate, disjoint four-image holdout.
 
 | Fold 0 Dice target | First measured one-T4 checkpoint | First measured two-T4 checkpoint | Two-T4 time saved |
 | --- | ---: | ---: | ---: |
@@ -943,3 +944,17 @@ took 406.31 s versus 468.19 s (13.2% less), with Dice 0.74161 versus
 0.74265. The same-epoch speedup is not the time-to-target result:
 the one-T4 arm first cleared 0.74 at epoch 10 and the two-T4 arm
 first cleared it at epoch 12. No timing is interpolated between saves.
+
+| Held-out fold | First measured Dice >= 0.74, one / two T4s | Time saved to target | Epoch 12 fit, one / two T4s | Epoch 12 Dice, one / two T4s |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 413.05 / 406.31 s | 6.75 s (1.6%) | 468.19 / 406.31 s | 0.74265 / 0.74161 |
+| 1 | 250.80 / 218.85 s | 31.96 s (12.7%) | 458.03 / 386.18 s | 0.77664 / 0.77622 |
+
+Both fold-1 arms first exceeded the target at epoch 4, scoring 0.75817
+and 0.75924. Both folds used a fixed global batch of 12 and both arms
+applied 188 updates by epoch 12. Two T4s reduced epoch-12 fit time by
+13.2-15.7% and warm training-phase time (excluding validation and
+checkpoint work) by 30.3-32.4%. The first-measured threshold gain depends
+on the fold and checkpoint cadence. These are fixed-global-batch results,
+not a benchmark of the new per-device default (global batch 24 on two
+T4s for this plan).
