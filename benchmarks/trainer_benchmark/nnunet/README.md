@@ -55,7 +55,8 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_planner_fit_memory.py` | Compare sampled GPU memory for current and final-head-estimate boundary plans, using real deep-supervision training steps on resident synthetic inputs. |
 | `nnunet_real_planner_memory.py` | Sweep real ACDC and native DRIVE fingerprints for patch/batch changes, then profile isolated fits on the selected real-data plans. |
-| `nnunet_drive_distributed.py` | Compare one- and two-GPU DRIVE fits at equal step or patch budgets. Profile input waits, GPU activity, and device-resident steps. Use `--resume` to measure `BackupAndRestore` separately from best-model saves and `--score-epochs` to evaluate selected recovery snapshots after training. |
+| `nnunet_drive_distributed.py` | Compare one- and two-GPU DRIVE fits at equal step or patch budgets. Select a held-out split with `--fold`. Use `--resume` to measure `BackupAndRestore` separately from best-model saves and `--score-epochs` to evaluate recovery snapshots after training. |
+| `nnunet_drive_time_to_dice.py` | Summarize two matched DRIVE reports (`single.json global.json`). Report when each run first reaches the chosen full-image Dice thresholds at a measured snapshot, without interpolating. |
 | `nnunet_drive_upstream.py` | Plan the same losslessly staged DRIVE training images in upstream and measure a short native ResEnc M fit on its selected batch. |
 | `nnunet_drive_memory_stages.py` | Freeze real DRIVE patches and profile loader, model training, validation, and validation after training in separate JAX processes. |
 | `nnunet_drive_fit_replay.py` | Compare live and frozen Grain streams under the same full DRIVE fit, with and without per-batch synchronization. |

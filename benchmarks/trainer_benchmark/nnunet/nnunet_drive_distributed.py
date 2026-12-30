@@ -298,7 +298,7 @@ def score_snapshots(pipeline, observer: ObserveDistributedFit, device: str, repo
             row = report["epochs"][epoch - 1]
             started = perf_counter()
             scores = pipeline.evaluate(
-                fold=0,
+                fold=observer.args.fold,
                 checkpoint=path.resolve(),
                 output_path=path.parent / f"benchmark_epoch_{epoch}_evaluation",
                 tta=[],
@@ -311,6 +311,9 @@ def score_snapshots(pipeline, observer: ObserveDistributedFit, device: str, repo
                     "evaluation_seconds": perf_counter() - started,
                     "foreground_mean": scores["foreground_mean"],
                     "case_ids": sorted(item["case_id"] for item in scores["metric_per_case"]),
+                    "case_metrics": {
+                        item["case_id"]: item["metrics"] for item in scores["metric_per_case"]
+                    },
                 }
             )
 
@@ -321,6 +324,7 @@ def run(args: argparse.Namespace) -> None:
     required_devices = 1 if args.arm == "single" else 2
     report = {
         "arm": args.arm,
+        "fold": args.fold,
         "keras": keras.__version__,
         "devices": devices,
         "visible_logical_cpus": os.cpu_count(),
@@ -337,11 +341,7 @@ def run(args: argparse.Namespace) -> None:
         keras.utils.set_random_seed(57)
         keras.mixed_precision.set_global_policy("mixed_float16")
         pipeline, fixture = open_drive(args.work, batch=12)
-        pipeline.output_path = (
-            args.work
-            / "distributed"
-            / f"{args.arm}_{args.threads}_{args.steps}_{args.validation_steps}_{'recovery' if args.resume else 'no_recovery'}"
-        )
+        pipeline.output_path = output_path(args)
         report["cache_sha256"] = fixture["cache_sha256"]
         scope = (
             keras.device(devices[0])
@@ -381,6 +381,7 @@ def run(args: argparse.Namespace) -> None:
             if args.resume:
                 stack.enter_context(profile_recovery_callback(observer.recovery_seconds))
             pipeline.fit(
+                fold=args.fold,
                 epochs=args.epochs,
                 resume=args.resume,
                 validation_steps=args.validation_steps,
@@ -505,12 +506,24 @@ def run(args: argparse.Namespace) -> None:
         save_json(args.output, report)
 
 
+def output_path(args: argparse.Namespace) -> Path:
+    """Keep each fold and benchmark arm in an isolated output directory."""
+    recovery = "recovery" if args.resume else "no_recovery"
+    return (
+        args.work
+        / "distributed"
+        / f"{args.arm}_{args.threads}_{args.steps}_{args.validation_steps}_{recovery}"
+        / f"fold_{args.fold}"
+    )
+
+
 def main() -> None:
     """Run one arm per fresh process, excluding the cold epoch from throughput."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm", choices=("single", "global", "per_device"))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--fold", type=int, default=0)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--validation-steps", type=int, default=2)
@@ -542,8 +555,9 @@ def main() -> None:
     if (
         not 1 <= args.warmup_epochs < args.epochs
         or min(args.steps, args.validation_steps, args.threads) < 1
+        or args.fold < 0
     ):
-        parser.error("Use positive step and reader counts and at least one warm epoch.")
+        parser.error("Use positive step and reader counts, a nonnegative fold, and a warm epoch.")
     if args.resident_steps < 0 or (args.resident_steps and not args.profile_loader):
         parser.error("Use a nonnegative replay step count; replay requires --profile-loader.")
     if args.resident_nvtx and not args.resident_steps:

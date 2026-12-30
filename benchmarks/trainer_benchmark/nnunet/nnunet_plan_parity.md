@@ -839,3 +839,13 @@ The fixed global batch reached nearly the same held-out Dice about
 time but did not reach that Dice in the matched-patch run, which applied
 half as many updates. These are the sampled snapshots of one fold, not
 an interpolated estimate of time to a target Dice.
+
+The first measured snapshot at or above 0.74 Dice took 448.37 s on one
+T4 and 384.36 s on two, a 64.01 s (14.3%) wall-time saving. Summed warm
+epochs 3-12 took 249.05 s and 205.78 s respectively, a 17.4% saving. Both
+arms applied 188 updates by epoch 12. These are checkpoint times for
+one held-out fold of four images, not exact threshold-crossing times.
+The follow-up keeps global batch 12 and scores epochs 2, 4, 6, 8, 10,
+and 12 on two folds. It reports the first measured crossing per fold
+without treating a missed threshold or a higher patch throughput as
+evidence of faster training to the same quality.
