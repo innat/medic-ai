@@ -730,6 +730,35 @@ versus 62 in each batch-12 arm. This compares throughput, not time to
 equivalent validation quality. A longer run scored on the same held-out
 images is needed for that comparison.
 
+#### Resident CUDA Trace
+
+Nsight Systems captured 12 warmed resident updates per arm on the same
+two T4s, linked through a PCIe host bridge (`PHB`). A second trial on
+each arm ran outside the capture. The resident control reuses the
+compiled Keras step and has no per-step loader or input placement.
+
+| T4s / global batch | Patches per GPU | Step outside capture | NCCL kernels per GPU per step | NCCL active without other kernels, per step (GPU 0 / 1) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 12 | 12 | 682 ms | 0 | 0 ms / n/a |
+| 2 / 12 | 6 | 487 ms | 18 | 60 / 36 ms |
+| 2 / 24 | 12 | 911 ms | 17 | 203 / 38 ms |
+
+At fixed global batch 12, resident step time fell 28.6%. The sum of
+named NCCL kernel time without overlap is not the collective's causal
+cost: it can include time waiting for the peer. In the batch-24 capture,
+GPU 0 spent much longer in NCCL while GPU 1 spent longer in other
+kernels, yet the two kernel streams spanned about 892 ms per step each.
+The capture does not separate transfer from peer wait or prove a Keras
+regression. The 140M-parameter model uses instance normalization, not
+batch normalization, so synchronized BatchNorm is not an explanation.
+
+For the longer fixed-batch quality run below, the warm training phase
+alone took 130.13 s on one T4 and 90.05 s on two (30.8% less). Epoch-end
+work took 111.88 s and 110.84 s respectively, including roughly 84-85 s
+of recovery callbacks in each arm. That nearly fixed cost explains why
+the whole warm fit improved less than either the training phase or the
+resident step. Do not estimate a per-step time from the full-fit ratio.
+
 #### Recovery Cost And Held-Out Dice
 
 The GPU scaling controls used `resume=False`. Their one weight save per
