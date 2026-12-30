@@ -58,3 +58,51 @@ def test_cuda_trace_does_not_double_count_overlap_between_streams(tmp_path):
         "kernel_span_ms": 8.0,
     }
     assert report["1"]["active_ms"] == {"nccl": 0.0, "other": 8.0}
+
+
+def test_cuda_trace_pairs_collectives_and_excludes_overlapped_work(tmp_path):
+    path = tmp_path / "collectives.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE StringIds(id INT, value TEXT)")
+        connection.executemany(
+            "INSERT INTO StringIds VALUES (?, ?)", [(0, "conv"), (1, "ncclDevKernel_AllReduce")]
+        )
+        connection.execute(
+            "CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(deviceId INT, start INT, end INT, demangledName INT)"
+        )
+        events = [(0, 0, 8, 1), (1, 3, 7, 1), (0, 1, 4, 0), (1, 5, 6, 0)]
+        connection.executemany(
+            "INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?, ?, ?, ?)",
+            [
+                (gpu, (start + offset) * 10**6, (end + offset) * 10**6, name)
+                for offset in (0, 20)
+                for gpu, start, end, name in events
+            ],
+        )
+
+    report = summarize_trace(path, steps=2)["collectives"]
+    assert report["kernels_per_step"] == 1
+    assert report["pairs_without_joint_activity"] == 0
+    assert report["summed_arrival_skew_ms_per_step"] == 3
+    assert report["joint_ms_per_step"] == 4
+    assert report["devices"] == {
+        "0": {
+            "ms_per_step": {"pre_peer": 3, "joint": 4, "tail": 1},
+            "ms_per_step_without_other_kernels": {"pre_peer": 1, "joint": 3, "tail": 1},
+        },
+        "1": {
+            "ms_per_step": {"pre_peer": 0, "joint": 4, "tail": 0},
+            "ms_per_step_without_other_kernels": {"pre_peer": 0, "joint": 3, "tail": 0},
+        },
+    }
+
+    with pytest.raises(ValueError, match="every captured step"):
+        summarize_trace(path, steps=3)
+    with sqlite3.connect(path) as connection:
+        connection.execute("INSERT INTO StringIds VALUES (2, 'ncclDevKernel_AllGather')")
+        connection.execute(
+            "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET demangledName = 2 "
+            "WHERE deviceId = 1 AND start = 3000000"
+        )
+    with pytest.raises(ValueError, match="do not match"):
+        summarize_trace(path, steps=2)
