@@ -98,13 +98,23 @@ and fold assignments. The paired cohort matrix is BraTS, ACDC, MSD Spleen,
 BTCV abdomen, and MSD Heart for medical volumes; DRIVE, ISIC 2017, and BUSI
 ultrasound for native 2D; and Vesuvius for a nonmedical volume with ignored
 voxels. First audit bounded labeled cohorts on CPU without fitting a model.
-Existing BraTS, ACDC, and DRIVE evidence does not sign off the new matrix.
+Every cohort must pass the applicable correctness gates below. Existing
+bounded checks on individual datasets do not sign off the matrix. Keep
+deterministic parity separate from stochastic fit scores and speed.
 
 - [ ] **Before training:** Compare fingerprint geometry, plans (spacing, axes, patches, batch and topology), and cached foreground masks, intensities, and sampling locations. Use shared foreground voxels to compare normalization math; report independent fingerprint sampling and capacity-driven plan differences separately. Compare discrete values exactly and floating-point values at stated tolerances.
 - [ ] **No-random and fixed transforms:** Send identical real crops through both native pipelines with random stages disabled, then replay the same explicit spatial and intensity parameters individually. Check images, masks, and auxiliary targets. Synthetic disabled/flip/zoom/rotation comparisons passed on matched-parity crops; real inputs, intensity transforms, and mixed-parity borders remain open.
 - [ ] **Training math:** Verify SGD, clipping, polynomial LR at each epoch, loss values and gradients, deep-supervision weights, and pooled Dice on the same batches and update schedule. Account for the documented Dice loss constant offset and different CE input conventions. Extend the passing fixed-logit and one-update checks to matched multi-step trajectories; compare stochastic fits across folds/seeds rather than requiring the same Dice at every epoch.
 - [ ] **Inference and cleanup:** Replay the same checkpoint outputs or frozen logits through window aggregation, TTA, source-space export, and postprocessing. Check shared geometry, logits/probabilities, hard masks, and selected cleanup on held-out cases. Keep the passing ACDC integer-grid export as a reference until the production tolerance passes.
 - [ ] **JAX fast-path default:** Before promoting the combined shuffle decoder and shared voting, verify held-out per-region Dice across matched runs plus warm fit speed and cold-start memory. Existing tensor and timing checks are not a full quality comparison.
+
+#### Pre-fit And Crop Gaps
+
+- [ ] Match the upstream planning proxy at the BTCV low-res patch boundary without changing deep supervision during training.
+- [ ] Match categorical cache resampling on shared ACDC, Spleen, BTCV, and Vesuvius grids, including ties, source ignore IDs, and synthetic padding. Rerun BraTS and Heart as regression controls.
+- [ ] Match Vesuvius CT calibration against shared voxels, without making ignored locations trainable. Vesuvius is 3D; its `2d` configuration samples volume slices.
+- [ ] Match mixed odd/even crop origins in nnU-Net augmentation without changing generic `CenterCrop` behavior.
+- [ ] Verify cache invalidation after fingerprint, plan, or resampling changes. Finish the per-cohort matrix, including malignant and normal/empty BUSI cases, before sign-off.
 
 Multi-host (multiple machines), multi-process training, uneven device
 shards, and automatic hardware memory probing are outside the current
