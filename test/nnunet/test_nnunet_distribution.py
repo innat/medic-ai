@@ -5,6 +5,10 @@ import keras
 import numpy as np
 import pytest
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_atomic_recovery import (
+    AtomicEpochBackup,
+    read_atomic_epoch,
+)
 from medicai.trainers.nnunet import (
     CaseRecord,
     CrossValidationConfig,
@@ -14,6 +18,7 @@ from medicai.trainers.nnunet import (
     nnUNetPipeline,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.training import trainer as trainer_module
 from medicai.trainers.nnunet.training.distribution import resolve_training_batch
 from medicai.trainers.nnunet.utils.config import nnUNetPlan
 
@@ -103,22 +108,28 @@ def test_global_and_per_device_batches_use_equal_shards():
 
 @pytest.mark.integration
 @pytest.mark.parametrize("spatial_dims", [2, 3], ids=["native-2d", "native-3d"])
-def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial_dims):
+@pytest.mark.parametrize("atomic", [False, True], ids=["stock-backup", "atomic-prototype"])
+def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial_dims, atomic):
     if keras.config.backend() != "jax":
         pytest.skip("nnU-Net data-parallel training currently requires JAX.")
     devices = keras.distribution.list_devices()
     if len(devices) < 2:
         pytest.skip("Two JAX devices are required, including virtual CPU devices.")
     pytest.importorskip("grain")
+    if atomic:
+        monkeypatch.setattr(keras.callbacks, "BackupAndRestore", AtomicEpochBackup)
+        monkeypatch.setattr(trainer_module, "read_backup_epoch", read_atomic_epoch)
     pipeline = make_pipeline(tmp_path, monkeypatch, spatial_dims)
     cv = CrossValidationConfig(n_folds=3)
     fit = dict(cross_validation=cv, epochs=2, resume=True, verbose=0)
     distribution = keras.distribution.DataParallel(devices=devices[:2])
     builder = pipeline_module.build_pygrain_dataset
     batch_sizes = []
+    stream_start_epochs = []
 
     def record_stream(dataset, **kwargs):
         batch_sizes.append(dataset.batch_size)
+        stream_start_epochs.append(kwargs["start_epoch"])
         assert keras.distribution.distribution() is None
         return builder(dataset, **kwargs)
 
@@ -152,6 +163,7 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial
             callbacks=[PerFoldFactory(lambda: ObserveFit(after))],
         )
     assert batch_sizes == [4, 4, 2, 2, 4, 4, 4]
+    assert stream_start_epochs == [0, 0, 0, 0, 0, 0, 1]
     assert before["epochs"] == [0] and after["epochs"] == [1]
     for saved, restored in zip(before["final"], after["initial"], strict=True):
         np.testing.assert_array_equal(saved, restored)

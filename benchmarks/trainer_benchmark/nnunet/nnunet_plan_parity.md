@@ -788,9 +788,28 @@ confirmed that `LossScaleOptimizer` saves inner optimizer values both
 in the wrapper's variable list and under `inner_optimizer`. This
 explains the extra file payload, not the overwrite gap: both paths
 serialized the same bytes. The measurements do not isolate HDF5 from
-filesystem behavior. Test a same-directory temporary write and atomic
-replacement with interrupted-fit recovery checks before changing
-the default recovery callback.
+filesystem behavior. [Keras issue #24309](https://github.com/keras-team/keras/issues/24309)
+reports the duplicate state in `.keras` archives, with a proposed fix in
+[PR #24315](https://github.com/keras-team/keras/pull/24315). The `.weights.h5`
+probe confirms the same duplication here. [Keras issue #24645](https://github.com/keras-team/keras/issues/24645)
+reports a separate interrupted-metadata recovery failure. Its merged fix,
+[PR #24651](https://github.com/keras-team/keras/pull/24651/files), also uses
+fresh writes. It reconciles the two files in `on_train_begin`, after MedicAI
+has read the epoch to position Grain. With Keras nightly
+`3.17.0.dev2026123004`, a simulated interruption between the two renames
+left committed epoch 1 metadata, epoch 2 weights, and pending epoch 2
+metadata. MedicAI read 1 for Grain before `fit`; Keras then recovered
+epoch 2 in `on_train_begin`. Upgrading Keras alone does not cover this
+ordering case. No Keras issue specifically reporting the overwrite
+slowdown was found.
+
+The benchmark-only `--atomic-recovery` arm writes a fresh staging file
+beside the backup directory, records the completed epoch in that HDF5
+file, then replaces the committed file. No half-written checkpoint can
+be discovered as a completed epoch. Fault injection and an interrupted
+2D/3D Grain fit exercise the prototype without changing production.
+This is single-writer process-interruption recovery on a local
+filesystem, not mid-epoch resume or power-loss durability.
 
 | T4s / global batch, recovery on | Epoch 4 Dice / fit time | Epoch 8 Dice / fit time | Epoch 12 Dice / fit time | Applied updates |
 | --- | ---: | ---: | ---: | ---: |

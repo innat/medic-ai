@@ -8,6 +8,10 @@ from time import perf_counter
 import keras
 import numpy as np
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_atomic_recovery import (
+    read_atomic_epoch,
+    write_atomic_epoch,
+)
 from benchmarks.trainer_benchmark.nnunet.nnunet_drive_memory_stages import open_drive
 from benchmarks.trainer_benchmark.nnunet.nnunet_planner_boundaries import save_json
 
@@ -31,8 +35,10 @@ def hdf_inventory(path: Path) -> dict:
     return report
 
 
-def measure_saves(model: keras.Model, directory: Path, repeats: int) -> dict:
-    """Alternate save order using the same model and an already populated recovery path."""
+def measure_saves(
+    model: keras.Model, directory: Path, repeats: int, *, atomic_recovery: bool = False
+) -> dict:
+    """Rotate save order using the same model and populated recovery destinations."""
     directory.mkdir(parents=True)
     recovery = directory / "training_backup" / "latest.weights.h5"
     recovery.parent.mkdir()
@@ -40,11 +46,26 @@ def measure_saves(model: keras.Model, directory: Path, repeats: int) -> dict:
     model.save_weights(best)
     model.save_weights(recovery)
     results: dict[str, list[dict]] = {"fresh": [], "overwrite": []}
+    atomic_dir = directory / "atomic_backup"
+    if atomic_recovery:
+        write_atomic_epoch(model, atomic_dir, 1)
+        results["atomic"] = []
+    kinds = tuple(results)
     order = []
     for trial in range(repeats):
-        pair = ("fresh", "overwrite") if trial % 2 == 0 else ("overwrite", "fresh")
-        order.extend(pair)
-        for kind in pair:
+        offset = trial % len(kinds)
+        trial_order = kinds[offset:] + kinds[:offset]
+        order.extend(trial_order)
+        for kind in trial_order:
+            if kind == "atomic":
+                started = perf_counter()
+                path = write_atomic_epoch(model, atomic_dir, trial + 2)
+                seconds = perf_counter() - started
+                epoch = read_atomic_epoch(atomic_dir, repeats + 1)
+                if epoch != trial + 2:
+                    raise RuntimeError(f"Atomic save committed the wrong epoch: {epoch}.")
+                results[kind].append({"seconds": seconds, "bytes": path.stat().st_size})
+                continue
             path = directory / f"best_{trial}.pending.weights.h5" if kind == "fresh" else recovery
             if path.exists() != (kind == "overwrite"):
                 raise RuntimeError(f"Unexpected initial file state for {kind} write.")
@@ -62,6 +83,11 @@ def measure_saves(model: keras.Model, directory: Path, repeats: int) -> dict:
             kind: median(row["seconds"] for row in rows) for kind, rows in results.items()
         },
         "file_contents": hdf_inventory(recovery),
+        **(
+            {"atomic_file_contents": hdf_inventory(path=atomic_dir / recovery.name)}
+            if atomic_recovery
+            else {}
+        ),
     }
 
 
@@ -99,7 +125,12 @@ def run(args: argparse.Namespace) -> None:
                 optimizer_slots=len(model.optimizer.variables),
             )
             report.update(
-                measure_saves(model, args.work / "checkpoint_io" / args.arm, args.repeats)
+                measure_saves(
+                    model,
+                    args.work / "checkpoint_io" / args.arm,
+                    args.repeats,
+                    atomic_recovery=args.atomic_recovery,
+                )
             )
         report["complete"] = True
     except Exception as exc:
@@ -117,6 +148,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--repeats", type=int, default=4)
+    parser.add_argument("--atomic-recovery", action="store_true")
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error("Use at least two write pairs to alternate save order.")

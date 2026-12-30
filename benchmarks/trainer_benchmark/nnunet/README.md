@@ -68,7 +68,8 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_acdc_cache_audit.py` | Compare crop, spacing, and axes before computing voxelwise image error and foreground label agreement on the native ACDC caches. No model fit is required. |
 | `nnunet_acdc_augmentation_ablation.py` | Apply no augmentation, MedicAI augmentation, and stock upstream augmentation to copies of the same captured crops. Replay each variant using the same upstream network initialization and schedule. |
 | `nnunet_cuda_trace.py` | Summarize named NCCL and other CUDA kernel activity from an Nsight SQLite export without double-counting overlapping streams. Use `--resident-nvtx` in the DRIVE runner to mark a warm replay trial. |
-| `nnunet_drive_checkpoint_io.py` | Alternate fresh-file and overwrite saves on the same compiled DRIVE model and optimizer, on one or two devices. Reports elapsed time and HDF5 group sizes without running a training step. |
+| `nnunet_drive_checkpoint_io.py` | Compare fresh-file and overwrite saves of the same DRIVE model and optimizer, on one or two devices, without training. `--atomic-recovery` adds a timed fresh write with an embedded epoch and atomic replacement. |
+| `nnunet_atomic_recovery.py` | Benchmark-only recovery callback used to test interrupted writes and epoch-boundary resume. Requires a local filesystem and a single writer; does not change nnU-Net defaults. |
 | `nnunet_resident_step.py` | Measure synchronized forward and update time with matched patches already on the accelerator. |
 | `nnunet_matched_backend.py` | Compare the same MedicAI network, inputs, and objective across Keras backends. |
 | `nnunet_backend_training.py` | Compare backend training using live Grain or prebuilt batches; can isolate Keras version effects. |
