@@ -771,6 +771,15 @@ isolating control is resident batch 6 on each T4 separately. Halving the
 single-T4 batch-12 time assumes linear compute scaling, which this
 comparison did not measure.
 
+The solo-batch follow-up freezes one real augmented batch, runs both
+six-patch halves and the full batch on each physical T4, and then
+compares against the sharded full batch in both device orders. It uses
+the same compiled model and warm resident replay throughout, with no
+loader or input placement inside the timer. Comparing the sharded step
+with the slower of its two matched solo halves measures the difference
+above the solo kernel-shape baseline; it does not isolate NCCL from
+concurrent execution or other distributed runtime costs.
+
 For the longer fixed-batch quality run below, the warm training phase
 alone took 130.13 s on one T4 and 90.05 s on two (30.8% less). Epoch-end
 work took 111.88 s and 110.84 s respectively, including roughly 84-85 s
