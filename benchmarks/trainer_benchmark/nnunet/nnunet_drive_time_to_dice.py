@@ -10,7 +10,6 @@ MATCHED_FIT_FIELDS = (
     "steps_per_epoch",
     "fit_kwargs",
     "fold_train_cases",
-    "fold_validation_cases",
     "intensity_augmentation",
     "ensemble_contract",
     "training_data",
@@ -64,6 +63,7 @@ def compare_time_to_dice(single: dict, pair: dict, targets: tuple = THRESHOLDS) 
     held_out = sorted(configs[0]["fold_validation_cases"])
     if (
         not held_out
+        or held_out != sorted(configs[1]["fold_validation_cases"])
         or [row["epoch"] for row in one] != [row["epoch"] for row in two]
         or any(
             sorted(row["case_ids"]) != held_out

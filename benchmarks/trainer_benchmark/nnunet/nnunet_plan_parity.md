@@ -906,3 +906,22 @@ The follow-up keeps global batch 12 and scores epochs 2, 4, 6, 8, 10,
 and 12 on two folds. It reports the first measured crossing per fold
 without treating a missed threshold or a higher patch throughput as
 evidence of faster training to the same quality.
+
+The more frequent scoring completed both fold-0 arms. Its summary
+initially stopped because the validation case IDs had different list
+orders, despite both checkpoints scoring the same four images. The
+comparison now checks validation membership while keeping the other
+fit and cache checks. Only fold 1 needs rerunning.
+
+| Fold 0 Dice target | First measured one-T4 checkpoint | First measured two-T4 checkpoint | Two-T4 time saved |
+| --- | ---: | ---: | ---: |
+| 0.70 | Epoch 4 / 253.06 s | Epoch 6 / 271.15 s | -18.10 s |
+| 0.72 | Epoch 6 / 305.59 s | Epoch 6 / 271.15 s | 34.44 s |
+| 0.73 | Epoch 6 / 305.59 s | Epoch 8 / 314.65 s | -9.05 s |
+| 0.74 | Epoch 10 / 413.05 s | Epoch 12 / 406.31 s | 6.75 s |
+
+At epoch 12, both arms applied 188 optimizer updates. The two-T4 arm
+took 406.31 s versus 468.19 s (13.2% less), with Dice 0.74161 versus
+0.74265. The same-epoch speedup is not the time-to-target result:
+the one-T4 arm first cleared 0.74 at epoch 10 and the two-T4 arm
+first cleared it at epoch 12. No timing is interpolated between saves.

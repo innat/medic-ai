@@ -59,6 +59,21 @@ def test_time_to_dice_rejects_different_held_out_cases():
 
 
 @pytest.mark.unit
+def test_time_to_dice_accepts_reordered_validation_cases():
+    first, second = make_reports()
+    second["fit_configuration"]["fold_validation_cases"] = ["b", "a"]
+    assert compare_time_to_dice(first, second)["case_ids"] == ["a", "b"]
+
+
+@pytest.mark.unit
+def test_time_to_dice_rejects_mismatched_validation_config():
+    first, second = make_reports()
+    second["fit_configuration"]["fold_validation_cases"] = ["b", "c"]
+    with pytest.raises(ValueError, match="held-out cases"):
+        compare_time_to_dice(first, second)
+
+
+@pytest.mark.unit
 def test_time_to_dice_rejects_different_global_batch():
     first, second = make_reports()
     second["fit_configuration"]["batch_size"] = 24
