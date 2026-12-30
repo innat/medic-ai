@@ -933,6 +933,28 @@ that showed the largest stream-dependent effect; it does not measure
 the interaction for every engine or establish a better default across
 datasets.
 
+All five fixed-crop fits completed eight epochs of 64 batches, with the
+same initialization, 512 ordered crops, eight frozen validation batches,
+and ten held-out volumes. These are source-space Dice scores with the
+same upstream nnU-Net 2.8.1 training engine in every arm.
+
+| Augmentation | Seed | RV Dice | Myocardium Dice | LV Dice | Mean foreground Dice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Center crop only | n/a | 0.0001 | 0.4740 | 0.7388 | 0.4043 |
+| MedicAI | 71 | 0.0000 | 0.0000 | 0.7106 | 0.2369 |
+| MedicAI | 99 | 0.0000 | 0.0000 | 0.6606 | 0.2202 |
+| Upstream | 71 | 0.4978 | 0.2559 | 0.7414 | 0.4984 |
+| Upstream | 99 | 0.0000 | 0.0000 | 0.7022 | 0.2341 |
+
+Changing upstream's augmentation draws alone was enough to change
+whether RV and myocardium were recovered in this short fit. Both
+MedicAI seeds and upstream seed 99 failed to recover either class;
+without augmentation, myocardium recovered but RV did not. This
+supports augmentation sensitivity under the fixed-crop protocol, not
+a seed-independent policy ranking or an explanation of the entire
+live-workflow gap. Inspect per-class learning over more draws or
+isolate spatial and intensity transforms before changing defaults.
+
 # nnU-Net Backend Comparison
 
 The matched BraTS benchmark uses one T4, the same three-case preprocessed cache,

@@ -780,6 +780,24 @@ with the slower of its two matched solo halves measures the difference
 above the solo kernel-shape baseline; it does not isolate NCCL from
 concurrent execution or other distributed runtime costs.
 
+All eight measurements used the same checksummed batch and model. Each
+reported time is the median of two warmed 12-step trials; every timed
+step applied an optimizer update.
+
+| Physical T4 | Solo first 6 | Solo second 6 | Solo full 12 |
+| --- | ---: | ---: | ---: |
+| 0 | 500 ms | 554 ms | 881 ms |
+| 1 | 511 ms | 477 ms | 824 ms |
+
+Solo batch 6 took 14-26% more time than half the measured batch-12 time
+on the same card. The sharded `6 + 6` step took 545 ms with device order
+`0,1` and 510 ms with `1,0`. The corresponding slower matched solo
+halves took 500 and 554 ms, yielding differences of +45 and -44 ms.
+These separately warmed runs establish a smaller-batch efficiency
+loss, not a stable distribution penalty or a card that is always slower.
+Repeat the order crossover with concurrent independent solo steps if
+isolating that penalty is needed.
+
 For the longer fixed-batch quality run below, the warm training phase
 alone took 130.13 s on one T4 and 90.05 s on two (30.8% less). Epoch-end
 work took 111.88 s and 110.84 s respectively, including roughly 84-85 s
