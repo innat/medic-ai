@@ -9,7 +9,11 @@ from time import perf_counter
 
 import numpy as np
 
-from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import COHORTS, stage_cohort
+from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import (
+    ACDC_FRAME_INCREMENT,
+    COHORTS,
+    stage_cohort,
+)
 
 
 def write_report(path: Path, report: dict) -> None:
@@ -316,12 +320,15 @@ def main() -> None:
     parser.add_argument("--cases", type=int, required=True)
     parser.add_argument("--cached-cases", type=int, default=2)
     args = parser.parse_args()
-    if (
-        args.cases < 2
-        or not 0 <= args.cached_cases <= args.cases
-        or (args.dataset == "acdc" and args.cases % 10)
+    if args.cases < 2 or not 0 <= args.cached_cases <= args.cases:
+        parser.error("Use at least two cases and a cache count between zero and the case count.")
+    if args.dataset == "acdc" and (
+        args.cases < 2 * ACDC_FRAME_INCREMENT or args.cases % ACDC_FRAME_INCREMENT
     ):
-        parser.error("Use at least two cases, valid cache count, and ACDC counts divisible by 10.")
+        parser.error(
+            f"ACDC requires at least {2 * ACDC_FRAME_INCREMENT} frames in multiples of "
+            f"{ACDC_FRAME_INCREMENT} to keep ED/ES together and diagnostic groups balanced."
+        )
     audit(
         args.dataset,
         args.root.resolve(),

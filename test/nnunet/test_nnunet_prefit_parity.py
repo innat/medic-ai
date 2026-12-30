@@ -1,9 +1,11 @@
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from benchmarks.trainer_benchmark.nnunet import nnunet_prefit_parity
 from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import stage_cohort
 from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_parity import (
     compare_arrays,
@@ -13,6 +15,28 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_parity import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("count", [10, 21, 20], ids=["too-few-patients", "unbalanced", "valid"])
+def test_acdc_cli_checks_frame_count_before_staging(count, tmp_path, monkeypatch, capsys):
+    path = str(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["prefit", "acdc", "--root", path, "--work", path, "--output", path, "--cases", str(count)],
+    )
+    calls = []
+    monkeypatch.setattr(nnunet_prefit_parity, "audit", lambda *args: calls.append(args))
+
+    if count == 20:
+        nnunet_prefit_parity.main()
+        assert calls == [("acdc", tmp_path, tmp_path, tmp_path, 20, 2)]
+    else:
+        with pytest.raises(SystemExit) as exc:
+            nnunet_prefit_parity.main()
+        assert exc.value.code == 2
+        assert "at least 20 frames" in capsys.readouterr().err
+        assert calls == []
 
 
 def test_prefit_fingerprint_aligns_case_ids_and_removes_dummy_depth():

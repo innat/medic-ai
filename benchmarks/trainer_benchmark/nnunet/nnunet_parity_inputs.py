@@ -10,13 +10,19 @@ import nibabel as nib
 import numpy as np
 from PIL import Image
 
-from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import LABELS, cohort, stage_cases
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import (
+    GROUPS,
+    LABELS,
+    cohort,
+    stage_cases,
+)
 from benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats import _MODALITIES, _find_cases
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec
 
 SPLEEN_URL = "https://msd-for-monai.s3-us-west-2.amazonaws.com/Task09_Spleen.tar"
 SPLEEN_MD5 = "410d4a301da4e5b2f6f86ec3ddba524e"
 COHORTS = ("brats", "acdc", "spleen", "btcv", "heart", "drive", "isic", "busi", "vesuvius")
+ACDC_FRAME_INCREMENT = 2 * len(GROUPS)  # ED and ES for one patient per group.
 BTCV_ORGANS = (
     "background",
     "spleen",
@@ -173,7 +179,7 @@ def stage_cohort(
             cases.append(CaseRecord(key, row["image"], path))
         provenance["label_remap"] = {0: 0, 1: 2, 2: 1, 4: 3}
     elif name == "acdc":
-        source, _ = cohort(root, patients_per_group=count // 10)
+        source, _ = cohort(root, patients_per_group=count // ACDC_FRAME_INCREMENT)
         normalized = stage_cases(source, work / "acdc")
         cases = [
             CaseRecord(key, row["image"], row["label"]) for key, row in sorted(normalized.items())
@@ -181,6 +187,7 @@ def stage_cohort(
         task = TaskSpec("multi_class", ["cineMRI"], LABELS)
         provenance = {
             "adapter": "shared reconciled NIfTI headers",
+            "patients_per_group": count // ACDC_FRAME_INCREMENT,
             "reconciled": {
                 key: row["reconciled"] for key, row in normalized.items() if row["reconciled"]
             },
