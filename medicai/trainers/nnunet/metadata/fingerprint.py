@@ -19,7 +19,7 @@ from medicai.trainers.nnunet.transforms.spatial.crop_foreground import compute_n
 from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 from medicai.trainers.nnunet.utils.io import load_medical_image, normalize_layout
 
-_FINGERPRINT_SOURCE_VERSION = 4
+_FINGERPRINT_SOURCE_VERSION = 5
 _INTENSITY_SAMPLES_PER_CASE = 10_000
 _CT_SAMPLE_SEED = 1234
 
@@ -127,12 +127,6 @@ def fingerprint_dataset(
         )
         cropped_label = require_categorical_label(label_data, case_spatial_dims, item.label)[bbox]
         foreground_mask = cropped_label > 0
-        ct_mask = None
-        if has_ct:
-            ct_mask = foreground_mask
-            if ignore_class_ids:
-                ct_mask = ct_mask & ~np.isin(cropped_label, ignore_class_ids)
-
         unique, counts = np.unique(cropped_label.astype(np.int64), return_counts=True)
         for val, count in zip(unique, counts):
             if int(val) in class_voxel_counts:
@@ -141,7 +135,9 @@ def fingerprint_dataset(
 
         # Keep CT case weighting independent of foreground size. Consume draws
         # in channel order, as upstream does, even when only some channels are CT.
-        ct_count = int(np.count_nonzero(ct_mask)) if ct_mask is not None else 0
+        # Upstream CT calibration includes every positive ID, even a source
+        # ignore ID. The ignore policy still applies to sampling and training.
+        ct_count = int(np.count_nonzero(foreground_mask)) if has_ct else 0
         ct_rng = np.random.RandomState(_CT_SAMPLE_SEED) if ct_count else None
         if ct_count:
             ct_fallback_samples.clear()
@@ -166,7 +162,7 @@ def fingerprint_dataset(
             if not ct_modalities[mod_idx]:
                 samples.append(sample_intensities(cropped, foreground_mask))
             elif ct_rng is not None:
-                samples.append(cropped[ct_mask][indices])
+                samples.append(cropped[foreground_mask][indices])
             elif not samples:
                 # Only use crop intensities if the entire dataset lacks CT foreground.
                 ct_fallback_samples.setdefault(mod_idx, []).append(

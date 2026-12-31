@@ -42,10 +42,10 @@ def resize_label_memberships(
 ) -> Any:
     """Resize an integer HW/DHW label map on the caller's device.
 
-    Resize binary memberships one at a time using linear interpolation.
-    The highest ID wins when multiple memberships reach 0.5, and voxels
-    without a qualifying class stay background. A separate coarse axis
-    uses nearest sampling at voxel centers and never blends labels.
+    Resize binary memberships one at a time using linear interpolation. The
+    largest membership wins. If tied, use the nearest label when it is one
+    of the winners, otherwise use the smallest tied ID. A separate coarse
+    axis uses nearest sampling at voxel centers and never blends labels.
     """
     if tuple(label.shape) == shape:
         return label
@@ -65,6 +65,7 @@ def resize_memberships_linear(
     label: Any, shape: tuple[int, ...], class_ids: Sequence[int], *, batched: bool = False
 ) -> Any:
     axes = []
+    nearest = label
     denominator = largest_axis_denominator = 1
     for axis, target in enumerate(shape, start=int(batched)):
         source = label.shape[axis]
@@ -86,19 +87,21 @@ def resize_memberships_linear(
         upper = ops.minimum(lower + 1, source - 1)
         weights_shape = [1] * len(label.shape)
         weights_shape[axis] = target
-        right = ops.reshape(position % axis_denominator, weights_shape)
+        right = position % axis_denominator
+        nearest = ops.take(nearest, ops.where(right >= center, upper, lower), axis=axis)
+        right = ops.reshape(right, weights_shape)
         axes.append((axis, lower, upper, axis_denominator - right, right))
         denominator *= axis_denominator
         largest_axis_denominator = max(largest_axis_denominator, axis_denominator)
 
     # For large 3D grids, split each numerator into high and low int32 parts.
-    # This keeps the threshold exact without requiring int64 on JAX.
+    # Compare integer scores exactly without requiring int64 on JAX.
     base = denominator // _INT32_MAX + 1 if denominator > _INT32_MAX else 0
     if base and (base - 1) * largest_axis_denominator > _INT32_MAX:
         raise ValueError("Label resampling grid is too large for exact integer weights.")
-    threshold = (denominator + 1) // 2
-    output_shape = (ops.shape(label)[0], *shape) if batched else shape
-    resized = ops.zeros(output_shape, dtype=label.dtype)
+    best = ops.zeros_like(nearest, dtype="int32")
+    best_high = ops.zeros_like(best) if base else None
+    resized = ops.zeros_like(nearest)
     for class_id in sorted(set(class_ids)):
         numerator = ops.cast(ops.equal(label, class_id), "int32")
         if base:
@@ -107,13 +110,17 @@ def resize_memberships_linear(
                 numerator = blend_membership_axis(numerator, *weights)
                 high = blend_membership_axis(high, *weights) + numerator // base
                 numerator = numerator % base
-            target_high, target_low = divmod(threshold, base)
-            qualifies = (high > target_high) | ((high == target_high) & (numerator >= target_low))
+            take = (high > best_high) | (
+                (high == best_high)
+                & ((numerator > best) | ((numerator == best) & (nearest == class_id)))
+            )
+            best_high = ops.where(take, high, best_high)
         else:
             for weights in axes:
                 numerator = blend_membership_axis(numerator, *weights)
-            qualifies = numerator >= threshold
-        resized = ops.where(qualifies, ops.cast(class_id, label.dtype), resized)
+            take = (numerator > best) | ((numerator == best) & (nearest == class_id))
+        best = ops.where(take, numerator, best)
+        resized = ops.where(take, ops.cast(class_id, label.dtype), resized)
     return resized
 
 

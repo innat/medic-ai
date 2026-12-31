@@ -230,7 +230,7 @@ def test_only_exact_ct_channel_name_selects_ct_normalization(tmp_path):
 
 
 @pytest.mark.unit
-def test_ct_fingerprint_draws_equal_seeded_samples_from_usable_foreground(tmp_path):
+def test_ct_fingerprint_draws_equal_seeded_samples_from_all_positive_ids(tmp_path):
     cases = []
     reference = []
     for index, values in enumerate(([10, 20], list(range(100, 148)), [])):
@@ -239,16 +239,15 @@ def test_ct_fingerprint_draws_equal_seeded_samples_from_usable_foreground(tmp_pa
         label = np.zeros(mri.shape, dtype=np.int16)
         label.flat[: len(values)] = 1
         ct.flat[: len(values)] = values
-        label.flat[-1] = 2  # Ignored, even in the case without foreground.
+        label.flat[-1] = 2  # Ignore for training, but include in CT calibration.
         ct.flat[-1] = 2000
         paths = [tmp_path / f"case_{index}_{key}.npy" for key in ("mri", "ct", "label")]
         for path, data in zip(paths, (mri, ct, label), strict=True):
             np.save(path, data)
         cases.append(CaseRecord(f"case_{index}", paths[:2], paths[2], "DHW"))
-        if values:
-            rng = np.random.RandomState(1234)
-            rng.choice(mri[label == 1], 10_000, replace=True)  # Upstream draws in channel order.
-            reference.append(rng.choice(ct[label == 1], 10_000, replace=True))
+        rng = np.random.RandomState(1234)
+        rng.choice(mri[label > 0], 10_000, replace=True)  # Upstream draws in channel order.
+        reference.append(rng.choice(ct[label > 0], 10_000, replace=True))
 
     pipeline = nnUNetPipeline(tmp_path)
     task = TaskSpec(

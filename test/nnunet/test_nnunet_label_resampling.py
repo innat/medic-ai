@@ -21,6 +21,21 @@ def test_label_resampling_respects_class_ids_and_tie_order():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("values", "shape", "target", "winner"),
+    [
+        pytest.param([9, 0, 9, 0], (2, 2), (1, 1), 0, id="nearest-not-largest-id"),
+        pytest.param([0, 1, 4, 9], (2, 2), (1, 1), 9, id="all-below-half"),
+        pytest.param([3, 1, 1, 1, 2, 2, 2, 3], (2, 2, 2), (1, 1, 1), 1, id="nearest-not-a-winner"),
+    ],
+)
+def test_label_resampling_picks_the_largest_membership(values, shape, target, winner):
+    label = ops.reshape(ops.convert_to_tensor(values, dtype="int32"), shape)
+    result = resampling.resize_label_memberships(label, target, sorted(set(values)))
+    assert ops.convert_to_numpy(result).item() == winner
+
+
+@pytest.mark.unit
 def test_label_resampling_keeps_exact_midpoint_after_uneven_zoom():
     label = ops.convert_to_tensor([[[0]], [[9]]], dtype="int32")
     output = resampling.resize_label_memberships(label, (41, 1, 1), (0, 9))
@@ -62,7 +77,7 @@ def test_label_resampling_matches_scipy_class_masks(shape, target):
     class_ids = (0, 1, 4, 9)
     label = np.random.default_rng(7).choice(class_ids, size=shape).astype(np.int32)
     scale = tuple(new / old for old, new in zip(shape, target, strict=True))
-    expected = np.zeros(target, dtype=np.int32)
+    scores = []
     for class_id in class_ids:
         membership = zoom(
             (label == class_id).astype(np.float64),
@@ -72,7 +87,17 @@ def test_label_resampling_matches_scipy_class_masks(shape, target):
             grid_mode=True,
             prefilter=False,
         )
-        expected[membership >= 0.5] = class_id
+        scores.append(membership)
+    scores = np.stack(scores)
+    tied = np.isclose(scores, scores.max(axis=0), atol=1e-14, rtol=0)
+    # Use geometric ties: SciPy's interpolated scores can differ by a few ulps.
+    nearest = zoom(label, scale, order=0, mode="nearest", grid_mode=True, prefilter=False)
+    ids = np.asarray(class_ids)
+    expected = np.where(
+        np.any(tied & (ids.reshape((-1,) + (1,) * len(shape)) == nearest), axis=0),
+        nearest,
+        ids[tied.argmax(axis=0)],
+    )
     result = resampling.resize_label_memberships(ops.convert_to_tensor(label), target, class_ids)
     np.testing.assert_array_equal(ops.convert_to_numpy(result), expected)
 
@@ -88,7 +113,7 @@ def test_label_resampling_compiles_on_jax():
         lambda array: resampling.resize_label_memberships(array, (3, 3), (0, 1, 4, 9))
     )
     result = compiled(label)
-    np.testing.assert_array_equal(ops.convert_to_numpy(result), [[1, 9, 9], [1, 0, 9], [0, 4, 4]])
+    np.testing.assert_array_equal(ops.convert_to_numpy(result), [[1, 9, 9], [0, 4, 4], [0, 4, 4]])
 
 
 @pytest.mark.gpu
@@ -100,15 +125,13 @@ def test_label_resampling_gpu_preserves_categorical_planes(jit_compile):
     # must treat each height plane independently before gathering across height.
     planes = np.array([[[1, 2], [4, 9]], [[0, 4], [0, 4]]], dtype=np.int32)
     expected_planes = np.array(
-        [[[1, 2, 2], [4, 0, 9], [4, 9, 9]], [[0, 4, 4], [0, 4, 4], [0, 4, 4]]],
+        [[[1, 2, 2], [4, 9, 9], [4, 9, 9]], [[0, 4, 4], [0, 4, 4], [0, 4, 4]]],
         dtype=np.int32,
     )
     expected = np.moveaxis(expected_planes[[0, 0, 1, 1, 1]], 0, 1)
 
     def resize(label):
-        return resampling.resize_label_memberships(
-            label, (3, 5, 3), (0, 1, 2, 4, 9), coarse_axis=1
-        )
+        return resampling.resize_label_memberships(label, (3, 5, 3), (0, 1, 2, 4, 9), coarse_axis=1)
 
     if jit_compile:
         import jax
@@ -162,8 +185,37 @@ def test_new_label_policy_resamples_region_ids_and_rebuilds_old_cache(tmp_path):
         target = archive["label"]
     assert target.shape == (3, 3)
     assert target[0, 1] == 2  # Class 2 wins the tie with class 1.
-    assert target[1, 1] == 0  # No individual class reaches 0.5.
+    assert target[1, 1] == 9  # All four classes tie at 0.25; the nearest is 9.
     assert target[2, 1] == 9  # Ignore ID 9 wins the tie with class 4.
     assert "2" in properties.class_locations
     report = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]["2d"]
     assert report["skipped_cases"] == ["case"]
+
+
+@pytest.mark.integration
+def test_preprocessing_keeps_synthetic_padding_separate_until_after_label_resampling(tmp_path):
+    image, label = tmp_path / "image.npy", tmp_path / "label.npy"
+    np.save(image, np.array([[9, 0], [9, 9]], dtype=np.float32))
+    np.save(label, np.array([[0, 0], [1, 2]], dtype=np.int32))
+    task = TaskSpec("binary", ["CT"], {"background": 0, "surface": 1}, ignore_class_ids=[2])
+    manifest = DatasetManifest(task, [CaseRecord("case", image, label, "HW", (1, 1))])
+    pipeline = nnUNetPipeline(tmp_path / "work")
+    manifest.to_json(pipeline.manifest_file)
+    plan = pipeline.plan()
+    plan.get_configuration("2d").target_spacing = [2 / 3, 2 / 3]
+    plan.to_json(pipeline.plan_path)
+    pipeline.preprocess(configurations="2d", num_workers=1)
+
+    with np.load(pipeline.preprocessed_dir / "2d" / "case.npz") as archive:
+        labels = archive["label"]
+    assert labels[1, 1] == 2  # -1 and 0 vote separately, so the nearest class wins a four-way tie.
+    assert labels[0, 2] == 0  # Synthetic padding is restored to background in the saved cache.
+
+    properties = pipeline.preprocessed_dir / "2d" / "properties" / "case.json"
+    stale = PreprocessedCaseProperties.from_json(properties)
+    stale.label_resampling_version = 2
+    stale.to_json(properties)
+    with pytest.raises(ValueError, match="different resampling policy"):
+        pipeline.dataset()
+    refreshed = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]["2d"]
+    assert refreshed["processed_cases"] == ["case"]

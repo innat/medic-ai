@@ -406,13 +406,13 @@ probabilities use linear interpolation in-plane and nearest-neighbor along
 the coarse axis.
 
 New 2D and 3D plans resize binary class-membership masks instead of
-interpolating integer label IDs. A class is eligible at membership 0.5 or
-higher; higher IDs win ties, and locations with no qualifying class become
-background. The threshold uses integer half-pixel weights so floating-point
-rounding cannot change a tie between CPU and GPU. Slice-based 2D never blends
+interpolating integer label IDs. The largest interpolated membership wins;
+if tied, the nearest label wins if it is one of the tied labels, otherwise
+the lowest tied ID wins. Membership weights use integer half-pixel coordinates.
+Synthetic crop padding has its own ID while resampling, then becomes
+background; source ignore IDs are preserved. Slice-based 2D never blends
 between slices, and anisotropic 3D uses nearest-neighbor along the coarse
-axis. Region-based caches retain the resampled categorical map, including
-ignore IDs. The patch loader builds overlapping regions and their optional
+axis. The patch loader builds overlapping regions and their optional
 validity channel after spatial augmentation (or after cropping for validation).
 
 Keep the original plan to reopen existing caches or checkpoints. To adopt
@@ -424,6 +424,9 @@ If you already have a label-aware cache from before the tie fix, rerun
 `preprocess()` to rebuild it with the corrected weights. Also rerun
 `preprocess()` before training from an older cache with pre-encoded region
 channels. Existing plans and checkpoints can still be used for inference.
+Run `plan()` before `preprocess()` to refresh CT calibration: the upstream
+sampling policy includes all positive source IDs, including ignore IDs.
+Those voxels are still excluded from training losses and metrics.
 For cascade training, rerun `prepare_cascade()` after refreshing the cache
 so its saved dependencies match the new cache signatures.
 

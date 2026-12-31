@@ -85,6 +85,7 @@ from medicai.trainers.nnunet.transforms import (
 )
 from medicai.trainers.nnunet.transforms.spatial.axes import dummy_2d_axes
 from medicai.trainers.nnunet.utils.config import (
+    _LABEL_RESAMPLING_VERSION,
     _LEGACY_NORMALIZATION_VERSION,
     DatasetFingerprint,
     NetworkConfig,
@@ -725,6 +726,11 @@ class nnUNetPipeline:
                 or getattr(properties, "label_aware_resampling", False)
                 != plan.label_aware_resampling
                 or getattr(properties, "image_resampling", "linear") != plan.image_resampling
+                or (
+                    plan.label_aware_resampling
+                    and getattr(properties, "label_resampling_version", 0)
+                    != _LABEL_RESAMPLING_VERSION
+                )
             ):
                 raise ValueError(
                     f"Preprocessed case {case_id!r} uses a different resampling policy. "

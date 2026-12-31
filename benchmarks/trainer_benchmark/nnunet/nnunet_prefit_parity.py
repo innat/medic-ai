@@ -16,6 +16,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import (
 )
 from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_replay import (
     LabelReplayConfiguration,
+    label_disagreements,
     replay_ct_images,
     replay_labels,
 )
@@ -236,6 +237,8 @@ def cache_cases(
             }
             if report["same_grid"]:
                 report.update(compare_arrays(image, label, ref_image, ref_label))
+                if not report["labels_exact_after_padding_cleanup"] and capture is None:
+                    report["label_disagreements"] = label_disagreements(label, ref_label)
                 if capture is not None:
                     class_ids = tuple(
                         sorted(

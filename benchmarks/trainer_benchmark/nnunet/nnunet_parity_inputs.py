@@ -3,6 +3,7 @@
 import json
 import shutil
 import tarfile
+from itertools import zip_longest
 from pathlib import Path
 
 import keras
@@ -137,16 +138,23 @@ def raster_pairs(name: str, root: Path, count: int) -> list[tuple[str, Path, lis
         ][:count]
 
     folder = unique_folder(root, "Dataset_BUSI_with_GT")
-    result = []
-    for group in ("benign", "malignant", "normal"):
+    groups = []
+    index = 0
+    for group_index, group in enumerate(("benign", "malignant", "normal")):
         paths = sorted(p for p in (folder / group).glob("*.png") if "_mask" not in p.stem)
-        take = count // 3 + int(len(result) == 0) * (count % 3)
+        take = count // 3 + (count % 3 if group_index == 0 else 0)
+        cases = []
         for image in paths[:take]:
             masks = sorted(image.parent.glob(f"{image.stem}_mask*.png"))
             if not masks:
                 raise ValueError(f"No masks for BUSI image {image}.")
-            result.append((f"busi_{group}_{len(result):02d}", image, masks))
-    return result
+            cases.append((f"busi_{group}_{index:02d}", image, masks))
+            index += 1
+        groups.append(cases)
+    # The cache probe uses the first few cases, so cover all three diagnosis groups.
+    return [
+        case for round_robin in zip_longest(*groups) for case in round_robin if case is not None
+    ]
 
 
 def stage_cohort(

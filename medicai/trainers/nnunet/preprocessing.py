@@ -28,7 +28,9 @@ from medicai.trainers.nnunet.transforms.spatial.resampling import (
     select_coarse_axis,
 )
 from medicai.trainers.nnunet.utils.config import (
+    _LABEL_RESAMPLING_VERSION,
     _LEGACY_NORMALIZATION_VERSION,
+    _NORMALIZATION_VERSION,
     PreprocessedCaseProperties,
     spatial_permutation,
 )
@@ -416,6 +418,19 @@ def preprocess_case(
         if any((use_mask_for_norm or {}).values())
         else None
     )
+    memberships = label_class_ids
+    has_padding = False
+    if do_crop and label is not None and memberships is not None:
+        nonzero_mask = (
+            normalization_mask if normalization_version == _NORMALIZATION_VERSION else None
+        )
+        if nonzero_mask is None:
+            nonzero_mask = compute_normalization_mask(image_stack, _NORMALIZATION_VERSION)
+        padding = (label == 0) & ~nonzero_mask
+        has_padding = bool(np.any(padding))
+        if has_padding:
+            label = np.where(padding, -1, label)
+            memberships = (*memberships, -1)
     image_stack = normalize_and_resample_images(
         image_stack=image_stack,
         original_spacing=planned_source_spacing,
@@ -438,9 +453,11 @@ def preprocess_case(
             target_spacing,
             configuration,
             separate_coarse_axis=separate_coarse_axis,
-            class_ids=label_class_ids,
+            class_ids=memberships,
         )
         if label_class_ids is not None:
+            if has_padding:
+                label[label == -1] = 0
             label = encode_label_targets(label, task_type, ignore_class_ids or [], target_class_ids)
 
     class_locations = collect_class_locations(
@@ -508,6 +525,7 @@ def preprocess_case(
         transpose_forward=order,
         separate_coarse_axis=separate_coarse_axis,
         label_aware_resampling=label_class_ids is not None,
+        label_resampling_version=_LABEL_RESAMPLING_VERSION if label_class_ids is not None else 0,
         image_resampling=image_resampling,
         has_normalization_mask=normalization_mask is not None,
         normalization_version=normalization_version,
@@ -588,7 +606,7 @@ def process_item_helper(
             raise ValueError("Label-aware resampling requires label IDs representable as int32.")
         signature_data["label_aware_resampling"] = True
         signature_data["label_class_ids"] = label_class_ids
-        signature_data["label_weight_version"] = 2  # Exact half-pixel membership threshold.
+        signature_data["label_weight_version"] = _LABEL_RESAMPLING_VERSION
     cache_signature = hashlib.sha256(
         json.dumps(signature_data, sort_keys=True, default=str, separators=(",", ":")).encode()
     ).hexdigest()
@@ -603,6 +621,8 @@ def process_item_helper(
                     cached.cache_signature == cache_signature
                     and cached.image_resampling == plan.image_resampling
                     and cached.normalization_version == plan.normalization_version
+                    and cached.label_resampling_version
+                    == (_LABEL_RESAMPLING_VERSION if label_class_ids is not None else 0)
                     and valid_cache
                 ):
                     refresh = cached.foreground_sampling_version < _FOREGROUND_SAMPLING_VERSION
