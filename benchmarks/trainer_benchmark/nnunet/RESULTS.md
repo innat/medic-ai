@@ -255,6 +255,14 @@ spatial or intensity augmentation differences. The next diagnostic is a
 full-network replay with shared initial weights and the same frozen real batches,
 comparing logits, loss, gradients, and updates in FP32 before mixed precision.
 
+A small CPU smoke test ran the full networks on a three-volume synthetic
+fixture (`16 x 40 x 40`, batch 2). Over two FP32 updates, the maximum absolute
+differences were `5.4e-5` for logits, `2.4e-7` for the offset-adjusted objective,
+`8.5e-5` for raw gradients, and `1.7e-6` for active weights. Patch Dice was
+identical. The zero-weight coarsest head had a zero Keras gradient but still
+received weight decay; upstream skipped the parameter entirely. Its maximum
+weight drift was `6.9e-7`. The real native-grid replay is a separate check.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
