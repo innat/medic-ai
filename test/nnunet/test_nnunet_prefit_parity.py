@@ -6,6 +6,10 @@ import pytest
 from PIL import Image
 
 from benchmarks.trainer_benchmark.nnunet import nnunet_prefit_parity
+from benchmarks.trainer_benchmark.nnunet.nnunet_label_tie_replay import (
+    exact_memberships,
+    trace_disagreements,
+)
 from benchmarks.trainer_benchmark.nnunet.nnunet_parity_inputs import stage_cohort
 from benchmarks.trainer_benchmark.nnunet.nnunet_prefit_parity import (
     compare_arrays,
@@ -72,6 +76,32 @@ def test_label_replay_counts_changed_ids_without_mutating_cache():
     assert report["class_changes"] == {"1->2": 2, "2->0": 1}
     assert report["changed_voxels"] == 3
     assert left[0, 0] == -1
+
+
+def test_label_replay_bounds_coordinates_but_counts_all_changes():
+    left = np.array([[0, 1], [-1, 2]])
+    right = np.array([[1, 0], [0, 1]])
+    report = label_disagreements(left, right, coordinate_limit=2)
+    assert report["changed_voxels"] == 3
+    assert report["coordinates"] == [[0, 0], [0, 1]]
+
+
+def test_tie_replay_keeps_padding_and_ignore_as_separate_memberships():
+    cropped = np.array([[-1, 0], [1, 2]])
+    result = exact_memberships(cropped, (1, 1), (0, 0))
+    assert result["source_position"] == ["1/2", "1/2"]
+    assert result["exact_scores"] == {-1: "1/4", 0: "1/4", 1: "1/4", 2: "1/4"}
+    assert result["exact_nearest"] == result["exact_choice"] == 2
+
+
+def test_tie_replay_does_not_explain_a_mismatch_its_scores_cannot_reproduce():
+    pytest.importorskip("skimage")
+    cropped = np.array([[0, 1], [0, 1]])
+    report = trace_disagreements(cropped, np.array([[1]]), np.array([[0]]))
+    row = report["trace"][0]
+    assert row["upstream_scores"] == {0: 0.5, 1: 0.5}
+    assert row["upstream_choice"] == 1
+    assert report["causes"] == {"unresolved": 1}
 
 
 def test_prefit_plan_compares_values_not_container_types():

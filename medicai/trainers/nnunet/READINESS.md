@@ -111,7 +111,7 @@ deterministic parity separate from stochastic fit scores and speed.
 #### Pre-fit And Crop Gaps
 
 - [x] Verify the final-head planning proxy on BTCV and five regression cohorts, and at all 136 sampled plain/ResEnc M boundary entries. The BTCV low-res patch now matches without changing training deep supervision.
-- [ ] Close the exact categorical cache gate on sampled Spleen and Vesuvius (one slice-wise and 20 low-res voxels, respectively). ACDC and BTCV now match, as do the BraTS and Heart controls. Check whether the residuals are floating-point tie differences before choosing a fix.
+- [ ] Close the exact categorical cache gate on sampled Spleen and Vesuvius (one slice-wise and 20 low-res voxels, respectively). The shared-input replay explains all 21 as exact membership ties split by upstream FP64 rounding. Decide how to handle that numerical difference without hiding unrelated label mismatches.
 - [x] Verify Vesuvius native CT calibration at both 3D resolutions and slice-wise `2d`. CT statistics match upstream without injecting them; the low-res image max error is `1.43e-6` and the other sampled images match exactly. The ignore ID is still distinct in labels.
 - [x] Implement the largest-membership vote, nearest-label tie rule, synthetic padding through resampling, and positive-ID CT calibration. Local regressions preserve source ignore IDs and rebuild stale categorical caches.
 - [x] Verify mixed odd/even crop origins on deterministic synthetic JAX JIT fixtures. All 15 fixed augmentation cases passed without changing generic `CenterCrop` behavior.

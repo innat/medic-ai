@@ -23,16 +23,21 @@ class LabelReplayConfiguration:
         return self.base.resampling_fn_seg(label, shape, source, target)
 
 
-def label_disagreements(left: np.ndarray, right: np.ndarray) -> dict:
+def label_disagreements(left: np.ndarray, right: np.ndarray, *, coordinate_limit: int = 0) -> dict:
     """Count class changes in bounded chunks, cleaning only synthetic padding."""
     if left.shape != right.shape:
         raise ValueError("Label comparison requires the same output grid.")
     counts: Counter[str] = Counter()
+    coordinates = []
     for lo in range(0, left.size, 1_000_000):
         a, b = left.flat[lo : lo + 1_000_000], right.flat[lo : lo + 1_000_000]
         a[a == -1] = 0
         b[b == -1] = 0
         changed = a != b
+        remaining = coordinate_limit - len(coordinates)
+        if remaining > 0:
+            offsets = lo + np.flatnonzero(changed)[:remaining]
+            coordinates.extend(np.column_stack(np.unravel_index(offsets, left.shape)).tolist())
         pairs = np.column_stack((a[changed], b[changed])).astype(np.int32)
         values, frequency = np.unique(pairs, axis=0, return_counts=True)
         counts.update({f"{a}->{b}": int(n) for (a, b), n in zip(values, frequency, strict=True)})
@@ -40,6 +45,7 @@ def label_disagreements(left: np.ndarray, right: np.ndarray) -> dict:
         "changed_voxels": sum(counts.values()),
         "total_voxels": left.size,
         "class_changes": dict(counts),
+        **({"coordinates": coordinates} if coordinate_limit else {}),
     }
 
 
