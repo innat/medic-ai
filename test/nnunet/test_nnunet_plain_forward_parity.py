@@ -29,3 +29,19 @@ def test_plain_forward_matches_upstream_with_shared_weights(shape, kernel, strid
 
     assert report["parameter_count"]["medicai"] == report["parameter_count"]["upstream"]
     assert report["first_difference"] is None, report["stages"]
+
+
+def test_shared_gradient_control_matches_weights_and_momentum():
+    pytest.importorskip("torch")
+    pytest.importorskip("dynamic_network_architectures")
+    pytest.importorskip("nnunetv2.training.loss.dice")
+    model = UNet(spatial_dims=2, n_pooling=2, base_filters=2, max_filters=8)
+    generator = np.random.default_rng(34)
+    image = generator.normal(size=(1, 8, 12, 1)).astype(np.float32)
+    target = generator.integers(0, 2, size=image.shape, dtype=np.int32)
+    report = compare_plain_forward(model, image, target, steps=3, update_mode="shared_gradients")
+
+    assert len(report["updates"]) == 3
+    for row in report["updates"]:
+        assert row["errors"]["active_weight"] <= 1e-6
+        assert row["momentum_max_abs_error"] <= 1e-6

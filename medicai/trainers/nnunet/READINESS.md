@@ -42,7 +42,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Match upstream symmetric padding in plain strided downsampling. Check forward results on a real Heart patch with identical two-channel heads and weights.
 - [x] Prevent a fresh fold run from exposing stale best weights; preserve genuine resume.
 - [ ] Close the Heart fixed-input multi-step weight gate. Torch CPU passed step 1 and JAX CPU passed steps 1 and 2; both missed the weight tolerance by step 3. Loss, Dice and LR passed.
-- [ ] Run a matched Heart fold with the corrected plain U-Net before expanding longer quality comparisons.
+- [x] Isolate Heart optimizer behavior on Torch and JAX CPU. Resetting upstream state passed all three updates; feeding the exact same gradients passed weights and momentum to FP32 rounding precision.
+- [ ] Run a bounded matched Heart fold with the corrected plain U-Net. Verify native plans, held-out source geometry, Dice, and warm epoch time before expanding longer quality comparisons.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.

@@ -131,6 +131,15 @@ the last-step weight drift peaked in the first stem convolution; upstream
 gradient norms were below the clipping threshold of 12 throughout. This is
 not a long fit, a GPU capacity check, or a native binary-head comparison.
 
+The controls reset both arms to the same upstream weights and momentum before
+each step. With independently computed gradients, all three updates passed
+on Windows/Torch and Linux/JAX CPU; maximum weight differences were `3.59e-6`
+and `8.94e-7`, respectively. Feeding the same raw gradients reduced errors
+to at most `7.45e-9` in weights and `3.73e-9` in momentum across both backends.
+This points to accumulation along the independently computed trajectory, not
+a different optimizer update. The uninterrupted trajectory still misses
+its strict gate.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

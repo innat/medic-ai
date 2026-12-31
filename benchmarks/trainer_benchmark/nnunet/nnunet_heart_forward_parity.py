@@ -4,7 +4,7 @@ import argparse
 import json
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import keras
 import numpy as np
@@ -19,9 +19,15 @@ from medicai.trainers.nnunet.utils.config import TrainingConfig, nnUNetPlan
 from .nnunet_real_patch_parity import crop_patch, load_cache, patch_center
 from .nnunet_update_parity import upstream_counts
 
+UpdateMode = Literal["trajectory", "shared_state", "shared_gradients"]
+
 
 def compare_plain_forward(
-    model: UNet, image: np.ndarray, target: np.ndarray | None = None, steps: int = 0
+    model: UNet,
+    image: np.ndarray,
+    target: np.ndarray | None = None,
+    steps: int = 0,
+    update_mode: UpdateMode = "trajectory",
 ) -> dict:
     """Load identical weights into both layouts and locate the first forward mismatch."""
     import torch
@@ -125,7 +131,7 @@ def compare_plain_forward(
         "stages": rows,
         "first_difference": first,
         "updates": (
-            compare_updates(model, reference, image, target, rows, weight_pairs, steps)
+            compare_updates(model, reference, image, target, rows, weight_pairs, steps, update_mode)
             if steps and target is not None and first is None
             else []
         ),
@@ -140,6 +146,7 @@ def compare_updates(
     stages: dict,
     weight_pairs: list,
     steps: int,
+    update_mode: UpdateMode,
 ) -> list[dict]:
     """Replay one frozen batch across successive poly-LR updates in float32."""
     import torch
@@ -193,17 +200,45 @@ def compare_updates(
         metrics={"final": [nnUNetForegroundDice("multi_class", 2)]},
         jit_compile=False,
     )
+    md_optimizer.build(model.trainable_variables)
+    momentum_slots = {
+        id(variable): slot
+        for variable, slot in zip(model.trainable_variables, md_optimizer.momentums, strict=True)
+    }
+
+    def aligned(value, axes):
+        array = value.detach().numpy()
+        return array if axes is None else array.transpose(axes)
+
     up_image = torch.from_numpy(np.ascontiguousarray(np.moveaxis(image, -1, 1)))
     report = []
     for step in range(steps):
         schedule.step(step)
         md_optimizer.learning_rate.assign(cfg.lr * (1.0 - step / cfg.n_epochs) ** cfg.poly_exp)
+        if update_mode != "trajectory" and step:
+            for variable, upstream, axes in weight_pairs:
+                variable.assign(aligned(upstream, axes))
+                buffer = up_optimizer.state.get(upstream, {}).get("momentum_buffer")
+                slot = momentum_slots[id(variable)]
+                slot.assign(0 * slot.value if buffer is None else aligned(buffer, axes))
+
         model.reset_metrics()
-        actual = model.train_on_batch(image, targets, return_dict=True)
+        actual = (
+            model.test_on_batch(image, targets, return_dict=True)
+            if update_mode == "shared_gradients"
+            else model.train_on_batch(image, targets, return_dict=True)
+        )
         up_optimizer.zero_grad(set_to_none=True)
         logits = reference(up_image)
         loss = up_objective(logits, upstream_targets)
         loss.backward()
+        if update_mode == "shared_gradients":
+            # Feed the same raw gradients to both optimizers, before clipping.
+            md_optimizer.apply_gradients(
+                (keras.ops.convert_to_tensor(aligned(upstream.grad, axes)), variable)
+                for variable, upstream, axes in weight_pairs
+                if upstream.grad is not None
+            )
         gradient_norm = float(torch.nn.utils.clip_grad_norm_(reference.parameters(), 12.0))
         up_optimizer.step()
         tp, denominator = upstream_counts(
@@ -211,15 +246,24 @@ def compare_updates(
         )
         weight_error = 0.0
         weight_path = None
+        momentum_error = 0.0
+        momentum_path = None
         for variable, upstream, axes in weight_pairs:
             if upstream.grad is not None:
-                expected = upstream.detach().numpy()
-                if axes is not None:
-                    expected = expected.transpose(axes)
-                error = float(np.max(np.abs(keras.ops.convert_to_numpy(variable.value) - expected)))
+                error = float(
+                    np.max(
+                        np.abs(keras.ops.convert_to_numpy(variable.value) - aligned(upstream, axes))
+                    )
+                )
                 if error > weight_error:
                     weight_error = error
                     weight_path = variable.path
+                slot = momentum_slots[id(variable)]
+                expected = aligned(up_optimizer.state[upstream]["momentum_buffer"], axes)
+                error = float(np.max(np.abs(keras.ops.convert_to_numpy(slot.value) - expected)))
+                if error > momentum_error:
+                    momentum_error = error
+                    momentum_path = variable.path
         errors = {
             "loss": abs(float(actual["loss"]) - (float(loss.detach()) + 1.0)),
             "dice": abs(
@@ -237,6 +281,8 @@ def compare_updates(
                 "step": step + 1,
                 "errors": errors,
                 "largest_weight_error_path": weight_path,
+                "momentum_max_abs_error": momentum_error,
+                "largest_momentum_error_path": momentum_path,
                 "upstream_gradient_norm": gradient_norm,
                 "match": all(
                     np.isfinite(value) and value <= limits[key] for key, value in errors.items()
@@ -246,7 +292,13 @@ def compare_updates(
     return report
 
 
-def run(root: Path, work: Path, output: Path, steps: int = 0) -> dict:
+def run(
+    root: Path,
+    work: Path,
+    output: Path,
+    steps: int = 0,
+    update_mode: UpdateMode = "trajectory",
+) -> dict:
     """Use one native preprocessed case, retaining its planned depth, kernels, and width."""
     import torch
 
@@ -279,11 +331,13 @@ def run(root: Path, work: Path, output: Path, steps: int = 0) -> dict:
         "lower": location,
         "foreground_voxels": int(np.count_nonzero(mask == 1)),
         "head_contract": "Matched two-channel softmax; not the native MedicAI binary head.",
+        "update_mode": update_mode,
         **compare_plain_forward(
             model,
             patch.astype(np.float32, copy=False)[None],
             np.maximum(mask, 0).astype(np.int64)[None, ..., None],
             steps,
+            update_mode,
         ),
     }
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -297,10 +351,16 @@ def main() -> None:
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--steps", type=int, default=0, help="Number of shared SGD updates.")
+    parser.add_argument(
+        "--update-mode",
+        choices=("trajectory", "shared_state", "shared_gradients"),
+        default="trajectory",
+        help="Replay normally, reset to upstream state per step, or also share raw gradients.",
+    )
     args = parser.parse_args()
     if args.steps < 0:
         parser.error("--steps cannot be negative.")
-    run(args.root, args.work, args.output, args.steps)
+    run(args.root, args.work, args.output, args.steps, args.update_mode)
 
 
 if __name__ == "__main__":
