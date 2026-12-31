@@ -263,6 +263,28 @@ identical. The zero-weight coarsest head had a zero Keras gradient but still
 received weight decay; upstream skipped the parameter entirely. Its maximum
 weight drift was `6.9e-7`. The real native-grid replay is a separate check.
 
+### ACDC Full-Network FP32 Replay
+
+On a single T4, both native networks completed two updates on the corrected
+ACDC split (`20 x 256 x 224`, batch 2, augmentation off). The mapped initial
+weights and both frozen batches agreed by SHA-256. All comparisons were finite.
+
+| Comparison | Step 1 | Step 2 |
+| --- | ---: | ---: |
+| Maximum logit error across all heads | `5.48e-5` | `1.19e-2` |
+| Offset-adjusted loss absolute error | `1.81e-4` | `9.52e-5` |
+| Global raw-gradient relative L2 error | 0.54% | 0.66% |
+| Maximum active-weight error after update | `1.35e-5` | `3.08e-5` |
+
+The first forward pass nearly matched, but the gradient discrepancy was
+already present before the first update. The next forward pass, with weights
+no longer shared, differed by 0.063% relative L2 at the final head. Across
+both steps, the maximum per-class patch Dice difference was `4.15e-5`. The
+zero-loss head also repeated the small weight-decay mismatch. These two steps
+do not establish the cause of the held-out Dice gap. Replay Dice, CE, and
+their gradients on identical logits next; check how many true-class
+probabilities hit MedicAI's CE floor before testing mixed precision.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and

@@ -53,7 +53,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
-- [ ] Investigate the paired ACDC quality gap before a longer run. Replay frozen real ACDC batches through both full networks with shared initial weights and compare logits, loss, gradients, and updates.
+- [ ] Investigate the paired ACDC quality gap before a longer run. Compare both loss components and their gradients on identical real logits, then isolate any mixed-precision differences.
+- [x] Replay two real ACDC batches through both full networks in FP32 from shared weights. The first forward pass differed by at most `5.48e-5`; raw gradients differed by 0.54% in relative L2 before the first update. This is a diagnostic result, not a parity sign-off.
 - [x] Audit the native loaders on the corrected ACDC fold. All 128 training and 48 validation full-resolution patches per engine contained RV, myocardium, and LV. Only the coarsest training target lost RV (two MedicAI patches vs. one upstream). Independent crops measure exposure, not voxel-for-voxel parity.
 - [x] Repeat the eight-epoch paired ACDC fold after the plain U-Net corrections. The 30-volume plans and patient split matched. MedicAI Dice was 0.000 RV, 0.184 MYO, and 0.676 LV vs. 0.569, 0.691, and 0.809 upstream. The quality gap is still open.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
