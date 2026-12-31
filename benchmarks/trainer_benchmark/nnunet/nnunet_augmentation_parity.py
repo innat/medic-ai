@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,17 @@ CASES = {
     "mixed_parity_dummy_2d": ((6, 34, 39), (6, 25, 28), (5.0, 1.0, 1.0)),
 }
 MODES = ("disabled", "flip", "zoom", "rotate")
+INTENSITY_FACTORS = {"brightness": 1.15, "contrast": 0.8, "gamma": 1.3}
+
+
+@dataclass(frozen=True)
+class LabelContract:
+    """Describe categorical inputs and the expected sampled target encoding."""
+
+    ids: tuple[int, ...] = (-1, 0, 1, 2, 3)
+    task: str = "multi_class"
+    regions: tuple[tuple[int, ...], ...] = ()
+    ignore: int | None = None
 
 
 def fixture(shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
@@ -61,6 +73,8 @@ def medicai_outputs(
     kernels: list[tuple[int, ...]],
     *,
     jit_compile: bool,
+    contract: LabelContract = LabelContract(),
+    production_order: bool = False,
 ) -> dict[str, np.ndarray]:
     """Run the native transform and the sampler's deterministic target code."""
     config = AugmentationConfig(
@@ -69,7 +83,15 @@ def medicai_outputs(
         scale_range=(SCALE, SCALE),
         prob_mirror=float(mode == "flip"),
         mirror_axes=(len(shape) - 1,),
-        intensity_augmentation=False,
+        intensity_augmentation=production_order or mode in INTENSITY_FACTORS,
+        prob_noise=0,
+        prob_blur=0,
+        prob_low_resolution=0,
+        prob_inverted_gamma=0,
+        prob_brightness=float(mode == "brightness"),
+        prob_contrast=float(mode == "contrast"),
+        prob_gamma=float(mode == "gamma"),
+        gamma_range=(INTENSITY_FACTORS["gamma"],) * 2,
         label_fill_value=-1,
     )
     # MedicAI expresses a forward rotation; upstream samples an inverse grid.
@@ -78,10 +100,13 @@ def medicai_outputs(
             config,
             patch_size=shape,
             spacing=spacing,
-            label_ids=(-1, 0, 1, 2, 3),
+            label_ids=contract.ids,
             jit_compile=jit_compile,
             seed=19,
         )
+    if mode in ("brightness", "contrast"):
+        (intensity,) = transform.patch_transform.transforms
+        intensity.factor_range = (INTENSITY_FACTORS[mode],) * 2
     sampler = nnUNetDataset(
         case_files=["in_memory_fixture.npz"],
         batch_size=1,
@@ -89,13 +114,17 @@ def medicai_outputs(
         augmentor=None,
         train_cfg=SimpleNamespace(deep_supervision=True),
         net_cfg=SimpleNamespace(n_pooling=3, pool_op_kernel_sizes=kernels, deep_supervision=True),
+        task_type=contract.task,
+        regions=contract.regions,
+        ignore_class_ids=() if contract.ignore is None else (contract.ignore,),
     )
     with keras.device("cpu"):
         warped_image, warped_label = transform(image.copy(), label.copy())
         raw = keras.ops.convert_to_numpy(warped_label)
-        targets = sampler._make_deep_supervision_targets(
-            sampler._finish_labels(raw)[None, ..., None]
-        )
+        target = sampler._finish_labels(raw)[None]
+        if contract.task != "region_based":
+            target = target[..., None]
+        targets = sampler._make_deep_supervision_targets(target)
         return {
             "image": keras.ops.convert_to_numpy(warped_image),
             "raw_label": raw,
@@ -111,9 +140,13 @@ def upstream_outputs(
     scales: list[list[float]],
     *,
     dummy: bool,
+    contract: LabelContract = LabelContract(),
 ) -> dict[str, np.ndarray]:
     """Apply the stock upstream spatial and target transforms with fixed parameters."""
     import torch
+    from batchgeneratorsv2.transforms.intensity.brightness import MultiplicativeBrightnessTransform
+    from batchgeneratorsv2.transforms.intensity.contrast import ContrastTransform
+    from batchgeneratorsv2.transforms.intensity.gamma import GammaTransform
     from batchgeneratorsv2.transforms.spatial.mirroring import MirrorTransform
     from batchgeneratorsv2.transforms.spatial.spatial import SpatialTransform
     from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
@@ -121,7 +154,7 @@ def upstream_outputs(
     axes = (len(shape) - 1,)
     recipe = nnUNetTrainer.get_training_transforms(shape, 0, None, axes, dummy)
     data = dict(
-        image=torch.from_numpy(np.ascontiguousarray(np.moveaxis(image, -1, 0))),
+        image=torch.from_numpy(np.array(np.moveaxis(image, -1, 0), order="C", copy=True)),
         segmentation=torch.from_numpy(label[None].astype(np.int16)),
     )
     for stage in recipe.transforms:
@@ -138,16 +171,33 @@ def upstream_outputs(
             data = stage(**data)
         elif isinstance(stage, MirrorTransform) and mode == "flip":
             data = stage.apply(data, axes=axes)
+        elif mode in INTENSITY_FACTORS:
+            inner = getattr(stage, "transform", None)
+            factor = INTENSITY_FACTORS[mode]
+            if mode == "brightness" and isinstance(inner, MultiplicativeBrightnessTransform):
+                inner.multiplier_range = factor
+            elif mode == "contrast" and isinstance(inner, ContrastTransform):
+                inner.contrast_range = factor
+            elif mode == "gamma" and isinstance(inner, GammaTransform) and not inner.p_invert_image:
+                inner.gamma = factor
+            else:
+                continue
+            data = inner(**data)
     raw = data["segmentation"].numpy()[0].copy()
-    output = nnUNetTrainer.get_validation_transforms(scales)(**data)
+    output = nnUNetTrainer.get_validation_transforms(
+        scales, regions=list(contract.regions) or None, ignore_label=contract.ignore
+    )(**data)
     keys = ("final", "aux_0", "aux_1")
+    targets = [np.moveaxis(value.numpy(), 0, -1) for value in output["segmentation"]]
+    if contract.regions and contract.ignore is not None:
+        targets = [
+            np.concatenate((value[..., :-1], np.logical_not(value[..., -1:])), axis=-1)
+            for value in targets
+        ]
     return {
         "image": np.moveaxis(output["image"].numpy(), 0, -1),
         "raw_label": raw,
-        **{
-            key: np.moveaxis(value.numpy(), 0, -1)
-            for key, value in zip(keys, output["segmentation"], strict=True)
-        },
+        **dict(zip(keys, targets, strict=True)),
     }
 
 

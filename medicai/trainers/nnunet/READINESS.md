@@ -108,6 +108,15 @@ deterministic parity separate from stochastic fit scores and speed.
 - [ ] **Inference and cleanup:** Replay the same checkpoint outputs or frozen logits through window aggregation, TTA, source-space export, and postprocessing. Check shared geometry, logits/probabilities, hard masks, and selected cleanup on held-out cases. Keep the passing ACDC integer-grid export as a reference until the production tolerance passes.
 - [ ] **JAX fast-path default:** Before promoting the combined shuffle decoder and shared voting, verify held-out per-region Dice across matched runs plus warm fit speed and cold-start memory. Existing tensor and timing checks are not a full quality comparison.
 
+The fixed-input follow-up now archives real normalized patches and compares
+each forced spatial or intensity transform and target separately. The local
+DRIVE fixture matched disabled augmentation, mirroring and selected
+intensity transforms after normal production ordering; forced zoom and
+rotation still differed on its padded mixed-parity fixture. The small
+shared-projection optimizer replay passed 72 local Torch-backed updates,
+including clipping and the epoch LR schedule. These are bounded checks,
+not a matched full-network training sign-off.
+
 #### Pre-fit And Crop Gaps
 
 - [x] Verify the final-head planning proxy on BTCV and five regression cohorts, and at all 136 sampled plain/ResEnc M boundary entries. The BTCV low-res patch now matches without changing training deep supervision.
