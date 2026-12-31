@@ -33,6 +33,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Use all seven intensity stages and cubic image resampling by default. Remove the temporary public spatial-only and linear-resampling switches; retain comparison recipes in benchmarks.
 - [ ] Sign off the full default recipe on representative real workloads and across backends. Compare pre-warp crop margins, border behavior, and their effect on host memory.
 - [ ] Measure compressed-cache miss time and narrower, range-safe label storage before changing the case-cache format.
+- [x] Save all 369 labeled BraTS full-resolution caches from a CPU-only run. The saved cache and properties totaled 5.26 GB. Training from a remounted output remains unverified.
 
 ### Training And Recovery
 
@@ -46,14 +47,14 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Complete a bounded matched Heart fold with the corrected plain U-Net on one T4 per arm. Both native plans matched and all held-out NIfTI exports preserved source geometry. Mean Dice was 0.829 vs. 0.837 upstream; warm epochs were 47.1 s vs. 27.8 s. This verifies the workflow, not speed or training parity.
 - [x] Locate the Heart warm-epoch gap on matched T4 runs. Before checkpointing, MedicAI took 44.49 s vs. 28.84 s upstream; 15.4 s of the gap was in training, with under 0.31 s of visible MedicAI training iterator wait.
 - [x] Isolate the Heart decoder cost on one T4: shifting four eligible blocks to shuffle cut warm training from 41.17 s to 26.15 s, with the anisotropic block, validation, and augmentation unchanged.
-- [ ] Compare held-out Heart Dice and source-space exports after a longer native-vs-shuffle fold before considering a production default change.
+- [x] Compare held-out Heart Dice and source-space exports after six matched epochs. Native vs. eligible-stage shuffle mean Dice was 0.8469 vs. 0.8589 on two cases; warm epochs took 65.32 s vs. 43.82 s. This does not generalize the production default.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
 - [ ] Investigate the short paired ACDC quality gap. MedicAI scored zero Dice for RV and myocardium, and the gap was visible in patch validation before export. Compare class exposure and matched batches and updates before a longer quality run.
-- [ ] Repeat the eight-epoch paired ACDC fold after the plain U-Net corrections. Keep the 30 volumes and patient-grouped split, and compare per-class source-space Dice, especially RV and myocardium.
+- [x] Repeat the eight-epoch paired ACDC fold after the plain U-Net corrections. The 30-volume plans and patient split matched. MedicAI Dice was 0.000 RV, 0.184 MYO, and 0.676 LV vs. 0.569, 0.691, and 0.809 upstream. The quality gap is still open.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.
@@ -87,6 +88,7 @@ coverage does not constitute full upstream parity or release sign-off.
 
 ### Release Gates And Follow-Ups
 
+- [ ] Deferred native 2D I/O: use an optional OpenCV image reader for PNG/TIFF, keep lossless mask IDs and mixed image/label extensions, and verify end-to-end parity against `.npy` before extending other formats.
 - [x] Verify the unmodified Lung CT plan with spatial-only augmentation at batch size 2 and the planned network width on one Kaggle T4 (v2). Measure loader host RAM separately from model VRAM.
 - [x] Verify native-plan Lung CT capacity with all seven intensity stages recorded, separate loader and fit memory probes, and cache-free export on one T4 (v3).
 - [ ] Investigate the local CPU augmentation OOM without changing the planned output patch or label/prior alignment.

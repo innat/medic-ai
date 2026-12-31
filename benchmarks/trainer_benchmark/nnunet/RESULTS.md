@@ -196,6 +196,50 @@ with native upsampling and `0.3174` with shuffle. This isolates a large
 decoder cost on this plan, but sampled loss does not establish held-out
 quality, so the production default is unchanged.
 
+### Heart Decoder Held-Out Check
+
+Both MedicAI arms completed six epochs and 288 updates on the same T4,
+with the same case split, native plan, seed, and augmentation. Native
+inference produced valid source-grid NIfTI masks for both held-out cases.
+
+| Measure | Native decoder | Eligible-stage shuffle |
+| --- | ---: | ---: |
+| Dice, `case_la_003` | 0.8764 | 0.8527 |
+| Dice, `case_la_014` | 0.8174 | 0.8650 |
+| Mean held-out Dice | 0.8469 | 0.8589 |
+| Median warm epoch, including validation | 65.32 s | 43.82 s |
+
+Eligible-stage shuffle retained the speed benefit. The individual Dice
+changes went in opposite directions; this bounded comparison does not
+establish a general quality improvement or change the default.
+
+### Corrected ACDC Fold
+
+The paired rerun used 30 volumes, the same patient-grouped split, aligned
+spacing, a `20 x 256 x 224` patch, and batch size 2. Both arms completed
+eight epochs at 64 training updates and eight validation batches per epoch.
+Held-out source-space scores were:
+
+| Mean Dice | MedicAI JAX | Upstream PyTorch |
+| --- | ---: | ---: |
+| RV | 0.000 | 0.569 |
+| Myocardium | 0.184 | 0.691 |
+| LV | 0.676 | 0.809 |
+| Foreground mean | 0.287 | 0.690 |
+
+Myocardium was no longer zero, but the corrected plain U-Net did not close
+the gap. Final patch validation Dice was 0.280 in MedicAI versus an upstream
+per-class mean of 0.693. These patches were sampled independently, but the
+gap is already visible before source-space export. Compare class exposure
+in sampled targets and check fixed batches before another long fit.
+
+### Full BraTS Cache
+
+The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
+per-case properties occupied 5,256,726,982 bytes (5.26 GB), below the
+20 GB output budget with the 2 GB checkpoint reserve. This verifies
+storage, not reuse or training on TPU.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.
