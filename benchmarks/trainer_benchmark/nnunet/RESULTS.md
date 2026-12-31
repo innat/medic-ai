@@ -140,6 +140,29 @@ This points to accumulation along the independently computed trajectory, not
 a different optimizer update. The uninterrupted trajectory still misses
 its strict gate.
 
+### Bounded Heart GPU Fold
+
+Both arms used the same ten cases (eight training, two held out), the native
+`80 x 192 x 160` patch and batch size 2, and one T4 at a time. Per-case
+fingerprint geometry, plan spacing, patch, batch, kernels, strides, filter
+widths, and normalization policy matched. Each arm completed four epochs
+with 32 updates and eight validation steps per epoch. The final checkpoints
+exported valid source-space NIfTI masks without TTA.
+
+| Measure | MedicAI JAX | Upstream PyTorch |
+| --- | ---: | ---: |
+| Held-out Dice, `case_la_003` | 0.8502 | 0.8123 |
+| Held-out Dice, `case_la_014` | 0.8074 | 0.8612 |
+| Mean held-out Dice | 0.8288 | 0.8368 |
+| Preprocessing wall time | 37.8 s | 20.2 s |
+| Median warm epoch (epochs 2-4) | 47.1 s | 27.8 s |
+| End-to-end prediction and export (two cases) | 85.5 s | 38.4 s |
+
+The run uses independent initialization and augmentation draws, with native
+sigmoid and two-class softmax heads respectively. Two held-out cases are not
+enough to establish quality parity. The epoch totals do not separate loader,
+model, and validation time, and export timings are not sliding-window-only.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

@@ -43,7 +43,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Prevent a fresh fold run from exposing stale best weights; preserve genuine resume.
 - [ ] Close the Heart fixed-input multi-step weight gate. Torch CPU passed step 1 and JAX CPU passed steps 1 and 2; both missed the weight tolerance by step 3. Loss, Dice and LR passed.
 - [x] Isolate Heart optimizer behavior on Torch and JAX CPU. Resetting upstream state passed all three updates; feeding the exact same gradients passed weights and momentum to FP32 rounding precision.
-- [ ] Run a bounded matched Heart fold with the corrected plain U-Net. Verify native plans, held-out source geometry, Dice, and warm epoch time before expanding longer quality comparisons.
+- [x] Complete a bounded matched Heart fold with the corrected plain U-Net on one T4 per arm. Both native plans matched and all held-out NIfTI exports preserved source geometry. Mean Dice was 0.829 vs. 0.837 upstream; warm epochs were 47.1 s vs. 27.8 s. This verifies the workflow, not speed or training parity.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
