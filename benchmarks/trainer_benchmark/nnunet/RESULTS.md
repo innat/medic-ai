@@ -289,8 +289,28 @@ The shared-logit diagnostic passed on the two synthetic smoke batches: no
 true-class probability hit the CE floor, and the native deep-supervision
 logit-gradient error was below `8e-8` relative L2. A deliberately saturated
 test confirmed that the diagnostic catches the lost CE gradient and that the
-logits-based control retains it. Neither control establishes how often the
-floor is active on the real ACDC fold.
+logits-based control retains it.
+
+### ACDC Shared-Logit Loss Replay
+
+The T4 follow-up verified the same initialization and frozen batch checksums
+as the native-grid replay. Both objectives saw identical upstream FP32 logits
+and targets. Dice logit-gradient error was at most `5.1e-7` relative L2. Only
+the full-resolution head hit the `1e-7` true-class probability floor: 405
+voxels in the first batch and 326 in the second (726 background and 5 RV
+occurrences in total). Every auxiliary head stayed above the floor.
+
+| Deep-supervision-weighted compound loss | Step 1 | Step 2 |
+| --- | ---: | ---: |
+| Native logit-gradient relative L2 error | 0.720% | 0.655% |
+| With only cross-entropy changed to logits | `7.75e-8` | `7.73e-8` |
+| Native scalar absolute error | `1.81e-4` | `1.36e-4` |
+| With only cross-entropy changed to logits | `9.14e-8` | `2.46e-7` |
+
+This isolates the CE floor as the source of the shared-logit loss mismatch.
+It does not establish the cause of the held-out Dice gap. Next, verify a
+logits-based training objective in the full-network update replay, including
+mixed precision, without changing prediction probabilities.
 
 ### Full BraTS Cache
 
