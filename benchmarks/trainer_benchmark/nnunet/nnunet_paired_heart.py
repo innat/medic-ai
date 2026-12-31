@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 from statistics import median
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
+from .nnunet_heart_fit_profile import FitProfile, make_keras_epoch_callback, warm_summary
 from .nnunet_paired_acdc import as_gzip, checksum, run_command
 from .nnunet_parity_inputs import stage_cohort
 from .nnunet_prefit_parity import fingerprint_rows, plan_comparison, write_report
@@ -147,9 +149,20 @@ def fit_upstream(args: argparse.Namespace, report: dict) -> None:
     report["version"] = version("nnunetv2")
     plugins = Path(env["nnUNet_extTrainer"])
     plugins.mkdir()
+    profile_class = ""
+    profile_base = ""
+    if args.profile_fit:
+        trace = args.work / "upstream/fit_profile.json"
+        env["MEDICAI_HEART_UPSTREAM_PROFILE"] = str(trace)
+        profile_class = (
+            "from benchmarks.trainer_benchmark.nnunet.nnunet_heart_fit_profile "
+            "import UpstreamFitProfile\n"
+        )
+        profile_base = "UpstreamFitProfile, "
     (plugins / "heart_paired.py").write_text(
         "from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer\n\n"
-        f"class {TRAINER}(nnUNetTrainer):\n"
+        f"{profile_class}\n"
+        f"class {TRAINER}({profile_base}nnUNetTrainer):\n"
         "    def __init__(self, plans, configuration, fold, dataset_json, device):\n"
         "        super().__init__(plans, configuration, fold, dataset_json, device)\n"
         f"        self.num_epochs = {args.epochs}\n"
@@ -170,6 +183,10 @@ def fit_upstream(args: argparse.Namespace, report: dict) -> None:
         float(value)
         for value in re.findall(r"Epoch time:\s+([0-9.]+) s", log.read_text(encoding="utf-8"))
     ]
+    if args.profile_fit:
+        report["profile"] = json.loads(trace.read_text(encoding="utf-8"))
+        report["step_timing"] = "native upstream step, including its normal CUDA readback"
+        return
     prediction = args.work / "upstream/predictions"
     report["export_seconds"] = run_command(
         "nnUNetv2_predict",
@@ -206,22 +223,16 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
     from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory, nnUNetPipeline
     from medicai.trainers.nnunet import pipeline as pipeline_module
 
-    class TimeEpoch(keras.callbacks.Callback):
-        def on_epoch_begin(self, epoch, logs=None):
-            self.start = perf_counter()
-
-        def on_epoch_end(self, epoch, logs=None):
-            report["epoch_seconds"].append(perf_counter() - self.start)
-            report["optimizer_updates"] = int(
-                keras.ops.convert_to_numpy(self.model.optimizer.iterations)
-            )
+    profile = FitProfile() if args.profile_fit else None
+    synchronized = args.profile_fit == "synchronized"
 
     if keras.config.backend() != "jax" or not keras.distribution.list_devices("gpu"):
         raise RuntimeError("The MedicAI arm requires a JAX GPU.")
     report["version"] = version("keras")
     keras.utils.set_random_seed(SEED)
     keras.mixed_precision.set_global_policy("mixed_float16")
-    pipeline = nnUNetPipeline(args.work / "medicai")
+    profile_output = args.work / f"medicai_profile_{args.profile_fit}" if profile else None
+    pipeline = nnUNetPipeline(args.work / "medicai", output_path=profile_output)
     env = upstream_env(args.work)
     splits = json.loads(
         (Path(env["nnUNet_preprocessed"]) / DATASET / "splits_final.json").read_text(
@@ -233,6 +244,11 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
     pipeline.preprocess(configurations=CONFIGURATION, num_workers=1)
     report["preprocess_seconds"] = perf_counter() - start
     report["epoch_seconds"] = []
+    save_weights = keras.Model.save_weights
+
+    def timed_save_weights(model, *args, **kwargs):
+        return profile.checkpoint(save_weights, model, *args, **kwargs)
+
     with (
         keras.device("gpu:0"),
         patch.multiple(
@@ -240,14 +256,17 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
             _DEFAULT_STEPS_PER_EPOCH=args.steps,
             _DEFAULT_VALIDATION_STEPS=args.val_steps,
         ),
+        patch.object(keras.Model, "save_weights", timed_save_weights) if profile else nullcontext(),
     ):
         start = perf_counter()
-        pipeline.compile(jit_compile=True)
+        pipeline.compile(jit_compile=True, steps_per_execution=1)
         history = pipeline.fit(
             epochs=args.epochs,
             fold=0,
             cross_validation=CrossValidationConfig(splits=splits),
-            callbacks=[PerFoldFactory(TimeEpoch)],
+            callbacks=[
+                PerFoldFactory(make_keras_epoch_callback(report, profile, synchronize=synchronized))
+            ],
             verbose=2,
         )
         report["fit_seconds"] = perf_counter() - start
@@ -256,6 +275,14 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
         or report["optimizer_updates"] != args.epochs * args.steps
     ):
         raise RuntimeError("The MedicAI fit did not complete the planned finite updates.")
+    if profile is not None:
+        report["profile"] = profile.epochs
+        report["step_timing"] = (
+            "compiled step plus scalar loss readback"
+            if synchronized
+            else "unfenced host step and dispatch, not device execution time"
+        )
+        return
     prediction = args.work / "medicai/predictions"
     start = perf_counter()
     pipeline.evaluate(fold=0, checkpoint="final", output_path=prediction, tta=[])
@@ -275,6 +302,11 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--steps", type=int, default=32)
     parser.add_argument("--val-steps", type=int, default=8)
+    parser.add_argument(
+        "--profile-fit",
+        choices=("native", "synchronized"),
+        help="Profile the fit and skip exports. Only MedicAI supports an added synchronization.",
+    )
     args = parser.parse_args()
     if not (
         2 <= args.folds <= args.cases and args.epochs >= 2 and min(args.steps, args.val_steps) > 0
@@ -282,6 +314,10 @@ def main() -> None:
         parser.error("Use at least two valid folds/epochs and positive step counts.")
     if args.stage == "prepare" and args.root is None:
         parser.error("prepare requires --root.")
+    if args.profile_fit and (
+        args.stage == "prepare" or (args.stage == "upstream" and args.profile_fit == "synchronized")
+    ):
+        parser.error("Fit profiling requires a valid training stage and profile mode.")
     report = {"stage": args.stage, "complete": False}
     args.work = args.work.resolve()
     try:
@@ -294,6 +330,11 @@ def main() -> None:
             if len(report["epoch_seconds"]) != args.epochs:
                 raise RuntimeError("The requested epoch count did not complete.")
             report["warm_epoch_seconds"] = median(report["epoch_seconds"][1:])
+            if args.profile_fit:
+                report["profile_mode"] = args.profile_fit
+                if len(report["profile"]) != args.epochs:
+                    raise RuntimeError("The profile did not record all requested epochs.")
+                report["warm_profile"] = warm_summary(report["profile"], args.steps, args.val_steps)
         report["complete"] = True
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
