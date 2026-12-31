@@ -285,6 +285,13 @@ do not establish the cause of the held-out Dice gap. Replay Dice, CE, and
 their gradients on identical logits next; check how many true-class
 probabilities hit MedicAI's CE floor before testing mixed precision.
 
+The shared-logit diagnostic passed on the two synthetic smoke batches: no
+true-class probability hit the CE floor, and the native deep-supervision
+logit-gradient error was below `8e-8` relative L2. A deliberately saturated
+test confirmed that the diagnostic catches the lost CE gradient and that the
+logits-based control retains it. Neither control establishes how often the
+floor is active on the real ACDC fold.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
