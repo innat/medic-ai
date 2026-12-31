@@ -41,8 +41,18 @@ def read_fixture(path: Path) -> tuple[dict, list]:
     return cases, folds
 
 
+def verify_epoch_updates(rows: list[dict], epochs: int, steps: int) -> None:
+    """Require the same update budget in every epoch, including after a resume."""
+    if [row["epoch"] for row in rows] != list(range(epochs)):
+        raise RuntimeError("Training did not complete the expected epochs.")
+    if [row["optimizer_updates"] for row in rows] != [
+        (epoch + 1) * steps for epoch in range(epochs)
+    ]:
+        raise RuntimeError("Training did not perform the requested optimizer updates.")
+
+
 def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict) -> None:
-    """Interrupt after the backup, or resume with identical optimizer state."""
+    """Run a full control, or exercise interruption and fresh-process recovery."""
     import keras
 
     from benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume import _training_state
@@ -58,6 +68,8 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     from medicai.trainers.nnunet import pipeline as pipeline_module
     from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
     from medicai.trainers.nnunet.utils.config import nnUNetPlan
+
+    uninterrupted = args.stage == "medicai"
 
     class InterruptedFit(RuntimeError):
         """Stop after the selected epoch has been backed up."""
@@ -87,10 +99,12 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
                     keras.ops.convert_to_numpy(self.model.optimizer.learning_rate)
                 ),
             }
+            if "val_final_foreground_dice" in logs:
+                row["validation_patch_dice"] = float(logs["val_final_foreground_dice"])
             if not np.isfinite([row["loss"], row["val_loss"]]).all():
                 raise RuntimeError("Unexpected nonfinite training or validation loss.")
             rows.append(row)
-            if not previous and epoch + 1 == args.interrupt_after:
+            if not uninterrupted and not previous and epoch + 1 == args.interrupt_after:
                 report["saved_state"] = _training_state(self.model)
                 raise InterruptedFit()
 
@@ -149,7 +163,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
             pipeline.fit(
                 fold=0,
                 epochs=args.epochs,
-                resume=True,
+                resume=not uninterrupted,
                 cross_validation=cv,
                 callbacks=[PerFoldFactory(Audit)],
                 verbose=2,
@@ -158,7 +172,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
             if previous:
                 raise
 
-    if not previous:
+    if not previous and not uninterrupted:
         (backup,) = pipeline.output_path.rglob("training_backup")
         if (
             "saved_state" not in report
@@ -168,13 +182,10 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
             raise RuntimeError("No usable interruption at the requested epoch boundary.")
         return
 
-    if not report.get("restored_state") or [row["epoch"] for row in report["epochs"]] != list(
-        range(args.interrupt_after, args.epochs)
-    ):
-        raise RuntimeError("Resume did not complete the expected remaining epochs.")
-    rows = previous["epochs"] + report["epochs"]
-    if rows[-1]["optimizer_updates"] <= previous["saved_state"]["updates"]:
-        raise RuntimeError("Resume did not perform additional optimizer updates.")
+    rows = report["epochs"] if uninterrupted else previous["epochs"] + report["epochs"]
+    if not uninterrupted and not report.get("restored_state"):
+        raise RuntimeError("Resume did not restore the saved optimizer state.")
+    verify_epoch_updates(rows, args.epochs, args.steps)
     report["warm_epoch_seconds"] = median(row["seconds"] for row in rows if not row["cold"])
     prediction = args.work / "predictions"
     start = perf_counter()
@@ -234,7 +245,7 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("start", "resume", "upstream"))
+    parser.add_argument("stage", choices=("start", "resume", "upstream", "medicai"))
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -244,8 +255,10 @@ def main() -> None:
     parser.add_argument("--val-steps", type=int, default=8)
     parser.add_argument("--interrupt-after", type=int, default=3)
     args = parser.parse_args()
-    if not (1 < args.interrupt_after < args.epochs - 1) or min(args.steps, args.val_steps) < 1:
-        parser.error("Use positive step counts and at least two epochs in each process.")
+    if min(args.steps, args.val_steps) < 1 or args.epochs < 2:
+        parser.error("Use positive step counts and at least two epochs.")
+    if args.stage in {"start", "resume"} and not 1 < args.interrupt_after < args.epochs - 1:
+        parser.error("Interrupted runs require at least two epochs in each process.")
     if args.stage == "resume" and args.started is None:
         parser.error("Resume requires --started.")
     run(args)

@@ -186,6 +186,16 @@ individual GPU kernel. The next control switches only the four eligible
 stride-two decoder blocks to the existing JAX shuffle kernel. The deepest
 anisotropic upsample and validation stay native.
 
+The decoder A/B completed all 96 updates per arm on the same T4. Only stages
+1-4 switched to shuffle. Median warm training fell from `41.17 s` to
+`26.15 s` (36.5%); train plus validation fell from `43.41 s` to `28.34 s`.
+The four-stage candidate nearly matched the separate upstream training
+measurement (`26.75 s`). Training iterator wait stayed near `0.13 s`, and
+validation stayed near `2.2 s`. Final sampled validation loss was `0.3202`
+with native upsampling and `0.3174` with shuffle. This isolates a large
+decoder cost on this plan, but sampled loss does not establish held-out
+quality, so the production default is unchanged.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

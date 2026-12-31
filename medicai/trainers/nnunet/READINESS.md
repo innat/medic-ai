@@ -45,13 +45,15 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Isolate Heart optimizer behavior on Torch and JAX CPU. Resetting upstream state passed all three updates; feeding the exact same gradients passed weights and momentum to FP32 rounding precision.
 - [x] Complete a bounded matched Heart fold with the corrected plain U-Net on one T4 per arm. Both native plans matched and all held-out NIfTI exports preserved source geometry. Mean Dice was 0.829 vs. 0.837 upstream; warm epochs were 47.1 s vs. 27.8 s. This verifies the workflow, not speed or training parity.
 - [x] Locate the Heart warm-epoch gap on matched T4 runs. Before checkpointing, MedicAI took 44.49 s vs. 28.84 s upstream; 15.4 s of the gap was in training, with under 0.31 s of visible MedicAI training iterator wait.
-- [ ] Isolate the Heart training-phase cost with an eligible-stage decoder A/B. Keep the anisotropic upsample and augmentation unchanged before considering a production change.
+- [x] Isolate the Heart decoder cost on one T4: shifting four eligible blocks to shuffle cut warm training from 41.17 s to 26.15 s, with the anisotropic block, validation, and augmentation unchanged.
+- [ ] Compare held-out Heart Dice and source-space exports after a longer native-vs-shuffle fold before considering a production default change.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
 - [ ] Investigate the short paired ACDC quality gap. MedicAI scored zero Dice for RV and myocardium, and the gap was visible in patch validation before export. Compare class exposure and matched batches and updates before a longer quality run.
+- [ ] Repeat the eight-epoch paired ACDC fold after the plain U-Net corrections. Keep the 30 volumes and patient-grouped split, and compare per-class source-space Dice, especially RV and myocardium.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
 - [x] Fit and resume a native 2D fold on two virtual JAX CPU devices using Keras `DataParallel` and the built-in Grain streams. Verify that per-device scaling leaves the plan unchanged, preserves optimizer state on resume, and rejects a changed batch policy.

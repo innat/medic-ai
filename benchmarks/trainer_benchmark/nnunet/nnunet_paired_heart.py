@@ -264,7 +264,9 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
     keras.mixed_precision.set_global_policy("mixed_float16")
     report["decoder"] = args.decoder
     profile_output = (
-        args.work / f"medicai_profile_{args.profile_fit}_{args.decoder}" if profile else None
+        args.work / f"medicai_profile_{args.profile_fit}_{args.decoder}"
+        if profile
+        else args.work / f"medicai_{args.decoder}"
     )
     trainer = HeartShuffleProfileTrainer if args.decoder == "shuffle_eligible" else None
     options = {"trainer": trainer} if trainer is not None else {}
@@ -314,17 +316,17 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
         or report["optimizer_updates"] != args.epochs * args.steps
     ):
         raise RuntimeError("The MedicAI fit did not complete the planned finite updates.")
+    report["training_loss"] = [float(value) for value in history["loss"]]
+    report["validation_loss"] = [float(value) for value in history["val_loss"]]
     if profile is not None:
         report["profile"] = profile.epochs
-        report["training_loss"] = [float(value) for value in history["loss"]]
-        report["validation_loss"] = [float(value) for value in history["val_loss"]]
         report["step_timing"] = (
             "compiled step plus scalar loss readback"
             if synchronized
             else "unfenced host step and dispatch, not device execution time"
         )
         return
-    prediction = args.work / "medicai/predictions"
+    prediction = args.work / "medicai" / f"predictions_{args.decoder}"
     start = perf_counter()
     pipeline.evaluate(fold=0, checkpoint="final", output_path=prediction, tta=[])
     report["export_seconds"] = perf_counter() - start
@@ -360,8 +362,8 @@ def main() -> None:
         args.stage == "prepare" or (args.stage == "upstream" and args.profile_fit == "synchronized")
     ):
         parser.error("Fit profiling requires a valid training stage and profile mode.")
-    if args.decoder != "native" and (args.stage != "medicai" or not args.profile_fit):
-        parser.error("Eligible-stage shuffle is a MedicAI timing experiment only.")
+    if args.decoder != "native" and args.stage != "medicai":
+        parser.error("Eligible-stage shuffle is a MedicAI benchmark option only.")
     report = {"stage": args.stage, "complete": False}
     args.work = args.work.resolve()
     try:
