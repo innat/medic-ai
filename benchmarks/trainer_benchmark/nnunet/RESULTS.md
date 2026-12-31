@@ -49,6 +49,24 @@ and slice-wise `2d` matched exactly. Spleen and BTCV shared-statistics
 controls also met the `1e-5` gate. The native fingerprint policy still needs
 verification against shared voxels before declaring parity.
 
+### Native Preprocessing Follow-up
+
+With the final-head planner, largest-membership resampler, preserved
+synthetic padding during interpolation, and positive-ID CT calibration,
+all 87 fingerprint geometries and the checked plan fields across nine
+cohorts matched. All 47 cache grids and images passed the `1e-5` image
+gate, and 45 of 47 label pairs matched exactly after synthetic padding
+cleanup. ACDC matched on all 12 pairs and BTCV on all six. BUSI's cache
+sample included benign, malignant, and normal cases, all exact.
+
+The strict label gate remains open for Spleen `case_spleen_12` in the
+slice-wise `2d` configuration (1 of 41,832,168) and Vesuvius `1006462223`
+at `3d_lowres` (20 of 8,364,820, all between background and foreground).
+The real-voxel cause has not yet been isolated. Vesuvius independently
+computed the same common CT statistics as upstream, and all six image
+comparisons passed without sharing statistics; the maximum error was
+`1.43e-6` at low resolution. These are sampled pre-fit results only.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

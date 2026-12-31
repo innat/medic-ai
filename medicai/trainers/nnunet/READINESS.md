@@ -111,12 +111,12 @@ deterministic parity separate from stochastic fit scores and speed.
 #### Pre-fit And Crop Gaps
 
 - [x] Verify the final-head planning proxy on BTCV and five regression cohorts, and at all 136 sampled plain/ResEnc M boundary entries. The BTCV low-res patch now matches without changing training deep supervision.
-- [ ] Match categorical cache resampling on shared ACDC, Spleen, BTCV, and Vesuvius grids. The replay isolates remaining class-selection differences from synthetic padding, which accounts for 26 of 53 low-res Vesuvius changes. Verify ties, source ignore IDs, and padding order; retain BraTS and Heart as controls.
-- [ ] Match the Vesuvius native CT fingerprint policy without making ignored locations trainable. Identical CT statistics already close the cache intensity gap on both 3D resolutions and slice-wise `2d`.
-- [x] Implement the largest-membership vote, nearest-label tie rule, synthetic padding through resampling, and positive-ID CT calibration. Local regressions preserve source ignore IDs and rebuild stale categorical caches. The real-cohort gates above remain open; upstream floating-point rounding can resolve geometric ties differently.
+- [ ] Close the exact categorical cache gate on sampled Spleen and Vesuvius (one slice-wise and 20 low-res voxels, respectively). ACDC and BTCV now match, as do the BraTS and Heart controls. Check whether the residuals are floating-point tie differences before choosing a fix.
+- [x] Verify Vesuvius native CT calibration at both 3D resolutions and slice-wise `2d`. CT statistics match upstream without injecting them; the low-res image max error is `1.43e-6` and the other sampled images match exactly. The ignore ID is still distinct in labels.
+- [x] Implement the largest-membership vote, nearest-label tie rule, synthetic padding through resampling, and positive-ID CT calibration. Local regressions preserve source ignore IDs and rebuild stale categorical caches.
 - [x] Verify mixed odd/even crop origins on deterministic synthetic JAX JIT fixtures. All 15 fixed augmentation cases passed without changing generic `CenterCrop` behavior.
 - [ ] Verify cropped real patches and forced affine behavior on mixed-parity and padded inputs.
-- [ ] Verify cache invalidation after fingerprint, plan, or resampling changes. Finish the per-cohort matrix, including malignant and normal/empty BUSI cases, before sign-off.
+- [ ] Verify cache invalidation after fingerprint, plan, or resampling changes. BUSI's benign, malignant and normal samples now pass cache parity; the full per-cohort workflow sign-off remains open.
 
 Multi-host (multiple machines), multi-process training, uneven device
 shards, and automatic hardware memory probing are outside the current
