@@ -44,7 +44,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Close the Heart fixed-input multi-step weight gate. Torch CPU passed step 1 and JAX CPU passed steps 1 and 2; both missed the weight tolerance by step 3. Loss, Dice and LR passed.
 - [x] Isolate Heart optimizer behavior on Torch and JAX CPU. Resetting upstream state passed all three updates; feeding the exact same gradients passed weights and momentum to FP32 rounding precision.
 - [x] Complete a bounded matched Heart fold with the corrected plain U-Net on one T4 per arm. Both native plans matched and all held-out NIfTI exports preserved source geometry. Mean Dice was 0.829 vs. 0.837 upstream; warm epochs were 47.1 s vs. 27.8 s. This verifies the workflow, not speed or training parity.
-- [ ] Attribute the Heart warm-epoch gap on matched T4 runs. Compare input wait, train and validation phase walls, epoch-end callbacks and checkpoint I/O before changing production code.
+- [x] Locate the Heart warm-epoch gap on matched T4 runs. Before checkpointing, MedicAI took 44.49 s vs. 28.84 s upstream; 15.4 s of the gap was in training, with under 0.31 s of visible MedicAI training iterator wait.
+- [ ] Isolate the Heart training-phase cost with an eligible-stage decoder A/B. Keep the anisotropic upsample and augmentation unchanged before considering a production change.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
@@ -57,6 +58,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify single-host data-parallel fit and recovery on two real T4s for native 2D. DRIVE ResEnc M completed at global batches 12 and 24, and synthetic native 2D restored exact model and optimizer state.
 - [x] Use the planned batch per device by default inside the mesh. Odd planned batches multiply into equal shards without padding. An explicit fixed global batch must divide evenly; neither policy changes the learning-rate schedule.
 - [ ] Extend single-host data-parallel coverage to representative 3D workloads, including matched numerical results, recovery, and per-device memory.
+- [ ] Verify native 3D BraTS fit on one TPU device with JAX, bfloat16, CPU Grain augmentation, and the unchanged planned batch size before attempting larger TPU meshes.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.

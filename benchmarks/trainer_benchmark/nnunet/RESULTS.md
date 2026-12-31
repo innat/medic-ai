@@ -163,6 +163,29 @@ sigmoid and two-class softmax heads respectively. Two held-out cases are not
 enough to establish quality parity. The epoch totals do not separate loader,
 model, and validation time, and export timings are not sliding-window-only.
 
+### Heart Fit Phase Profile
+
+The same native Heart fold ran on one T4 per arm, with one cold epoch and two
+measured epochs (32 updates and eight validation batches each). Checkpoints
+are excluded from the phase totals below.
+
+| Warm median per epoch | Upstream PyTorch | MedicAI JAX, unfenced | MedicAI JAX, loss synchronized |
+| --- | ---: | ---: | ---: |
+| Training phase | 26.75 s | 42.19 s | 42.21 s |
+| Training iterator wait | 0.001 s | 0.309 s | 0.129 s |
+| Validation phase | 2.09 s | 2.29 s | 2.29 s |
+| Train plus validation | 28.84 s | 44.49 s | 44.50 s |
+| Checkpoint writes | 0.26 s | 0.58 s | 0.58 s |
+
+About 15.4 s of the 15.6 s comparable warm gap fell in the training phase.
+Visible loader waits, validation, and checkpoint writes cannot explain most
+of it. Synchronizing the JAX loss did not materially change epoch time;
+the synchronized post-read steps took 42.02 s in total. These timings include
+transfers, loss, backward pass and optimizer work; they do not identify an
+individual GPU kernel. The next control switches only the four eligible
+stride-two decoder blocks to the existing JAX shuffle kernel. The deepest
+anisotropic upsample and validation stay native.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

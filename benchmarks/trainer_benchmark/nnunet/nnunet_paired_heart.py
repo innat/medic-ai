@@ -15,6 +15,10 @@ from unittest.mock import patch
 import nibabel as nib
 import numpy as np
 
+from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
+from medicai.trainers.nnunet.training.trainer import NetworkContext, nnUNetTrainer
+from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
+
 from .nnunet_heart_fit_profile import FitProfile, make_keras_epoch_callback, warm_summary
 from .nnunet_paired_acdc import as_gzip, checksum, run_command
 from .nnunet_parity_inputs import stage_cohort
@@ -25,6 +29,33 @@ DATASET_ID = "929"
 CONFIGURATION = "3d_fullres"
 TRAINER = "HeartPairedTrainer"
 SEED = 12345
+
+
+def shuffle_decoder_stages(network: NetworkConfig) -> list[int]:
+    """Identify the existing shuffle kernel's supported decoder stages."""
+    return [
+        index
+        for index, strides in enumerate(reversed(network.pool_op_kernel_sizes))
+        if tuple(strides) == (2, 2, 2)
+    ]
+
+
+class HeartShuffleProfileTrainer(nnUNetTrainer):
+    """Opt only eligible decoder blocks into the existing JAX training path."""
+
+    def create_network(self, network_context: NetworkContext):
+        """Keep anisotropic upsampling, validation, and the sampler unchanged."""
+        network = network_context.plan_config
+        if not shuffle_decoder_stages(network):
+            raise ValueError("Heart plan has no eligible stride-two 3D decoder blocks.")
+        return build_unet_from_config(network, jax_shuffle_upsampling=True)
+
+    def architecture_config(self, network_context: NetworkContext) -> dict:
+        """Record exactly which stages the benchmark selects."""
+        return {
+            **super().architecture_config(network_context),
+            "profile_shuffle_decoder_stages": shuffle_decoder_stages(network_context.plan_config),
+        }
 
 
 def upstream_env(work: Path) -> dict:
@@ -231,8 +262,16 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
     report["version"] = version("keras")
     keras.utils.set_random_seed(SEED)
     keras.mixed_precision.set_global_policy("mixed_float16")
-    profile_output = args.work / f"medicai_profile_{args.profile_fit}" if profile else None
-    pipeline = nnUNetPipeline(args.work / "medicai", output_path=profile_output)
+    report["decoder"] = args.decoder
+    profile_output = (
+        args.work / f"medicai_profile_{args.profile_fit}_{args.decoder}" if profile else None
+    )
+    trainer = HeartShuffleProfileTrainer if args.decoder == "shuffle_eligible" else None
+    options = {"trainer": trainer} if trainer is not None else {}
+    pipeline = nnUNetPipeline(args.work / "medicai", output_path=profile_output, **options)
+    plan = nnUNetPlan.from_json(pipeline.plan_path)
+    network = plan.get_configuration(CONFIGURATION)
+    report["shuffle_decoder_stages"] = shuffle_decoder_stages(network) if trainer else []
     env = upstream_env(args.work)
     splits = json.loads(
         (Path(env["nnUNet_preprocessed"]) / DATASET / "splits_final.json").read_text(
@@ -277,6 +316,8 @@ def fit_medicai(args: argparse.Namespace, report: dict) -> None:
         raise RuntimeError("The MedicAI fit did not complete the planned finite updates.")
     if profile is not None:
         report["profile"] = profile.epochs
+        report["training_loss"] = [float(value) for value in history["loss"]]
+        report["validation_loss"] = [float(value) for value in history["val_loss"]]
         report["step_timing"] = (
             "compiled step plus scalar loss readback"
             if synchronized
@@ -307,6 +348,7 @@ def main() -> None:
         choices=("native", "synchronized"),
         help="Profile the fit and skip exports. Only MedicAI supports an added synchronization.",
     )
+    parser.add_argument("--decoder", choices=("native", "shuffle_eligible"), default="native")
     args = parser.parse_args()
     if not (
         2 <= args.folds <= args.cases and args.epochs >= 2 and min(args.steps, args.val_steps) > 0
@@ -318,6 +360,8 @@ def main() -> None:
         args.stage == "prepare" or (args.stage == "upstream" and args.profile_fit == "synchronized")
     ):
         parser.error("Fit profiling requires a valid training stage and profile mode.")
+    if args.decoder != "native" and (args.stage != "medicai" or not args.profile_fit):
+        parser.error("Eligible-stage shuffle is a MedicAI timing experiment only.")
     report = {"stage": args.stage, "complete": False}
     args.work = args.work.resolve()
     try:
