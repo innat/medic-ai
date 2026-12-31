@@ -62,9 +62,9 @@ sample included benign, malignant, and normal cases, all exact.
 The strict label gate remains open for Spleen `case_spleen_12` in the
 slice-wise `2d` configuration (1 of 41,832,168) and Vesuvius `1006462223`
 at `3d_lowres` (20 of 8,364,820, all between background and foreground).
-Vesuvius independently computed the same common CT statistics as upstream, and all six image
-comparisons passed without sharing statistics; the maximum error was
-`1.43e-6` at low resolution. These are sampled pre-fit results only.
+Vesuvius independently computed the same common CT statistics as upstream.
+All six image comparisons passed without sharing statistics; the maximum
+error was `1.43e-6` at low resolution. These are sampled pre-fit results only.
 
 The targeted local label replay reproduced all 20 Vesuvius differences
 on the shared cropped label map. At every changed coordinate, the exact
@@ -77,6 +77,12 @@ also has exact scores of `1/2`; upstream assigns `0.4999999999999716` and
 `0.5000000000000284` and also picks a different nearest ID there. Both
 native label choices were reproduced on each shared crop. The strict
 label gate is unchanged.
+
+The Linux/JAX replay reproduced the complete local Windows/Torch score
+traces at all 21 coordinates, including both nearest-label lookups and
+native winners. The upstream scores also matched across the tested SciPy
+versions (1.16.3 and 1.18.1). Neither replay found an unexplained label
+change in these two cache grids.
 
 ## nnU-Net Cascade Verification
 
