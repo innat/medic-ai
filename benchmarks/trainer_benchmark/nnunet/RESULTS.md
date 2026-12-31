@@ -230,8 +230,30 @@ Held-out source-space scores were:
 Myocardium was no longer zero, but the corrected plain U-Net did not close
 the gap. Final patch validation Dice was 0.280 in MedicAI versus an upstream
 per-class mean of 0.693. These patches were sampled independently, but the
-gap is already visible before source-space export. Compare class exposure
-in sampled targets and check fixed batches before another long fit.
+gap is already visible before source-space export.
+
+### ACDC Native Class Exposure
+
+The CPU audit verified the corrected fold's 30 source volumes, reconciled
+affines, and patient splits. Both engines had the same target spacing, final
+patch grid, batch size, and deep-supervision grids. The 128 training and 48
+validation patches per engine covered every volume in their respective splits.
+
+| Target statistic | MedicAI JAX | Upstream PyTorch |
+| --- | ---: | ---: |
+| Train full-resolution patches containing all three classes | 128/128 | 128/128 |
+| Validation full-resolution patches containing all three classes | 48/48 | 48/48 |
+| RV present at the coarsest training target | 126/128 | 127/128 |
+| Train full-resolution RV / MYO / LV voxel share | 1.00% / 0.95% / 0.89% | 0.82% / 1.02% / 0.91% |
+
+No class disappeared between the unwarped center and the final target, in
+either random or foreground-forced slots. Both engines lost RV only at the
+coarsest training scale, in two vs. one foreground-forced patches. The enlarged
+training crops differ (`20 x 360 x 314` vs. `20 x 301 x 301`) and draws were
+independent. This rules out gross class starvation in the observed stream, not
+spatial or intensity augmentation differences. The next diagnostic is a
+full-network replay with shared initial weights and the same frozen real batches,
+comparing logits, loss, gradients, and updates in FP32 before mixed precision.
 
 ### Full BraTS Cache
 

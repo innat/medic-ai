@@ -53,8 +53,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
-- [ ] Investigate the short paired ACDC quality gap. MedicAI scored zero Dice for RV and myocardium, and the gap was visible in patch validation before export. Compare class exposure and matched batches and updates before a longer quality run.
-- [ ] Run the native loader class-exposure audit on the corrected ACDC fold. Compare foreground slot coverage, unwarped centers, augmented full-resolution targets, and deep-supervision targets. Independent crops measure exposure, not voxel-for-voxel parity.
+- [ ] Investigate the paired ACDC quality gap before a longer run. Replay frozen real ACDC batches through both full networks with shared initial weights and compare logits, loss, gradients, and updates.
+- [x] Audit the native loaders on the corrected ACDC fold. All 128 training and 48 validation full-resolution patches per engine contained RV, myocardium, and LV. Only the coarsest training target lost RV (two MedicAI patches vs. one upstream). Independent crops measure exposure, not voxel-for-voxel parity.
 - [x] Repeat the eight-epoch paired ACDC fold after the plain U-Net corrections. The 30-volume plans and patient split matched. MedicAI Dice was 0.000 RV, 0.184 MYO, and 0.676 LV vs. 0.569, 0.691, and 0.809 upstream. The quality gap is still open.
 - [x] Provide the opt-in JAX 3D shuffle decoder and shared label voting for eligible plans; preserve the native default and inference path.
 - [x] Compare loss, deep-supervision weighting, logit gradients, pooled Dice, and one active-head SGD update on 12 frozen CPU fixtures against upstream 2.8.1.
