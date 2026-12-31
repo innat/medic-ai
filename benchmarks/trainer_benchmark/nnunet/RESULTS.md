@@ -24,6 +24,31 @@ same-parity fixtures with JAX JIT. A mixed odd/even 2D crop differed even
 with augmentation disabled. These checks did not run a real-data fit or
 verify export, quality or speed parity.
 
+### Planner, Crop, and Preprocessing Replay
+
+On the updated planner, all six real-data cohorts (BTCV, BraTS, Heart,
+DRIVE, ISIC, BUSI) matched the checked plan fields. BTCV selected the
+upstream `96 x 160 x 160` low-res patch. BraTS and Heart also passed the
+sampled cache checks. All 69 plain and 67 ResEnc M sweep entries matched
+upstream. A separate 15-case JAX JIT audit matched all checked image,
+label and auxiliary outputs, including mixed-parity crops with the affine
+disabled. Forced affine on mixed-parity patches and real borders remain open.
+
+The preprocessing replay kept the baseline planner and pinned
+nnU-Net 2.8.1, batchgenerators 0.25.6, and batchgeneratorsv2 0.3.10.
+Using the same cropped label arrays and grids reproduced all 21 changes
+on ACDC, 1,407 on Spleen, and 1,016 on BTCV across their sampled
+case/configuration pairs. Of Vesuvius's 53 low-res changes, 27 remained on
+identical inputs and 26 resulted from collapsing synthetic `-1` before
+interpolation rather than afterward. This separates the resampling rule
+from the padding convention; it is not a production label fix.
+
+Shared upstream CT statistics closed the Vesuvius intensity gap: max error
+fell from `0.258` to under `1.44e-6` at low resolution, and both full-res
+and slice-wise `2d` matched exactly. Spleen and BTCV shared-statistics
+controls also met the `1e-5` gate. The native fingerprint policy still needs
+verification against shared voxels before declaring parity.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

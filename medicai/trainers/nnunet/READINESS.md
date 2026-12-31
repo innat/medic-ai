@@ -110,10 +110,11 @@ deterministic parity separate from stochastic fit scores and speed.
 
 #### Pre-fit And Crop Gaps
 
-- [ ] Sign off the final-head planning proxy on real BTCV and regression cohorts, and on plain/ResEnc M boundary sweeps. The BTCV boundary test now passes locally without changing training deep supervision.
-- [ ] Match categorical cache resampling on shared ACDC, Spleen, BTCV, and Vesuvius grids, including ties, source ignore IDs, and synthetic padding. Rerun BraTS and Heart as regression controls.
-- [ ] Match Vesuvius CT calibration against shared voxels, without making ignored locations trainable. Vesuvius is 3D; its `2d` configuration samples volume slices.
-- [ ] Verify mixed odd/even crop origins on JAX JIT and real patches. The nnU-Net-local integer crop matches the upstream synthetic reference in local eager 2D, 3D, and dummy-2D comparisons without changing generic `CenterCrop` behavior.
+- [x] Verify the final-head planning proxy on BTCV and five regression cohorts, and at all 136 sampled plain/ResEnc M boundary entries. The BTCV low-res patch now matches without changing training deep supervision.
+- [ ] Match categorical cache resampling on shared ACDC, Spleen, BTCV, and Vesuvius grids. The replay isolates remaining class-selection differences from synthetic padding, which accounts for 26 of 53 low-res Vesuvius changes. Verify ties, source ignore IDs, and padding order; retain BraTS and Heart as controls.
+- [ ] Match the Vesuvius native CT fingerprint policy without making ignored locations trainable. Identical CT statistics already close the cache intensity gap on both 3D resolutions and slice-wise `2d`.
+- [x] Verify mixed odd/even crop origins on deterministic synthetic JAX JIT fixtures. All 15 fixed augmentation cases passed without changing generic `CenterCrop` behavior.
+- [ ] Verify cropped real patches and forced affine behavior on mixed-parity and padded inputs.
 - [ ] Verify cache invalidation after fingerprint, plan, or resampling changes. Finish the per-cohort matrix, including malignant and normal/empty BUSI cases, before sign-off.
 
 Multi-host (multiple machines), multi-process training, uneven device
