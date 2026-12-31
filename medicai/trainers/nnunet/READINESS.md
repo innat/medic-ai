@@ -108,14 +108,13 @@ deterministic parity separate from stochastic fit scores and speed.
 - [ ] **Inference and cleanup:** Replay the same checkpoint outputs or frozen logits through window aggregation, TTA, source-space export, and postprocessing. Check shared geometry, logits/probabilities, hard masks, and selected cleanup on held-out cases. Keep the passing ACDC integer-grid export as a reference until the production tolerance passes.
 - [ ] **JAX fast-path default:** Before promoting the combined shuffle decoder and shared voting, verify held-out per-region Dice across matched runs plus warm fit speed and cold-start memory. Existing tensor and timing checks are not a full quality comparison.
 
-The fixed-input follow-up now archives real normalized patches and compares
-each forced spatial or intensity transform and target separately. The local
-DRIVE fixture matched disabled augmentation, mirroring and selected
-intensity transforms after normal production ordering; forced zoom and
-rotation still differed on its padded mixed-parity fixture. The small
-shared-projection optimizer replay passed 72 local Torch-backed updates,
-including clipping and the epoch LR schedule. These are bounded checks,
-not a matched full-network training sign-off.
+Fixed-input replay covers all nine real cohorts. Forced zoom and rotation
+still differ on mixed-parity crops in production; a benchmark-only affine
+center correction matched all 12 archived mixed-parity comparisons on
+five cohorts. Same-parity BraTS rotation and Spleen zoom still have small
+image-only differences. The shared-projection audit matched 144 JAX JIT
+updates against upstream, including clipping and the epoch LR schedule.
+These are bounded checks, not a matched full-network training sign-off.
 
 #### Pre-fit And Crop Gaps
 

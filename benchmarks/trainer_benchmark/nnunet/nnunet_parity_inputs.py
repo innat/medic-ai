@@ -157,8 +157,20 @@ def raster_pairs(name: str, root: Path, count: int) -> list[tuple[str, Path, lis
     ]
 
 
+def busi_multi_mask_pair(root: Path) -> tuple[str, Path, list[Path]]:
+    """Select one genuine multi-mask ultrasound case for a deterministic replay."""
+    folder = unique_folder(root, "Dataset_BUSI_with_GT")
+    for extra_mask in sorted(folder.rglob("*_mask_[0-9]*.png")):
+        stem = extra_mask.stem.split("_mask_", 1)[0]
+        image = extra_mask.with_name(f"{stem}.png")
+        masks = sorted(extra_mask.parent.glob(f"{stem}_mask*.png"))
+        if image.is_file() and len(masks) > 1:
+            return f"busi_{image.parent.name}_multi", image, masks
+    raise ValueError("No BUSI training image with multiple masks was found.")
+
+
 def stage_cohort(
-    name: str, root: Path, work: Path, count: int
+    name: str, root: Path, work: Path, count: int, *, busi_multi_mask: bool = False
 ) -> tuple[DatasetManifest, dict, dict]:
     """Return the MedicAI manifest, stock upstream dataset.json, and adapter notes."""
     work.mkdir(parents=True, exist_ok=True)
@@ -240,7 +252,11 @@ def stage_cohort(
                 if (labels / p.name).is_file()
             ][:count]
         else:
-            pairs = raster_pairs(name, root, count)
+            pairs = (
+                [busi_multi_mask_pair(root)]
+                if name == "busi" and busi_multi_mask
+                else raster_pairs(name, root, count)
+            )
         for key, source, mask_paths in pairs:
             if dims == 3:
                 import tifffile
@@ -290,6 +306,8 @@ def stage_cohort(
             "unit_spacing_assumed": True,
             "mask_union": name == "busi",
         }
+        if name == "busi":
+            provenance["mask_counts"] = {key: len(masks) for key, _, masks in pairs}
 
     if len(cases) != count:
         raise ValueError(f"Found {len(cases)} labeled cases for {name}, expected {count}.")

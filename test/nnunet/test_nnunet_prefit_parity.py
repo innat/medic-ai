@@ -157,6 +157,13 @@ def test_busi_uses_known_mask_union_and_grayscale_reader(tmp_path):
         np.testing.assert_array_equal(mask, Image.open(upstream["dataset"][case.id]["label"]))
         assert mask.sum() == (0 if "normal" in case.id else 2)
 
+    selected, _, details = stage_cohort(
+        "busi", root.parent, tmp_path / "multi", 1, busi_multi_mask=True
+    )
+    (case,) = selected.cases
+    assert details["mask_counts"] == {case.id: 2}
+    assert np.load(case.label).sum() == 2
+
 
 def test_vesuvius_stages_ignore_ids_without_remapping(tmp_path):
     tifffile = pytest.importorskip("tifffile")

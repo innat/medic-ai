@@ -1,6 +1,11 @@
 import numpy as np
 import pytest
+from keras import ops
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_affine_center_parity import (
+    adjust_sampling_center,
+    center_offset,
+)
 from benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_parity import (
     LabelContract,
     target_contract,
@@ -9,6 +14,16 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_real_patch_parity import compare
 from benchmarks.trainer_benchmark.nnunet.nnunet_update_parity import compare_rows, frozen_inputs
 
 pytestmark = pytest.mark.unit
+
+
+def test_candidate_affine_places_the_mixed_parity_output_at_the_geometric_center():
+    assert center_offset((10, 12), (8, 9)) == (0.0, -0.5)
+    assert center_offset((11, 12), (8, 8)) == (0.5, 0.0)
+    matrix = ops.convert_to_tensor([[[0.0, -2, 7], [2, 0, 8], [0, 0, 1]]])
+    shifted = adjust_sampling_center(matrix, (0.0, -0.5))
+    np.testing.assert_array_equal(
+        ops.convert_to_numpy(shifted), [[[0, -2, 8], [2, 0, 8], [0, 0, 1]]]
+    )
 
 
 def test_real_patch_crop_preserves_source_ignore_separately_from_padding():

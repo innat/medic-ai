@@ -24,7 +24,7 @@ from .nnunet_augmentation_parity import (
 )
 from .nnunet_parity_inputs import stage_cohort
 
-COHORTS = ("brats", "acdc", "btcv", "drive", "vesuvius")
+COHORTS = ("brats", "acdc", "spleen", "btcv", "heart", "drive", "isic", "busi", "vesuvius")
 
 
 def label_histogram(label: np.ndarray) -> dict:
@@ -72,7 +72,13 @@ def load_cache(
     dataset: str, root: Path, work: Path
 ) -> tuple[dict, LabelContract, np.ndarray, np.ndarray]:
     """Use one MedicAI preprocessed case as the common input to both transforms."""
-    manifest, _, _ = stage_cohort(dataset, root, work / "inputs", 20 if dataset == "acdc" else 1)
+    manifest, _, adapters = stage_cohort(
+        dataset,
+        root,
+        work / "inputs",
+        20 if dataset == "acdc" else 1,
+        busi_multi_mask=dataset == "busi",
+    )
     pipeline = nnUNetPipeline(work / "medicai")
     manifest.to_json(pipeline.manifest_file)
     analysis = pipeline.analyze()
@@ -106,7 +112,12 @@ def load_cache(
         ignore,
     )
     return (
-        {"id": key, "configuration": configuration, "spacing": properties["target_spacing"]},
+        {
+            "id": key,
+            "configuration": configuration,
+            "spacing": properties["target_spacing"],
+            "input_adapter": adapters,
+        },
         contract,
         image,
         label,

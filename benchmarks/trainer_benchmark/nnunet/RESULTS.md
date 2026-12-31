@@ -84,6 +84,29 @@ native winners. The upstream scores also matched across the tested SciPy
 versions (1.16.3 and 1.18.1). Neither replay found an unexplained label
 change in these two cache grids.
 
+### Fixed Training Inputs and Affine Center
+
+The JAX JIT/PyTorch shared-projection replay matched all 144 updates
+across 12 binary, multiclass, and region-based 2D/3D fixtures, including
+ignore IDs and 12 reference gradient-clipping events. Pooled Dice was
+exact; maximum errors were `4.77e-7` for weights, `6.20e-6` for momentum,
+and `1.20e-6` for running loss. This check uses identical starting weights,
+fixed batches, and the production MedicAI epoch schedule, not full U-Net fits.
+
+Real-patch runs covered all nine cohorts, including a grayscale BUSI sample
+with two source masks. Disabled augmentation, mirroring, brightness,
+contrast, and gamma matched on the sampled patches. Forced zoom and
+rotation differed on mixed-parity padded patches. On same-parity patches,
+BraTS rotation and Spleen zoom exceeded the `1e-5` image threshold slightly
+(maximum errors `1.12e-5` and `1.16e-5`); their labels and targets matched.
+
+An A/B replay kept the same archived inputs from BraTS, ACDC, BTCV, DRIVE,
+and Vesuvius and shifted only the active affine grid to the geometric
+center. All 12 mixed-parity zoom/rotation comparisons then passed (images
+within `1e-5`, exact raw labels). The half-voxel correction is benchmark-only;
+it does not resolve the separate same-parity image residuals or certify
+random augmentation, masked normalization, or native batch staging.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.
