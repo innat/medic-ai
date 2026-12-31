@@ -32,9 +32,17 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Measure the default native 2D batch augmentation path in real DRIVE fits on JAX with the plain and ResEnc M presets.
 - [x] Use all seven intensity stages and cubic image resampling by default. Remove the temporary public spatial-only and linear-resampling switches; retain comparison recipes in benchmarks.
 - [ ] Sign off the full default recipe on representative real workloads and across backends. Compare pre-warp crop margins, border behavior, and their effect on host memory.
+- [ ] Measure compressed-cache miss time and narrower, range-safe label storage before changing the case-cache format.
 
 ### Training And Recovery
 
+- [x] Preserve exact manifest case IDs in splits, cache lookup, and evaluation. Verify four-digit IDs through a JAX fit-to-export smoke test.
+- [x] Use float32 final and auxiliary convolutions under mixed precision. Verify 2D softmax and 3D sigmoid parameter updates on JAX and Torch CPU.
+- [x] Match upstream-style bias and affine InstanceNorm in a fixed plain U-Net topology check. The changed plain model requires fresh weights.
+- [x] Prevent a fresh fold run from exposing stale best weights; preserve genuine resume.
+- [ ] Run a matched Heart fold with the corrected plain U-Net before expanding longer quality comparisons.
+- [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
+- [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.

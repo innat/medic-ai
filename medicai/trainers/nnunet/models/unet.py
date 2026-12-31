@@ -197,7 +197,8 @@ class UNet(keras.Model):
         Returns:
             A full-resolution tensor (raw logits when requested), or a mapping with
             ``final`` and lower-resolution ``aux_*`` tensors when deep
-            supervision is enabled. Training and evaluation share the
+            supervision is enabled. All heads return float32, including under
+            mixed precision. Training and evaluation share the
             output structure so Keras can match losses and targets.
         """
         # Stem

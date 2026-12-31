@@ -32,14 +32,18 @@ def test_cross_validation_config_rejects_conflicting_strategies():
 
 
 def test_training_cases_generate_reproducible_cross_validation_folds():
-    case_ids = [f"case_{index}.npz" for index in range(10)]
+    case_ids = [f"case_{index:04d}" for index in range(10)]
+    case_ids[-1] = "sample.nii"
 
     first = generate_splits(case_ids, n_folds=5, seed=17)
     second = generate_splits(case_ids, n_folds=5, seed=17)
 
     assert first == second
     assert len(first) == 5
-    all_ids = {f"case_{index}" for index in range(10)}
+    all_ids = set(case_ids)
+    assert validate_splits(first, case_ids) == [
+        {partition: sorted(ids) for partition, ids in fold.items()} for fold in first
+    ]
     for fold in first:
         assert set(fold["train"]).isdisjoint(fold["val"])
         assert set(fold["train"]) | set(fold["val"]) == all_ids
@@ -84,7 +88,7 @@ def test_custom_group_splitter_keeps_groups_out_of_both_partitions():
                 training = [i for i in range(len(case_ids)) if i not in validation]
                 yield training, validation
 
-    case_ids = [f"case_{index}" for index in range(6)]
+    case_ids = [f"case_{index:04d}" for index in range(6)]
     groups = {case_id: index // 2 for index, case_id in enumerate(case_ids)}
     splits = generate_custom_splits(case_ids, PairGroupSplitter(), groups=groups)
 

@@ -23,7 +23,7 @@ from medicai.trainers.nnunet.inference.predictor import (
 from medicai.trainers.nnunet.inference.tta import TTAConfig
 from medicai.trainers.nnunet.metadata.manifest import DatasetManifest
 from medicai.trainers.nnunet.preprocessing import hash_source_file
-from medicai.trainers.nnunet.splits import normalize_case_id, validate_splits
+from medicai.trainers.nnunet.splits import validate_splits
 from medicai.trainers.nnunet.transforms.spatial.resampling import select_coarse_axis
 from medicai.trainers.nnunet.utils.config import (
     DatasetFingerprint,
@@ -117,7 +117,6 @@ def prepare_cascade(
     if any(Path(case_id).name != case_id or case_id in {".", ".."} for case_id in case_ids):
         raise ValueError("Cascade case IDs must be file names, not paths.")
     splits = validate_splits(splits, case_ids)
-    names = {normalize_case_id(case_id): case_id for case_id in case_ids}
     pairs = {case_id: cache_pair(cache_dir, plan, case_id) for case_id in case_ids}
 
     output_dir = cache_dir / _CASCADE / "previous_stage"
@@ -142,8 +141,7 @@ def prepare_cascade(
             raise ValueError(f"Loaded an unexpected checkpoint for low-resolution fold {fold}.")
         predictor = FinalOutputPredictor(model, tta=policies[fold])
         checkpoint_sha256 = hash_source_file(path)
-        for held_out in split["val"]:
-            case_id = names[held_out]
+        for case_id in split["val"]:
             low, full = pairs[case_id]
             with np.load(cache_dir / _LOWRES / f"{case_id}.npz", allow_pickle=False) as archive:
                 image = archive["image"]
@@ -244,7 +242,7 @@ def cascade_inputs(cache_dir, plan, manifest, fingerprint):
             or digest != record.get("prediction_sha256")
         ):
             raise ValueError(f"Stale cascade inputs for {case_id}. Rerun prepare_cascade().")
-        expected_fold = held_out[normalize_case_id(case_id)]
+        expected_fold = held_out[case_id]
         if record.get("fold") != expected_fold:
             raise ValueError(
                 f"Cascade case {case_id} does not come from its recorded holdout fold."

@@ -46,6 +46,8 @@ class nnUNetModelCheckpoint(keras.callbacks.Callback):
     def on_train_begin(self, logs: dict[str, Any] | None = None) -> None:
         """Initialize state for a fresh training run, even before validation."""
         if not self.restore:
+            # The named checkpoint is discoverable by filename, independent of state.
+            self.weights_path.unlink(missing_ok=True)
             self._save_state()
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:

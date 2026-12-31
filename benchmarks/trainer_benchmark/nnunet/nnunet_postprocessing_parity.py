@@ -121,7 +121,6 @@ def compare_postprocessing(
     from medicai.trainers.nnunet import CaseRecord, DatasetManifest
     from medicai.trainers.nnunet.inference.postprocessing import fit_component_rules, replay_recipe
     from medicai.trainers.nnunet.preprocessing import hash_source_file
-    from medicai.trainers.nnunet.splits import normalize_case_id
 
     ending = dataset["file_ending"]
     if ending not in {".nii", ".nii.gz"}:
@@ -204,9 +203,7 @@ def compare_postprocessing(
             name: _compare_mask(
                 path,
                 upstream_fit / "postprocessed" / name,
-                medicai_fit
-                / "predictions"
-                / f"{normalize_case_id(name.removesuffix(ending))}.nii.gz",
+                medicai_fit / "predictions" / f"{name.removesuffix(ending)}.nii.gz",
             )
             for name, path in raw.items()
         },

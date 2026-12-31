@@ -149,3 +149,26 @@ def test_loss_fallback_minimizes_validation_loss_and_skips_missing_validation(tm
         if not epoch:
             assert not weights.exists()
     assert weights.read_text() == "3"
+
+
+@pytest.mark.unit
+def test_fresh_run_does_not_reuse_old_best_when_validation_is_nonfinite(tmp_path):
+    from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
+
+    weights = tmp_path / "best_model.weights.h5"
+    first = nnUNetModelCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
+    first.set_model(SimpleNamespace(save_weights=lambda path: Path(path).write_text("first")))
+    first.on_train_begin()
+    first.on_epoch_end(0, {"val_loss": 0.4})
+
+    resumed = nnUNetModelCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=True)
+    resumed.on_train_begin()
+    assert weights.read_text() == "first"
+
+    fresh = nnUNetModelCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
+    fresh.set_model(SimpleNamespace(save_weights=lambda path: Path(path).write_text("fresh")))
+    fresh.on_train_begin()
+    fresh.on_epoch_end(0, {"val_loss": float("nan")})
+    assert not weights.exists()
+    fresh.on_epoch_end(1, {"val_loss": 0.6})
+    assert weights.read_text() == "fresh"

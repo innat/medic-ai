@@ -25,7 +25,6 @@ from medicai.trainers.nnunet.metadata.manifest import (
 )
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry
-from medicai.trainers.nnunet.splits import normalize_case_id
 from medicai.trainers.nnunet.utils.io import (
     collapse_single_channel,
     load_medical_image,
@@ -38,7 +37,7 @@ def validation_cases(manifest: DatasetManifest, provenance: dict) -> list[CaseRe
     train, held_out = run.get("fold_train_cases"), run.get("fold_validation_cases")
     if not isinstance(train, list) or not train or not isinstance(held_out, list) or not held_out:
         raise ValueError("Validation requires a recorded fold split in the checkpoint provenance.")
-    cases = {normalize_case_id(case.id): case for case in manifest.cases}
+    cases = {case.id: case for case in manifest.cases}
     all_ids = train + held_out
     if (
         len(cases) != len(manifest.cases)
@@ -198,7 +197,7 @@ def evaluate_fold(
         for case in cases
     }
     for case in cases:
-        case_id = normalize_case_id(case.id)
+        case_id = case.id
         paths, array_input = prediction_paths(case.image_paths, manifest.modalities, rank)
         suffix = ".npy" if array_input else ".nii.gz"
         prediction_path = output / f"{case_id}{suffix}"

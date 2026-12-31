@@ -242,6 +242,11 @@ class nnUNetTrainer:
                 if network_context.plan_config.encoder_blocks_per_stage is not None
                 else "medicai_dynamic_unet"
             ),
+            **(
+                {"plain_block_revision": 2}
+                if type(self.model) is UNet and self.model.encoder_blocks_per_stage is None
+                else {}
+            ),
             "configuration": network_context.configuration,
             "network_config": network_context.plan_config.to_dict(),
         }

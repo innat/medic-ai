@@ -14,6 +14,68 @@ from medicai.trainers.nnunet.inference.predictor import (
     predict_volume,
 )
 from medicai.trainers.nnunet.models.unet import UNet
+from medicai.trainers.nnunet.training.objectives import nnUNetDiceCELoss
+
+
+@pytest.mark.parametrize("rank, activation", [(2, "softmax"), (3, "sigmoid")])
+def test_mixed_precision_keeps_final_and_auxiliary_outputs_in_float32(rank, activation):
+    policy = keras.mixed_precision.global_policy()
+    keras.mixed_precision.set_global_policy("mixed_float16")
+    try:
+        model = UNet(
+            spatial_dims=rank,
+            n_pooling=2,
+            base_filters=2,
+            max_filters=8,
+            n_classes=2,
+            output_activation=activation,
+        )
+        image = np.ones((1, *(8,) * rank, 1), dtype=np.float32)
+        model(image, training=False)
+        for head in model.seg_heads:
+            head.conv.bias.assign([9.0, 0.0])
+            head.conv.kernel.assign(np.zeros(head.conv.kernel.shape, dtype=np.float32))
+            assert head.conv.compute_dtype == "float32"
+        probabilities = model(image, training=True)
+        assert model.stem.compute_dtype == "float16"
+        assert set(probabilities) == {"final", "aux_0"}
+        for result in probabilities.values():
+            assert keras.backend.standardize_dtype(result.dtype) == "float32"
+            assert np.max(keras.ops.convert_to_numpy(result)) < 1.0
+        assert keras.backend.standardize_dtype(model.predict_logits(image).dtype) == "float32"
+
+        task = "multi_class" if activation == "softmax" else "region_based"
+        targets = {}
+        for name, result in probabilities.items():
+            if task == "multi_class":
+                targets[name] = np.ones((*result.shape[:-1], 1), dtype=np.int32)
+            else:
+                targets[name] = np.zeros(result.shape, dtype=np.float32)
+        model.compile(
+            optimizer=keras.optimizers.SGD(0.1),
+            loss={name: nnUNetDiceCELoss(task, 2, batch_dice=False) for name in probabilities},
+            auto_scale_loss=False,
+            jit_compile=False,
+        )
+        model.train_on_batch(image, targets)
+        for head in model.seg_heads:
+            assert keras.ops.convert_to_numpy(head.conv.bias.value)[0] < 9.0
+    finally:
+        keras.mixed_precision.set_global_policy(policy)
+
+
+def test_plain_unet_matches_fixed_upstream_parameter_count():
+    model = UNet(spatial_dims=2, n_pooling=2, base_filters=8, max_filters=32, n_classes=3)
+    model(np.zeros((1, 16, 16, 1), dtype=np.float32))
+
+    assert model.count_params() == 29_710
+    blocks = [model.stem, *model.encoder_blocks]
+    blocks.extend(decoder.double_conv for decoder in model.decoder_blocks)
+    for block in blocks:
+        for unit in (block.conv1, block.conv2):
+            assert unit.conv.bias is not None
+            assert unit.norm.gamma is not None
+            assert unit.norm.beta is not None
 
 
 @pytest.mark.parametrize("rank, activation", [(2, "softmax"), (3, "sigmoid")])
@@ -147,9 +209,7 @@ def test_logits_are_resized_before_sigmoid_and_decoding(tmp_path):
     )
     task = TaskSpec("binary", ["MR"], {"background": 0, "foreground": 1})
     mask, archive_path = tmp_path / "mask.npy", tmp_path / "scores.npz"
-    export_prediction(
-        volume, VolumePrediction(logits, from_logits=True), task, mask, archive_path
-    )
+    export_prediction(volume, VolumePrediction(logits, from_logits=True), task, mask, archive_path)
     expected = np.broadcast_to(np.array([-6.0, -4.0, 0.0, 2.0]), (2, 4))
     np.testing.assert_array_equal(np.load(mask), expected > 0)
     with np.load(archive_path) as archive:

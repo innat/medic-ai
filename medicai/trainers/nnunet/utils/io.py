@@ -97,9 +97,8 @@ def get_case_id(path):
 
     Handles: .nii.gz, .nii, .npz, .png, .jpg, .jpeg, .tif, .tiff, .dcm
 
-    Note: Unlike ``normalize_case_id()`` in cross_validation.py, this does NOT
-    strip modality suffixes (e.g., ``_0000``). Use this for file identification;
-    use ``normalize_case_id`` for grouping multi-modal files by case.
+    Numeric suffixes (e.g., ``_0000``) are retained. This helper is for filenames,
+    not for modifying a case ID supplied by the manifest.
     """
     name = Path(path).name
     for suffix in (

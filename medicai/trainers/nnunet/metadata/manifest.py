@@ -203,7 +203,8 @@ class CaseRecord:
     in the channel axis of one file.
 
     Args:
-        id: Stable, unique case identifier.
+        id: Stable, unique file-name identifier, without path components.
+            Numeric suffixes and dots in the identifier are preserved.
         image: One path, or ordered paths matching ``TaskSpec.modalities``.
         label: Path to one categorical label map. Every manifest case is a labeled training case.
         input_layout: Shared source axes such as ``"DHW"``/``"HWDC"``, or a mapping
@@ -431,6 +432,11 @@ class DatasetManifest:
         case_ids = [case.id for case in self.cases]
         if any(not case_id for case_id in case_ids) or len(set(case_ids)) != len(case_ids):
             raise ValueError("Case IDs must be non-empty and unique.")
+        if any(
+            case_id in {".", ".."} or any(char in case_id for char in "/\\:\0")
+            for case_id in case_ids
+        ):
+            raise ValueError("Case IDs must be file names, not paths.")
 
         for case in self.cases:
             image_layout, label_layout = resolve_case_layouts(

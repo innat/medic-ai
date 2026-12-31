@@ -41,6 +41,13 @@ def test_typed_manifest_adapts_to_existing_pipeline_contract():
     assert manifest.items[0].spacing == [1.0, 1.0, 1.0]
 
 
+@pytest.mark.parametrize("case_id", ["../outside", r"nested\case", "C:case", ".."])
+def test_case_ids_are_not_output_paths(case_id):
+    case = CaseRecord(case_id, "image.npy", "mask.npy", input_layout="DHW")
+    with pytest.raises(ValueError, match="file names, not paths"):
+        DatasetManifest(task=_task(), cases=[case])
+
+
 def test_case_record_uses_single_image_field_for_one_modality():
     case = CaseRecord(
         id="case_001",

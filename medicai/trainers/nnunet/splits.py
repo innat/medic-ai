@@ -1,5 +1,4 @@
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -51,19 +50,6 @@ class CrossValidationConfig:
                 raise ValueError("n_folds must match the number of explicit splits.")
 
 
-def normalize_case_id(case_id):
-    """Normalize identifiers by taking the stem of the file path.
-    The manifest handles all modality mappings, so we no longer need to
-    manually strip modality suffixes.
-    """
-    normalized = Path(case_id).name
-    for suffix in (".nii.gz", ".nii", ".npz", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".dcm"):
-        if normalized.lower().endswith(suffix):
-            normalized = normalized[: -len(suffix)]
-            break
-    return re.sub(r"_\d{4}$", "", normalized)
-
-
 # Split generation
 
 
@@ -77,7 +63,7 @@ def generate_splits(
 
     Parameters
     ----------
-    case_ids : list of case identifier strings
+    case_ids : list of exact manifest case identifiers, not file paths
     n_folds  : number of folds (default 5, matching original nnU-Net)
     seed     : random seed for reproducibility
 
@@ -94,7 +80,7 @@ def generate_splits(
         train_ids = splits[0]["train"]
         val_ids   = splits[0]["val"]
     """
-    case_ids = sorted({normalize_case_id(case_id) for case_id in case_ids})
+    case_ids = sorted(set(case_ids))
     if not case_ids:
         raise ValueError("Cannot generate splits for an empty case list.")
     if len(case_ids) < 2:
@@ -125,11 +111,11 @@ def generate_splits(
 
 
 def validate_splits(splits, case_ids, groups=None):
-    """Validate and normalize complete K-fold assignments by case ID."""
-    case_ids = [normalize_case_id(case_id) for case_id in case_ids]
+    """Validate complete K-fold assignments using exact manifest case IDs."""
+    case_ids = list(case_ids)
     expected = set(case_ids)
-    if not expected or len(expected) != len(case_ids):
-        raise ValueError("Case identifiers must be non-empty and unique after normalization.")
+    if not all(case_ids) or not expected or len(expected) != len(case_ids):
+        raise ValueError("Case identifiers must be non-empty and unique.")
     if not isinstance(splits, (list, tuple)) or len(splits) < 2:
         raise ValueError("Custom cross-validation splits must contain at least two folds.")
 
@@ -138,8 +124,8 @@ def validate_splits(splits, case_ids, groups=None):
     for fold_index, fold in enumerate(splits):
         if not isinstance(fold, dict) or not {"train", "val"} <= set(fold):
             raise ValueError(f"Fold {fold_index} must contain 'train' and 'val' case IDs.")
-        train_ids = [normalize_case_id(case_id) for case_id in fold["train"]]
-        val_ids = [normalize_case_id(case_id) for case_id in fold["val"]]
+        train_ids = fold["train"]
+        val_ids = fold["val"]
         train, val = set(train_ids), set(val_ids)
         unknown = (train | val) - expected
         if unknown:
@@ -163,13 +149,12 @@ def validate_splits(splits, case_ids, groups=None):
             f"invalid coverage for {invalid_coverage}."
         )
     if groups is not None:
-        normalized_groups = {normalize_case_id(case_id): value for case_id, value in groups.items()}
-        if len(normalized_groups) != len(groups) or set(normalized_groups) != expected:
+        if set(groups) != expected:
             raise ValueError("groups must map every case ID exactly once.")
         try:
             for fold_index, fold in enumerate(normalized):
-                train_groups = {normalized_groups[case_id] for case_id in fold["train"]}
-                val_groups = {normalized_groups[case_id] for case_id in fold["val"]}
+                train_groups = {groups[case_id] for case_id in fold["train"]}
+                val_groups = {groups[case_id] for case_id in fold["val"]}
                 leaked_groups = train_groups & val_groups
                 if leaked_groups:
                     raise ValueError(
@@ -183,7 +168,7 @@ def validate_splits(splits, case_ids, groups=None):
 
 def generate_custom_splits(case_ids, splitter, groups=None):
     """Generate case-ID folds from a scikit-learn-style splitter object."""
-    case_ids = sorted({normalize_case_id(case_id) for case_id in case_ids})
+    case_ids = sorted(set(case_ids))
     if len(case_ids) < 2:
         raise ValueError("Custom cross-validation requires at least two cases.")
     if not callable(getattr(splitter, "split", None)):
@@ -191,16 +176,13 @@ def generate_custom_splits(case_ids, splitter, groups=None):
 
     group_values = None
     if groups is not None:
-        normalized_groups = {normalize_case_id(case_id): value for case_id, value in groups.items()}
-        if len(normalized_groups) != len(groups):
-            raise ValueError("groups contains duplicate case IDs after normalization.")
-        missing = sorted(set(case_ids) - set(normalized_groups))
-        extra = sorted(set(normalized_groups) - set(case_ids))
+        missing = sorted(set(case_ids) - set(groups))
+        extra = sorted(set(groups) - set(case_ids))
         if missing or extra:
             raise ValueError(
                 f"groups must map every case ID exactly once; missing={missing}, extra={extra}."
             )
-        group_values = [normalized_groups[case_id] for case_id in case_ids]
+        group_values = [groups[case_id] for case_id in case_ids]
 
     try:
         index_splits = splitter.split(case_ids, groups=group_values)

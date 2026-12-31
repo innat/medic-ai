@@ -19,7 +19,6 @@ from medicai.trainers.nnunet.inference.evaluation import (
 from medicai.trainers.nnunet.inference.predictor import _NIFTI_EXTENSIONS
 from medicai.trainers.nnunet.metadata.manifest import DatasetManifest, TaskSpec
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry, same_geometry
-from medicai.trainers.nnunet.splits import normalize_case_id
 
 
 def keep_largest(segmentation: np.ndarray, labels: list[int]) -> np.ndarray:
@@ -71,9 +70,6 @@ def fit_component_rules(
         raise ValueError(
             "Postprocessing requires exactly one held-out prediction per manifest case."
         )
-    names = {normalize_case_id(case_id) for case_id in cases}
-    if len(names) != len(cases):
-        raise ValueError("Postprocessing case IDs must be unique after normalization.")
 
     source_paths = {
         Path(p).resolve() for case in manifest.cases for p in (*case.image_paths, case.label)
@@ -100,7 +96,7 @@ def fit_component_rules(
             scores.append(score_volume(labels, predicted, manifest.task))
             if export:
                 suffix = ".npy" if array_input else ".nii.gz"
-                path = output / "predictions" / f"{normalize_case_id(case_id)}{suffix}"
+                path = output / "predictions" / f"{case_id}{suffix}"
                 if path.resolve() in source_paths:
                     raise ValueError(
                         "Postprocessing cannot overwrite raw data or original predictions."

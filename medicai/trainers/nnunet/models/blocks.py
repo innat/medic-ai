@@ -86,7 +86,7 @@ class ConvNormAct(keras.Layer):
 
 
 class DoubleConvBlock(keras.Layer):
-    """Two consecutive ConvNormAct layers. Standard U-Net residual unit."""
+    """Two biased convolutions with affine instance normalization and activation."""
 
     def __init__(
         self,
@@ -101,8 +101,9 @@ class DoubleConvBlock(keras.Layer):
         self.kernel_size = kernel_size
         self.spatial_dims = spatial_dims
         self.negative_slope = negative_slope
-        self.conv1 = ConvNormAct(filters, kernel_size, spatial_dims, negative_slope=negative_slope)
-        self.conv2 = ConvNormAct(filters, kernel_size, spatial_dims, negative_slope=negative_slope)
+        block_options = dict(negative_slope=negative_slope, affine_norm=True, use_bias=True)
+        self.conv1 = ConvNormAct(filters, kernel_size, spatial_dims, **block_options)
+        self.conv2 = ConvNormAct(filters, kernel_size, spatial_dims, **block_options)
 
     def call(self, x, training=None):
         x = self.conv1(x, training=training)
@@ -156,6 +157,8 @@ class DownBlock(keras.Layer):
             spatial_dims=spatial_dims,
             stride=pool_kernel,
             negative_slope=negative_slope,
+            affine_norm=True,
+            use_bias=True,
         )
         self.conv2 = ConvNormAct(
             filters,
@@ -163,6 +166,8 @@ class DownBlock(keras.Layer):
             spatial_dims=spatial_dims,
             stride=1,
             negative_slope=negative_slope,
+            affine_norm=True,
+            use_bias=True,
         )
 
     def call(self, x, training=None):
@@ -279,7 +284,7 @@ class UpBlock(keras.Layer):
 
 
 class SegmentationHead(keras.Layer):
-    """Pointwise segmentation convolution with optional output activation."""
+    """Float32 segmentation convolution with optional output activation."""
 
     def __init__(self, n_classes, spatial_dims=3, activation="softmax", **kwargs):
         super().__init__(**kwargs)
@@ -294,6 +299,8 @@ class SegmentationHead(keras.Layer):
             kernel_size=1,
             padding="same",
             kernel_initializer="he_normal",
+            # Keep the activation in float32 too, before mixed precision can saturate it.
+            dtype="float32",
         )
 
     def call(self, x, training=None, return_logits: bool = False):

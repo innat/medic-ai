@@ -16,7 +16,6 @@ from medicai.trainers.nnunet.inference.predictor import _NIFTI_EXTENSIONS, chann
 from medicai.trainers.nnunet.metadata.manifest import CaseRecord, DatasetManifest, TaskSpec
 from medicai.trainers.nnunet.preprocessing import hash_source_file
 from medicai.trainers.nnunet.source_geometry import ArrayGeometry, _Geometry, same_geometry
-from medicai.trainers.nnunet.splits import normalize_case_id
 from medicai.trainers.nnunet.utils.io import save_nifti
 
 
@@ -108,9 +107,6 @@ def score_configuration_ensemble(
     manifest: DatasetManifest, records: Sequence[Mapping[str, dict]], output: Path
 ) -> dict:
     results = []
-    case_names = {normalize_case_id(case.id) for case in manifest.cases}
-    if len(case_names) != len(manifest.cases):
-        raise ValueError("Ensemble case IDs must be unique after normalization.")
     source_paths = {
         Path(p).resolve() for case in manifest.cases for p in (*case.image_paths, case.label)
     }
@@ -127,7 +123,7 @@ def score_configuration_ensemble(
             case, members[0], label_layouts[case.id]
         )
         suffix = ".npy" if isinstance(reference_geometry, ArrayGeometry) else ".nii.gz"
-        prediction = output / f"{normalize_case_id(case.id)}{suffix}"
+        prediction = output / f"{case.id}{suffix}"
         if prediction.resolve() in source_paths or prediction.resolve() in {
             Path(member["prediction_file"]).resolve()
             for member in members

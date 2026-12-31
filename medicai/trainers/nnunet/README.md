@@ -46,7 +46,9 @@ my_dataset/
 
 The folders may be named differently; the manifest records the paths. A
 manifest contains labeled training cases only; validation partitions are
-generated from those cases for cross-validation. Keep independent inference
+generated from those cases for cross-validation. Case IDs are file-name
+identifiers, not paths; `case_0001` and `case_0002` stay distinct in the cache,
+fold assignments, and evaluation outputs. Keep independent inference
 images outside the manifest and pass them to prediction separately. For
 NIfTI, MedicAI reads spacing and source affine from the files. Image modalities
 and their label must share the same geometry. Do not set `input_layout` or
@@ -843,6 +845,11 @@ final output is maximized without smoothing. With no final-output metric,
 the total validation loss is minimized instead.
 
 ## Workflow C: Resume Interrupted Training
+
+The current plain U-Net adds convolution biases and affine instance
+normalization. Checkpoints from the earlier draft plain topology cannot
+resume with the new model. Start a new fit in a clean output directory;
+compatible preprocessed cases can still be reused.
 
 Set `resume=True` on the initial training call so the recovery callback is
 active from the beginning. If training is interrupted, reconstruct the same

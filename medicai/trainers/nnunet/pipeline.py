@@ -63,7 +63,6 @@ from medicai.trainers.nnunet.splits import (
     generate_custom_splits,
     generate_splits,
     load_splits,
-    normalize_case_id,
     save_splits,
     validate_splits,
 )
@@ -746,9 +745,6 @@ class nnUNetPipeline:
                 )
             if getattr(properties, "has_normalization_mask", False):
                 cases_with_masks.add(cached[case_id])
-        case_ids = [normalize_case_id(case_id) for case_id in manifest_ids]
-        if len(set(case_ids)) != len(case_ids):
-            raise ValueError("Manifest case IDs must be unique after split normalization.")
         splits_path = self.plan_path.parent / plan.splits_file
 
         if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
@@ -763,9 +759,9 @@ class nnUNetPipeline:
         )
 
         if splits is not None:
-            splits = validate_splits(splits, case_ids, groups=groups)
+            splits = validate_splits(splits, manifest_ids, groups=groups)
         elif splitter is not None:
-            splits = generate_custom_splits(case_ids, splitter, groups=groups)
+            splits = generate_custom_splits(manifest_ids, splitter, groups=groups)
         else:
             requested_n_folds = 5 if n_folds is None else n_folds
             if isinstance(requested_n_folds, bool) or not isinstance(requested_n_folds, int):
@@ -775,7 +771,7 @@ class nnUNetPipeline:
             splits = None
             if splits_path.exists():
                 try:
-                    cached_splits = validate_splits(load_splits(splits_path), case_ids)
+                    cached_splits = validate_splits(load_splits(splits_path), manifest_ids)
                     if len(cached_splits) == requested_n_folds:
                         splits = cached_splits
                     else:
@@ -788,7 +784,7 @@ class nnUNetPipeline:
                 except (OSError, TypeError, ValueError) as exc:
                     logger.warning("Ignoring invalid saved splits at %s: %s", splits_path, exc)
             if splits is None:
-                splits = generate_splits(case_ids, n_folds=requested_n_folds, seed=cv.seed)
+                splits = generate_splits(manifest_ids, n_folds=requested_n_folds, seed=cv.seed)
                 if cascade_splits is None:
                     save_splits(splits, splits_path)
 
@@ -995,7 +991,7 @@ class nnUNetPipeline:
             raise ValueError(f"Requested fold {fold}, but only {len(splits)} splits exist.")
         split_key = "val" if split == "validation" else "train"
         ids = set(splits[fold][split_key])
-        selected_files = [f for f in case_files if normalize_case_id(f.stem) in ids]
+        selected_files = [f for f in case_files if f.stem in ids]
         if not selected_files:
             raise ValueError(f"Fold {fold} has no cases in the {split!r} split.")
         return create_dataset(selected_files, augment=split == "train")
@@ -1134,7 +1130,7 @@ class nnUNetPipeline:
             fold_split = splits[fold]
             train_ids = set(fold_split["train"])
             val_ids = set(fold_split["val"])
-            train_files = [f for f in case_files if normalize_case_id(f.stem) in train_ids]
+            train_files = [f for f in case_files if f.stem in train_ids]
 
             def training_stream(start_epoch):
                 return create_dataset(train_files, num_epochs=epochs, start_epoch=start_epoch)
@@ -1143,7 +1139,7 @@ class nnUNetPipeline:
             x = training_stream(0)
             val_files = []
             if validation_data is None:
-                val_files = [f for f in case_files if normalize_case_id(f.stem) in val_ids]
+                val_files = [f for f in case_files if f.stem in val_ids]
                 validation_data = create_dataset(val_files, augment=False)
             if resume:
                 trainer.run_metadata["training_data"] = snapshot_training_inputs(

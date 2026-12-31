@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import nibabel as nib
 import numpy as np
 import pytest
@@ -42,7 +44,7 @@ def test_trained_folds_select_and_export_unlabeled_nifti(tmp_path, monkeypatch):
             continue
         label_path = tmp_path / f"label_{index}.nii.gz"
         nib.save(nib.Nifti1Image(mask, affine), label_path)
-        cases.append(CaseRecord(f"case_{index}", image_path, label_path))
+        cases.append(CaseRecord(f"case_{index:04d}", image_path, label_path))
 
     pipeline = nnUNetPipeline(run)
     DatasetManifest(task=task, cases=cases, name="CompleteWorkflow").to_json(pipeline.manifest_file)
@@ -69,6 +71,9 @@ def test_trained_folds_select_and_export_unlabeled_nifti(tmp_path, monkeypatch):
             assert np.isfinite(history["loss"]).all()
             report = pipeline.evaluate(fold=fold, save_probabilities=True)
             assert len(report["metric_per_case"]) == 1
+            case = report["metric_per_case"][0]
+            assert case["case_id"] in {item.id for item in cases}
+            assert Path(case["prediction_file"]).name == f"{case['case_id']}.nii.gz"
             assert report["source_provenance"] == "verified"
 
     # Reopen persisted validation artifacts and checkpoints, not the training model.

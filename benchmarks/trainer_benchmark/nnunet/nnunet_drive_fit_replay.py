@@ -21,7 +21,6 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_planner_full_fit import FitProgr
 from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory
 from medicai.trainers.nnunet import pipeline as pipeline_module
 from medicai.trainers.nnunet.preprocessing import hash_source_file
-from medicai.trainers.nnunet.splits import normalize_case_id
 from medicai.trainers.nnunet.utils.config import TrainingConfig, nnUNetPlan
 
 SEED = 57
@@ -46,7 +45,7 @@ def freeze_batches(pipeline, fixture: dict, directory: Path, args: argparse.Name
     artifacts = {}
     for mode, count in counts.items():
         wanted = set(splits[0][mode])
-        selected = [path for path in files if normalize_case_id(path.stem) in wanted]
+        selected = [path for path in files if path.stem in wanted]
         training = mode == "train"
         stream = create_dataset(
             selected, augment=training, num_epochs=args.epochs if training else 1
@@ -110,7 +109,7 @@ def replay_builder(build, directory: Path, args: argparse.Namespace, cache_sha25
 
         def create_dataset(file_list, augment=True, *, num_epochs=1, start_epoch=0):
             mode = "train" if augment else "val"
-            requested = {normalize_case_id(path.stem) for path in file_list}
+            requested = {path.stem for path in file_list}
             if requested != set(meta["fold"][mode]):
                 raise ValueError(f"Unexpected {mode} cases in frozen replay.")
             if augment and num_epochs != args.epochs:
