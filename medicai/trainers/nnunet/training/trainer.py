@@ -243,7 +243,7 @@ class nnUNetTrainer:
                 else "medicai_dynamic_unet"
             ),
             **(
-                {"plain_block_revision": 2}
+                {"plain_block_revision": 3}
                 if type(self.model) is UNet and self.model.encoder_blocks_per_stage is None
                 else {}
             ),

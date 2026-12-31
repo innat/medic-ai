@@ -129,15 +129,21 @@ def run(root: Path, output: Path, jit_compile: bool) -> dict:
                             contract=contract,
                             production_order=True,
                         )
-                row["modes"][mode] = {
-                    arm: {
+                padding = reference["raw_label"] == -1
+                row["modes"][mode] = {}
+                for arm, values in (("baseline", baseline), ("candidate", candidate)):
+                    checks = {
                         key: compare_tensor(
                             values[key], reference[key], tolerance=1e-5 if key == "image" else 0
                         )
                         for key in ("image", "raw_label")
                     }
-                    for arm, values in (("baseline", baseline), ("candidate", candidate))
-                }
+                    checks["padding_mask"] = compare_tensor(values["raw_label"] == -1, padding)
+                    if padding.any():
+                        checks["padding_image"] = compare_tensor(
+                            values["image"][padding], reference["image"][padding], tolerance=1e-5
+                        )
+                    row["modes"][mode][arm] = checks
             result["cases"][f"{original['dataset']}/{name}"] = row
             output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result

@@ -32,6 +32,7 @@ class ConvNormAct(keras.Layer):
         activate: bool = True,
         affine_norm: bool = False,
         use_bias: bool | None = None,
+        padding: str = "same",
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -45,6 +46,7 @@ class ConvNormAct(keras.Layer):
         self.activate = activate
         self.affine_norm = affine_norm
         self.use_bias = use_bias
+        self.padding = padding
 
         self.conv = get_conv_layer(
             spatial_dims=spatial_dims,
@@ -52,7 +54,7 @@ class ConvNormAct(keras.Layer):
             filters=filters,
             kernel_size=kernel_size,
             strides=stride,
-            padding="same",
+            padding=padding,
             dilation_rate=dilation,
             use_bias=not use_norm if use_bias is None else use_bias,
             kernel_initializer="he_normal",
@@ -81,6 +83,7 @@ class ConvNormAct(keras.Layer):
             activate=self.activate,
             affine_norm=self.affine_norm,
             use_bias=self.use_bias,
+            padding=self.padding,
         )
         return config
 
@@ -151,6 +154,11 @@ class DownBlock(keras.Layer):
         self.pool_kernel = pool_kernel
         self.spatial_dims = spatial_dims
         self.negative_slope = negative_slope
+        kernels = (kernel_size,) * spatial_dims if isinstance(kernel_size, int) else kernel_size
+        padding = tuple((size - 1) // 2 for size in kernels)
+        pad_layer = layers.ZeroPadding2D if spatial_dims == 2 else layers.ZeroPadding3D
+        # Upstream pads both sides equally. Keras "same" can shift the origin at stride > 1.
+        self.pad = pad_layer(padding, data_format="channels_last") if any(padding) else None
         self.conv1 = ConvNormAct(
             filters,
             kernel_size=kernel_size,
@@ -159,6 +167,7 @@ class DownBlock(keras.Layer):
             negative_slope=negative_slope,
             affine_norm=True,
             use_bias=True,
+            padding="valid",
         )
         self.conv2 = ConvNormAct(
             filters,
@@ -171,6 +180,8 @@ class DownBlock(keras.Layer):
         )
 
     def call(self, x, training=None):
+        if self.pad is not None:
+            x = self.pad(x)
         x = self.conv1(x, training=training)
         x = self.conv2(x, training=training)
         return x

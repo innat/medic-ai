@@ -107,6 +107,30 @@ within `1e-5`, exact raw labels). The half-voxel correction is benchmark-only;
 it does not resolve the separate same-parity image residuals or certify
 random augmentation, masked normalization, or native batch staging.
 
+The expanded replay used 21 archived patches across all nine cohorts.
+Windows/Torch and Linux/JAX JIT matched candidate labels and padding masks
+in all 42 forced zoom and rotation cases. The same four image comparisons
+missed the `1e-5` threshold on both. The largest miss was a padded Spleen
+rotation (`1.46e-5` Torch, `1.24e-5` JAX). The candidate remains out of production.
+
+### Fixed-Weight Heart U-Net
+
+On `case_la_003`, a `32 x 64 x 64` audit patch retained the planned Heart
+depth, kernels, and filter widths. Both networks used the same two-channel
+head and weights (30,785,994 parameters each). Keras's implicit SAME pad
+diverged at the first strided encoder stage (max error `5.60`), producing
+`1.03` final-logit error. Explicit symmetric downsampling padding reduced
+final-logit error to `6.32e-6`. All heads met their forward tolerances.
+
+On Torch CPU, one of three frozen SGD updates met all gates. Loss, Dice, and
+LR were inside tolerance on every step, but the active weights differed by
+`1.995e-5` and `3.295e-5` on steps 2 and 3 against a `1e-5` gate. Linux/JAX
+CPU also passed all forward checks (final error `4.89e-6`) and passed steps
+1 and 2, then missed the weight gate (`1.79e-5`) at step 3. On both backends,
+the last-step weight drift peaked in the first stem convolution; upstream
+gradient norms were below the clipping threshold of 12 throughout. This is
+not a long fit, a GPU capacity check, or a native binary-head comparison.
+
 ## nnU-Net Cascade Verification
 
 `nnunet_cascade.py` is a workflow check rather than a transform benchmark.

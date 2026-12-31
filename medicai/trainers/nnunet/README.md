@@ -846,9 +846,9 @@ the total validation loss is minimized instead.
 
 ## Workflow C: Resume Interrupted Training
 
-The current plain U-Net adds convolution biases and affine instance
-normalization. Checkpoints from the earlier draft plain topology cannot
-resume with the new model. Start a new fit in a clean output directory;
+The current plain U-Net uses convolution biases, affine instance normalization,
+and symmetric padding before strided convolutions. Earlier draft checkpoints
+cannot resume with the new model. Start a new fit in a clean output directory;
 compatible preprocessed cases can still be reused.
 
 Set `resume=True` on the initial training call so the recovery callback is

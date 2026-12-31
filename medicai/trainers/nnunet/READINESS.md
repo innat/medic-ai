@@ -39,7 +39,9 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Preserve exact manifest case IDs in splits, cache lookup, and evaluation. Verify four-digit IDs through a JAX fit-to-export smoke test.
 - [x] Use float32 final and auxiliary convolutions under mixed precision. Verify 2D softmax and 3D sigmoid parameter updates on JAX and Torch CPU.
 - [x] Match upstream-style bias and affine InstanceNorm in a fixed plain U-Net topology check. The changed plain model requires fresh weights.
+- [x] Match upstream symmetric padding in plain strided downsampling. Check forward results on a real Heart patch with identical two-channel heads and weights.
 - [x] Prevent a fresh fold run from exposing stale best weights; preserve genuine resume.
+- [ ] Close the Heart fixed-input multi-step weight gate. Torch CPU passed step 1 and JAX CPU passed steps 1 and 2; both missed the weight tolerance by step 3. Loss, Dice and LR passed.
 - [ ] Run a matched Heart fold with the corrected plain U-Net before expanding longer quality comparisons.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
