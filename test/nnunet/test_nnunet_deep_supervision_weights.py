@@ -5,6 +5,7 @@ import keras
 import numpy as np
 import pytest
 
+from medicai.trainers.nnunet import TaskSpec
 from medicai.trainers.nnunet.training.trainer import TrainingCSVLogger, nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 
@@ -166,13 +167,14 @@ def test_validation_class_logs_follow_validation_frequency(tmp_path, custom):
 
     trainer.train_dataset = SingleBatch(np.zeros_like(label))
     trainer.val_dataset = SingleBatch(label)
+    trainer._validation_task = TaskSpec("multi_class", ["MRI"], {"background": 0, "RV": 1})
     compile_kwargs = {"metrics": [keras.metrics.SparseCategoricalAccuracy()]} if custom else {}
     trainer.compile(jit_compile=False, **compile_kwargs)
     history = trainer.run(fit_kwargs={"validation_freq": 2, "verbose": 0})
     monitor = "val_sparse_categorical_accuracy" if custom else "val_foreground_dice"
     assert trainer._metric_monitor_name() == monitor
     assert len(history[monitor]) == 1
-    name = "val_dice_class_1"
+    name = "val_dice_rv"
     with (trainer.output_dir / "training_log.csv").open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     if custom:
@@ -200,6 +202,23 @@ def test_resume_preserves_existing_csv_header(tmp_path):
         {"epoch": "0", "loss": "1.2", "val_foreground_dice": "0.4"},
         {"epoch": "1", "loss": "0.8", "val_foreground_dice": "0.6"},
     ]
+
+
+@pytest.mark.unit
+def test_named_dice_keeps_existing_numbered_csv_column_on_resume(tmp_path):
+    path = tmp_path / "training_log.csv"
+    path.write_text("epoch,loss,val_dice_class_1\n0,1.2,0.4\n", encoding="utf-8")
+    logger = TrainingCSVLogger(
+        str(path), append=True, dice_columns={"val_dice_class_1": "val_dice_rv"}
+    )
+    logs = {"loss": 0.8, "val_dice_rv": 0.6}
+    logger.on_train_begin()
+    logger.on_epoch_end(1, logs)
+    logger.on_train_end()
+    with path.open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows[-1] == {"epoch": "1", "loss": "0.8", "val_dice_class_1": "0.6"}
+    assert set(logs) == {"loss", "val_dice_rv"}
 
 
 def _write_previous_signature(trainer, *, remove_effective_weights=False):

@@ -1,12 +1,14 @@
 """Online foreground Dice over the nnU-Net patch stream."""
 
+import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
 import keras
 from keras import ops
 
-VALIDATION_DICE_PREFIXES = ("val_dice_class_", "val_dice_region_")
+from medicai.trainers.nnunet.metadata.manifest import TaskSpec
 
 
 @keras.saving.register_keras_serializable(package="medicai_nnunet", name="_ForegroundDice")
@@ -92,6 +94,27 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         ids = self._class_ids if self._categorical else (1,)
         return tuple(f"class_{index}" for index in ids)
 
+    def score_names(self, task: TaskSpec | None = None) -> tuple[str, ...]:
+        """Resolve readable score names in metric order, falling back to unique channel IDs."""
+        channels = self.score_channels
+        if task is None or task.task_type != self.task_type:
+            return channels
+        if self.task_type == "region_based":
+            names = tuple(task.regions)
+            if len(names) != len(channels):
+                return channels
+        else:
+            by_id = {index: name for name, index in task.labels.items()}
+            ids = self._class_ids if self._categorical else (1,)
+            names = tuple(by_id.get(index, "") for index in ids)
+        slugs = [re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") for name in names]
+        counts = Counter(slugs)
+        reserved = set(channels)
+        return tuple(
+            slug if slug and counts[slug] == 1 and (slug not in reserved or slug == key) else key
+            for key, slug in zip(channels, slugs, strict=True)
+        )
+
     def _scores_and_presence(self) -> tuple[Any, Any]:
         cardinality = ops.convert_to_tensor(self.cardinality)
         intersection = ops.convert_to_tensor(self.intersection)
@@ -124,11 +147,16 @@ class nnUNetForegroundDice(keras.metrics.Metric):
 class ValidationDiceLogger(keras.callbacks.Callback):
     """Log the default metric's validation breakdown without updating any state."""
 
-    def __init__(self, metric: nnUNetForegroundDice, monitor: str) -> None:
+    def __init__(
+        self, metric: nnUNetForegroundDice, monitor: str, *, task: TaskSpec | None = None
+    ) -> None:
         super().__init__()
         self.metric = metric
         self.monitor = monitor
-        self.keys = tuple(f"val_dice_{channel}" for channel in metric.score_channels)
+        self.columns = {
+            f"val_dice_{channel}": f"val_dice_{name}"
+            for channel, name in zip(metric.score_channels, metric.score_names(task), strict=True)
+        }
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
         """Emit one value per foreground channel, or NaN when validation did not run."""
@@ -137,7 +165,7 @@ class ValidationDiceLogger(keras.callbacks.Callback):
         scores = (
             ops.convert_to_numpy(self.metric.per_class_dice())
             if self.monitor in logs
-            else (float("nan"),) * len(self.keys)
+            else (float("nan"),) * len(self.columns)
         )
-        for name, score in zip(self.keys, scores, strict=True):
+        for name, score in zip(self.columns.values(), scores, strict=True):
             logs.setdefault(name, float(score))

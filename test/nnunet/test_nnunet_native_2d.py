@@ -116,6 +116,11 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     assert (False, False) in streams[1:]
     assert (False, True) not in streams
     assert np.isfinite(history["val_loss"]).all()
+    assert {key for key in history if key.startswith("val_dice_")} == {
+        "binary": {"val_dice_object"},
+        "multi_class": {"val_dice_object", "val_dice_center"},
+        "region_based": {"val_dice_whole", "val_dice_core"},
+    }[task_type]
     assert (
         reopened.load_model(checkpoint="final").nnunet_output_spec["channels"]["final"]
         == output_channels

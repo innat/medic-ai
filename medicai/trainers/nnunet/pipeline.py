@@ -1207,6 +1207,7 @@ class nnUNetPipeline:
             if augmentor.intensity_recipe is not None:
                 trainer.run_metadata["intensity_augmentation"] = augmentor.intensity_recipe
             manifest = DatasetManifest.from_json(self.manifest_file)
+            trainer._validation_task = manifest.task
             if val_files:
                 trainer.run_metadata["validation_sources"] = snapshot_validation_sources(
                     manifest, val_files, plan.preprocessed_properties_dirname
@@ -1218,6 +1219,8 @@ class nnUNetPipeline:
                     DatasetFingerprint.from_json(self.fingerprint_path),
                     configuration,
                 )
+        elif self.manifest_file.is_file():
+            trainer._validation_task = DatasetManifest.from_json(self.manifest_file).task
         history = trainer.run(
             callbacks=clone_callbacks(callbacks),
             resume=resume,

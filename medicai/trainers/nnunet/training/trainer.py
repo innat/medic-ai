@@ -1,6 +1,7 @@
 import copy
 import csv
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 import keras
 
 from medicai.losses import SparseDiceCELoss
-from medicai.trainers.nnunet.metadata.manifest import canonical_task_type
+from medicai.trainers.nnunet.metadata.manifest import TaskSpec, canonical_task_type
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint, read_backup_epoch
@@ -17,7 +18,6 @@ from medicai.trainers.nnunet.training.optimizer import nnUNetSGD
 from medicai.trainers.nnunet.training.provenance import require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
 from medicai.trainers.nnunet.training.validation import (
-    VALIDATION_DICE_PREFIXES,
     ValidationDiceLogger,
     nnUNetForegroundDice,
 )
@@ -62,9 +62,9 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
 
     async_safe = True  # Uses the standard Keras progress logger with filtered copies.
 
-    def __init__(self, *, hide_class_dice: bool = False) -> None:
+    def __init__(self, *, class_dice_keys: Iterable[str] = ()) -> None:
         super().__init__()
-        self._hide_class_dice = hide_class_dice
+        self._class_dice_keys = frozenset(class_dice_keys)
 
     def on_train_batch_end(self, batch: int, logs: dict[str, Any] | None = None) -> None:
         """Print batch progress without per-head losses."""
@@ -77,7 +77,7 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
     def _display_logs(self, logs: dict[str, Any] | None) -> dict[str, Any]:
         display = {}
         for name, value in (logs or {}).items():
-            if self._hide_class_dice and name.startswith(VALIDATION_DICE_PREFIXES):
+            if name in self._class_dice_keys:
                 continue
             metric = name.removeprefix("val_")
             head, _, suffix = metric.partition("_")
@@ -91,6 +91,13 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
 class TrainingCSVLogger(keras.callbacks.CSVLogger):
     """Keep CSV columns aligned across skipped validation and resumed fits."""
 
+    def __init__(
+        self, filename: str, *, append: bool = False, dice_columns: Mapping[str, str] | None = None
+    ) -> None:
+        super().__init__(filename, append=append)
+        self._dice_columns = dict(dice_columns or {})
+        self._dice_keys = frozenset(self._dice_columns.values())
+
     def on_train_begin(self, logs: dict[str, Any] | None = None) -> None:
         """On append, reuse the existing header instead of inferring a new schema."""
         super().on_train_begin(logs)
@@ -100,14 +107,23 @@ class TrainingCSVLogger(keras.callbacks.CSVLogger):
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
         """Reserve Keras's usual validation columns despite per-class placeholders."""
-        if self.keys is None and logs:
-            validation = [name for name in logs if name.startswith("val_")]
-            if validation and all(name.startswith(VALIDATION_DICE_PREFIXES) for name in validation):
+        if logs and self._dice_columns:
+            validation = {name for name in logs if name.startswith("val_")}
+            if self.keys is None and validation and validation <= self._dice_keys:
                 # Keras normally infers these columns if there are no validation keys yet.
                 logs = {
                     **logs,
                     **{f"val_{name}": "NA" for name in logs if not name.startswith("val_")},
                 }
+            elif self.keys is not None:
+                # An existing numbered CSV keeps its header; History still uses names.
+                aliases = {
+                    column: logs[name]
+                    for column, name in self._dice_columns.items()
+                    if column in self.keys and column not in logs and name in logs
+                }
+                if aliases:
+                    logs = {**logs, **aliases}
         super().on_epoch_end(epoch, logs)
 
 
@@ -157,6 +173,7 @@ class nnUNetTrainer:
         compile_kwargs=None,
         auto_compile=True,
     ):
+        self._validation_task: TaskSpec | None = None
         # A trainer constructed without runtime objects is a reusable recipe.
         # Subclasses can attach architecture options before the pipeline clones
         # the recipe into a fold-specific runtime trainer.
@@ -732,16 +749,22 @@ class nnUNetTrainer:
                 every_n_epochs=cfg.save_every_n_epochs,
             ),
         ]
-        log_class_dice = (
+        dice_columns = {}
+        if (
             self.val_dataset is not None
             and isinstance(checkpoint_metric, nnUNetForegroundDice)
             and self.custom_metrics is None
             and "metrics" not in self.compile_kwargs
-        )
-        if log_class_dice:
-            internal_callbacks.append(ValidationDiceLogger(checkpoint_metric, monitor_name))
+        ):
+            dice_logger = ValidationDiceLogger(
+                checkpoint_metric, monitor_name, task=self._validation_task
+            )
+            internal_callbacks.append(dice_logger)
+            dice_columns = dice_logger.columns
         internal_callbacks.append(
-            TrainingCSVLogger(str(self.output_dir / "training_log.csv"), append=resume)
+            TrainingCSVLogger(
+                str(self.output_dir / "training_log.csv"), append=resume, dice_columns=dice_columns
+            )
         )
 
         if resume:
@@ -775,7 +798,7 @@ class nnUNetTrainer:
         if verbose != 0 and not any(
             isinstance(callback, keras.callbacks.ProgbarLogger) for callback in callbacks
         ):
-            all_callbacks.append(TrainingProgressLogger(hide_class_dice=log_class_dice))
+            all_callbacks.append(TrainingProgressLogger(class_dice_keys=dice_columns.values()))
 
         # Execute training
         fit_history = self.model.fit(
