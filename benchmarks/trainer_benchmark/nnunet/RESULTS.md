@@ -479,6 +479,35 @@ schemes or rule out interactions with native augmentation. A controlled next
 test is to hold batch order and the backbone fixed and swap only the
 segmentation head initialization between the two verified starts.
 
+### ACDC Segmentation Head Swap
+
+[Replay v7](https://www.kaggle.com/code/ipythonx/medicai-acdc-full-network-replay/versions/7)
+trained all four starts in MedicAI JAX with mixed precision. Each arm used
+the same 512 captured augmented batches in order, ten fixed validation
+batches, and ten held-out volumes. All initialization and input controls
+passed, and all 512 optimizer updates were applied in each arm. The body
+includes both the encoder and the decoder; the swap includes every
+segmentation head.
+
+| Initial body | Initial heads | Held-out RV | Myocardium | LV | Mean foreground |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MedicAI v4 | MedicAI v4 | 0.000 | 0.298 | 0.718 | 0.339 |
+| Upstream v5 | Upstream v5 | 0.496 | 0.652 | 0.787 | 0.645 |
+| MedicAI v4 | Upstream v5 | 0.618 | 0.646 | 0.811 | 0.692 |
+| Upstream v5 | MedicAI v4 | 0.231 | 0.671 | 0.815 | 0.572 |
+
+With the v4 body fixed, the v5 heads restored held-out RV Dice from 0 to
+0.618. The v5 heads also improved RV on the v5 body, from 0.231 to 0.496.
+Swapping the body alone also recovered some RV. The head swap made the
+larger difference in this replay, but the result depended on the
+combination. On fixed validation patches, the v4 control never predicted
+RV; the v4 body with v5 heads reached 0.572 RV Dice by epoch 8.
+
+This isolates sensitivity to the specific starting weights, not the effect
+of either initialization scheme across seeds. Compare the current MedicAI
+and upstream-style initialization across multiple seeds before changing
+defaults.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
