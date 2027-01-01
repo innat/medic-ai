@@ -236,7 +236,7 @@ class nnUNetPipeline:
         *,
         plan,
         train_config,
-        fold: int,
+        fold: int | Literal["all"],
     ) -> nnUNetTrainer:
         """Create a fresh trainer and route network construction through it."""
         plan_config = plan.get_configuration(self.configuration)
@@ -683,6 +683,7 @@ class nnUNetPipeline:
         validation_batches=None,
         cascade_inputs=None,
         effective_batch_size: int | None = None,
+        refit: bool = False,
     ):
         if validation_batches is None:
             validation_batches = _DEFAULT_VALIDATION_STEPS
@@ -745,56 +746,16 @@ class nnUNetPipeline:
                 )
             if getattr(properties, "has_normalization_mask", False):
                 cases_with_masks.add(cached[case_id])
-        splits_path = self.plan_path.parent / plan.splits_file
-
-        if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
-            raise TypeError("cross_validation must be a CrossValidationConfig.")
-        cascade_splits = cascade_contract["splits"] if cascade_contract is not None else None
-        cv = cross_validation or CrossValidationConfig(splits=cascade_splits)
-        n_folds, splits, splitter, groups = (
-            cv.n_folds,
-            cv.splits,
-            cv.splitter,
-            cv.groups,
-        )
-
-        if splits is not None:
-            splits = validate_splits(splits, manifest_ids, groups=groups)
-        elif splitter is not None:
-            splits = generate_custom_splits(manifest_ids, splitter, groups=groups)
-        else:
-            requested_n_folds = 5 if n_folds is None else n_folds
-            if isinstance(requested_n_folds, bool) or not isinstance(requested_n_folds, int):
-                raise ValueError("n_folds must be an integer of at least 2.")
-            if requested_n_folds < 2:
-                raise ValueError("n_folds must be an integer of at least 2.")
-            splits = None
-            if splits_path.exists():
-                try:
-                    cached_splits = validate_splits(load_splits(splits_path), manifest_ids)
-                    if len(cached_splits) == requested_n_folds:
-                        splits = cached_splits
-                    else:
-                        logger.info(
-                            "Regenerating saved cross-validation splits: requested %d folds, "
-                            "found %d.",
-                            requested_n_folds,
-                            len(cached_splits),
-                        )
-                except (OSError, TypeError, ValueError) as exc:
-                    logger.warning("Ignoring invalid saved splits at %s: %s", splits_path, exc)
-            if splits is None:
-                splits = generate_splits(manifest_ids, n_folds=requested_n_folds, seed=cv.seed)
-                if cascade_splits is None:
-                    save_splits(splits, splits_path)
-
-        if cascade_splits is not None and splits != cascade_splits:
-            raise ValueError("Cascade training must use the recorded low-resolution folds.")
-
-        if n_folds is not None and len(splits) != n_folds:
-            raise ValueError(
-                f"n_folds={n_folds} does not match the {len(splits)} supplied cross-validation folds."
+        splits = (
+            []
+            if refit
+            else self._resolve_training_splits(
+                plan,
+                manifest_ids,
+                cross_validation,
+                cascade_contract["splits"] if cascade_contract is not None else None,
             )
+        )
 
         net_cfg = plan.get_configuration(configuration)
         patch_size = net_cfg.patch_size
@@ -872,6 +833,59 @@ class nnUNetPipeline:
 
         return case_files, splits, create_dataset, augmentor
 
+    def _resolve_training_splits(self, plan, manifest_ids, cross_validation, cascade_splits):
+        splits_path = self.plan_path.parent / plan.splits_file
+
+        if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
+            raise TypeError("cross_validation must be a CrossValidationConfig.")
+
+        cv = cross_validation or CrossValidationConfig(splits=cascade_splits)
+        n_folds, splits, splitter, groups = (
+            cv.n_folds,
+            cv.splits,
+            cv.splitter,
+            cv.groups,
+        )
+
+        if splits is not None:
+            splits = validate_splits(splits, manifest_ids, groups=groups)
+        elif splitter is not None:
+            splits = generate_custom_splits(manifest_ids, splitter, groups=groups)
+        else:
+            requested_n_folds = 5 if n_folds is None else n_folds
+            if isinstance(requested_n_folds, bool) or not isinstance(requested_n_folds, int):
+                raise ValueError("n_folds must be an integer of at least 2.")
+            if requested_n_folds < 2:
+                raise ValueError("n_folds must be an integer of at least 2.")
+            splits = None
+            if splits_path.exists():
+                try:
+                    cached_splits = validate_splits(load_splits(splits_path), manifest_ids)
+                    if len(cached_splits) == requested_n_folds:
+                        splits = cached_splits
+                    else:
+                        logger.info(
+                            "Regenerating saved cross-validation splits: requested %d folds, "
+                            "found %d.",
+                            requested_n_folds,
+                            len(cached_splits),
+                        )
+                except (OSError, TypeError, ValueError) as exc:
+                    logger.warning("Ignoring invalid saved splits at %s: %s", splits_path, exc)
+            if splits is None:
+                splits = generate_splits(manifest_ids, n_folds=requested_n_folds, seed=cv.seed)
+                if cascade_splits is None:
+                    save_splits(splits, splits_path)
+
+        if cascade_splits is not None and splits != cascade_splits:
+            raise ValueError("Cascade training must use the recorded low-resolution folds.")
+
+        if n_folds is not None and len(splits) != n_folds:
+            raise ValueError(
+                f"n_folds={n_folds} does not match the {len(splits)} supplied cross-validation folds."
+            )
+        return splits
+
     def compile(self, **kwargs: Any) -> None:
         """Build and compile the planned segmentation model.
 
@@ -886,6 +900,9 @@ class nnUNetPipeline:
             FileNotFoundError: If no saved plan is available.
             ValueError: If an unsupported compile option is supplied.
         """
+        self._compile_for_fold(0, **kwargs)
+
+    def _compile_for_fold(self, fold: int | Literal["all"], **kwargs: Any) -> None:
         if not self.plan_path.is_file():
             raise FileNotFoundError(f"Plan not found: {self.plan_path}")
         plan = nnUNetPlan.from_json(self.plan_path)
@@ -920,7 +937,7 @@ class nnUNetPipeline:
         self._compiled_trainer = self._create_trainer(
             plan=plan,
             train_config=train_config,
-            fold=0,
+            fold=fold,
         )
         self._compiled_trainer.compile(**runtime_compile_kwargs)
 
@@ -998,7 +1015,7 @@ class nnUNetPipeline:
 
     def fit(
         self,
-        fold: int = 0,
+        fold: int | Literal["all"] = 0,
         cross_validation: CrossValidationConfig | None = None,
         epochs: int = 1000,
         callbacks=None,
@@ -1009,7 +1026,12 @@ class nnUNetPipeline:
         batch_policy: BatchPolicy | None = None,
         **fit_kwargs: Any,
     ) -> dict[str, Any]:
-        """Fit the compiled model using an internal cross-validation fold.
+        """Fit one cross-validation fold or refit on every labeled case.
+
+        Use ``fold="all"`` to train on the entire manifest without generating
+        a split. This mode uses the built-in training stream and has no
+        validation unless ``validation_data`` is supplied. Without validation,
+        load the final checkpoint with ``load_model(fold="all")``.
 
         The patch batch size and steps per epoch are determined internally by
         the plan and nnU-Net sampler. Grain shuffles and repeats the built-in
@@ -1033,7 +1055,7 @@ class nnUNetPipeline:
         epoch length and learning-rate schedule are not changed.
 
         Args:
-            fold: Generated cross-validation fold to train.
+            fold: Numbered cross-validation fold, or ``"all"`` for a final refit.
             cross_validation: Fold-generation strategy. Defaults to deterministic
                 five-fold KFold; use explicit folds or a custom splitter for
                 dataset-specific partitioning.
@@ -1043,8 +1065,9 @@ class nnUNetPipeline:
                 built-in patch stream also starts at that epoch. Enable this
                 on the initial call to create the training-state backup.
             x: Optional custom Keras training input. If omitted, the selected
-                cross-validation training partition is sampled internally.
-            validation_data: Optional custom validation data used with ``x``.
+                training pool is sampled internally. Not supported for a refit.
+            validation_data: Optional external validation batches. Numbered
+                folds default to held-out patches; a refit defaults to no validation.
             batch_policy: How to interpret the planned batch on a JAX mesh.
                 By default, each selected device gets the planned size and
                 Grain emits their combined batch. Specify ``"global"`` to
@@ -1071,8 +1094,13 @@ class nnUNetPipeline:
 
         if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
             raise ValueError("epochs must be a positive integer.")
-        if isinstance(fold, bool) or not isinstance(fold, int) or fold < 0:
-            raise ValueError("fold must be a non-negative integer.")
+        refit = isinstance(fold, str) and fold == "all"
+        if not refit and (isinstance(fold, bool) or not isinstance(fold, int) or fold < 0):
+            raise ValueError('fold must be a non-negative integer or "all".')
+        if refit and (x is not None or cross_validation is not None):
+            raise ValueError(
+                "A whole-dataset refit requires the built-in training stream without cross_validation."
+            )
         if cross_validation is not None and not isinstance(cross_validation, CrossValidationConfig):
             raise TypeError("cross_validation must be a CrossValidationConfig.")
         if not isinstance(resume, bool):
@@ -1086,7 +1114,10 @@ class nnUNetPipeline:
         # Every fold gets a fresh model and compile-time state. The plan and
         # preprocessed cache are reusable, but optimizer/loss/metric objects
         # must not leak state from a previous fold.
-        self.compile(**self._compile_kwargs)
+        if refit:
+            self._compile_for_fold("all", **self._compile_kwargs)
+        else:
+            self.compile(**self._compile_kwargs)
         trainer = self._compiled_trainer
         plan = trainer.plan
         configuration = self.configuration
@@ -1123,15 +1154,24 @@ class nnUNetPipeline:
                 cascade_inputs=cascade_inputs,
                 effective_batch_size=batch_size,
                 validation_batches=(
-                    fit_kwargs.get("validation_steps") if validation_data is None else None
+                    fit_kwargs.get("validation_steps")
+                    if validation_data is None and not refit
+                    else None
                 ),
+                refit=refit,
             )
-            if fold >= len(splits):
-                raise ValueError(f"Requested fold {fold}, but only {len(splits)} splits exist.")
-            fold_split = splits[fold]
-            train_ids = set(fold_split["train"])
-            val_ids = set(fold_split["val"])
-            train_files = [f for f in case_files if f.stem in train_ids]
+            if refit:
+                train_files = case_files
+                fold_split = {"train": [path.stem for path in train_files], "val": []}
+                trainer.run_metadata["validation_mode"] = (
+                    "external" if validation_data is not None else "none"
+                )
+            else:
+                if fold >= len(splits):
+                    raise ValueError(f"Requested fold {fold}, but only {len(splits)} splits exist.")
+                fold_split = splits[fold]
+                train_ids = set(fold_split["train"])
+                train_files = [f for f in case_files if f.stem in train_ids]
 
             def training_stream(start_epoch):
                 return create_dataset(train_files, num_epochs=epochs, start_epoch=start_epoch)
@@ -1139,7 +1179,8 @@ class nnUNetPipeline:
             trainer._training_stream = training_stream
             x = training_stream(0)
             val_files = []
-            if validation_data is None:
+            if validation_data is None and not refit:
+                val_ids = set(fold_split["val"])
                 val_files = [f for f in case_files if f.stem in val_ids]
                 validation_data = create_dataset(val_files, augment=False)
             if resume:
@@ -1187,7 +1228,7 @@ class nnUNetPipeline:
         )
         trainer.run_metadata.update(
             {
-                "n_folds": len(splits) if fold_split is not None else None,
+                "n_folds": len(splits) if fold_split is not None and not refit else None,
                 "steps_per_epoch": train_config.iters_per_epoch,
                 "batch_size": batch_size,
             }
@@ -1230,8 +1271,10 @@ class nnUNetPipeline:
         trainer.has_run = True
         return history
 
-    def load_model(self, fold: int = 0, checkpoint: str | Path = "best"):
-        """Load one fold's uncompiled patch-level model.
+    def load_model(
+        self, fold: int | Literal["all"] = 0, checkpoint: str | Path | None = None
+    ) -> keras.Model:
+        """Load one fold or the whole-dataset refit's uncompiled patch-level model.
 
         This method rebuilds the network through the selected trainer's
         ``create_network`` hook and loads weights only. It does not perform
@@ -1240,20 +1283,24 @@ class nnUNetPipeline:
         :meth:`predict`.
 
         Args:
-            fold: Fold whose checkpoint should be loaded.
+            fold: Numbered fold, or ``"all"`` for the whole-dataset refit.
             checkpoint: ``"best"``, ``"final"``, or ``"latest"``; a path may
-                also be supplied for an explicit weights file.
+                also be supplied for an explicit weights file. Defaults to
+                ``"best"`` for numbered folds or ``"final"`` for the refit.
 
         Returns:
             An uncompiled Keras model. ``model.nnunet_output_spec`` contains
             basic output names and channel metadata for downstream callers.
         """
+        if checkpoint is None:
+            checkpoint = "final" if isinstance(fold, str) and fold == "all" else "best"
         model, _, _ = self._load_fold_model(fold, checkpoint)
         return model
 
-    def _load_fold_model(self, fold: int, checkpoint: str | Path):
-        if isinstance(fold, bool) or not isinstance(fold, int) or fold < 0:
-            raise ValueError("fold must be a non-negative integer.")
+    def _load_fold_model(self, fold: int | Literal["all"], checkpoint: str | Path):
+        refit = isinstance(fold, str) and fold == "all"
+        if not refit and (isinstance(fold, bool) or not isinstance(fold, int) or fold < 0):
+            raise ValueError('fold must be a non-negative integer or "all".')
         if not self.plan_path.is_file():
             raise FileNotFoundError(f"Plan not found: {self.plan_path}")
         plan = nnUNetPlan.from_json(self.plan_path)
@@ -1427,6 +1474,8 @@ class nnUNetPipeline:
                 or the recorded raw data, reference geometry, or labels do not match.
             FileNotFoundError: If a checkpoint, case, or training artifact is missing.
         """
+        if isinstance(fold, str) and fold == "all":
+            raise ValueError("A whole-dataset refit has no held-out cases for fold evaluation.")
         model, checkpoint_path, provenance = self._load_fold_model(fold, checkpoint)
         plan = nnUNetPlan.from_json(self.plan_path)
         manifest = DatasetManifest.from_json(self.manifest_file)
@@ -1659,8 +1708,8 @@ class nnUNetPipeline:
         input_path: str | Path | Sequence[str | Path] | Mapping[str, str | Path],
         output_path: str | Path,
         *,
-        folds: int | Sequence[int] | Literal["all"] = 0,
-        checkpoint: str | Path = "best",
+        folds: int | Sequence[int] | Literal["all", "refit"] = 0,
+        checkpoint: str | Path | None = None,
         probabilities_path: str | Path | None = None,
         overlap: float = 0.5,
         mode: str = "gaussian",
@@ -1691,15 +1740,17 @@ class nnUNetPipeline:
                 channel array in manifest order. All modalities must be aligned.
             output_path: Destination ``.nii[.gz]`` for NIfTI or ``.npy`` for array inputs.
             folds: One fold ID, a sequence of distinct IDs, or ``"all"`` to
-                discover available checkpoints for the selected configuration.
+                discover available numbered checkpoints. Use ``"refit"`` to
+                predict with the single model from ``fit(fold="all")``.
                 Ensembles require matching training data contracts.
             checkpoint: ``"best"``, ``"final"``, or ``"latest"`` for all requested
-                folds. A custom weights path is supported for a single fold.
+                folds. Defaults to ``"best"`` for numbered folds or ``"final"``
+                for the refit. A custom weights path is supported for one model.
             probabilities_path: Optional ``.npz`` for source-order ``(X, Y, Z, C)``
                 probabilities in [0, 1] for NIfTI, or source array axes followed
                 by channels. Includes ``channel_names`` and contributing
                 ``folds``, with NIfTI ``affine`` or array ``spacing`` and
-                ``spatial_layout``.
+                ``spatial_layout``. A refit archive records ``["all"]`` in ``folds``.
                 Region channels remain separate even where they overlap.
             overlap: Nominal overlap in [0, 1). Tile starts are spaced evenly
                 between the first and last image edges, so actual overlap can be larger.
@@ -1742,6 +1793,8 @@ class nnUNetPipeline:
             probabilities_path = Path(probabilities_path)
             if probabilities_path.suffix != ".npz":
                 raise ValueError("probabilities_path must end in .npz.")
+        if checkpoint is None:
+            checkpoint = "final" if isinstance(folds, str) and folds == "refit" else "best"
         fold_ids = resolve_predict_folds(folds, checkpoint, self._configuration_directory(plan))
         fingerprint = DatasetFingerprint.from_json(self.fingerprint_path)
         network = plan.configurations[self.configuration]

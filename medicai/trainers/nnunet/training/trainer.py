@@ -87,11 +87,17 @@ class TrainingCSVLogger(keras.callbacks.CSVLogger):
     """Keep CSV columns aligned across skipped validation and resumed fits."""
 
     def __init__(
-        self, filename: str, *, append: bool = False, dice_columns: Mapping[str, str] | None = None
+        self,
+        filename: str,
+        *,
+        append: bool = False,
+        dice_columns: Mapping[str, str] | None = None,
+        include_validation: bool = True,
     ) -> None:
         super().__init__(filename, append=append)
         self._dice_columns = dict(dice_columns or {})
         self._dice_keys = frozenset(self._dice_columns.values())
+        self._include_validation = include_validation
 
     def on_train_begin(self, logs: dict[str, Any] | None = None) -> None:
         """On append, reuse the existing header instead of inferring a new schema."""
@@ -101,7 +107,10 @@ class TrainingCSVLogger(keras.callbacks.CSVLogger):
                 self.keys = next(csv.reader(stream))[1:]
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
-        """Reserve Keras's usual validation columns despite per-class placeholders."""
+        """Keep headers consistent for training-only and scheduled validation runs."""
+        if logs and self.keys is None and not self._include_validation:
+            # Keras infers val_* columns when given only training metrics.
+            self.keys = sorted(name for name in logs if not name.startswith("val_"))
         if logs and self._dice_columns:
             validation = {name for name in logs if name.startswith("val_")}
             if self.keys is None and validation and validation <= self._dice_keys:
@@ -151,7 +160,7 @@ class nnUNetTrainer:
     val_dataset   : same format, used for validation
     plan          : nnUNetPlan (provides n_classes, patch_size, …)
     train_config  : TrainingConfig (hyperparameters)
-    fold          : fold index for cross-validation (0–4)
+    fold          : numbered cross-validation fold, or "all" for a whole-dataset refit
     configuration : which plan entry to use ('3d_fullres', '2d', …)
     loss          : custom loss function or list of losses (will be summed)
     metrics       : list of custom metric functions/objects
@@ -763,6 +772,7 @@ class nnUNetTrainer:
                 str(self.output_dir / "training_log.csv"),
                 append=resume,
                 dice_columns=dice_logger.columns if dice_logger is not None else None,
+                include_validation=self.val_dataset is not None,
             )
         )
 

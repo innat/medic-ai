@@ -715,8 +715,8 @@ policy so it can be reused when generating priors for new cases.
 | --- | --- | --- |
 | `input_path` | Required | One path, a list in manifest modality order, or a mapping keyed by modality name. |
 | `output_path` | Required | Destination `.nii` or `.nii.gz` for the hard segmentation. |
-| `folds` | `0` | One fold ID, a list of distinct IDs, or `"all"` available folds. |
-| `checkpoint` | `"best"` | `"best"`, `"final"`, or `"latest"` for all folds. An explicit weights path is single-fold only. |
+| `folds` | `0` | One numbered fold, a list of distinct fold IDs, `"all"` numbered folds, or the single whole-dataset `"refit"`. |
+| `checkpoint` | `"best"` for numbered folds; `"final"` for refit | `"best"`, `"final"`, or `"latest"` for the requested folds. An explicit weights path is single-model only. |
 | `probabilities_path` | `None` | Optional `.npz` for source-space probabilities and metadata. |
 | `overlap` | `0.5` | Nominal sliding-window overlap; evenly spacing the tiles can increase actual overlap. |
 | `mode` | `"gaussian"` | Sliding-window blending mode. |
@@ -1174,6 +1174,32 @@ split strategy in one reusable `CrossValidationConfig`, and use `fold` on
 count, provide explicit folds, or pass a scikit-learn-style splitter. For
 group-aware splitting, map every case ID to its patient/site/group ID; MedicAI
 checks that a group never crosses from training into validation.
+
+### Refit On All Labeled Cases
+
+Once you have chosen a configuration using held-out results, you can fit
+one final model on the entire manifest. Reuse the saved plan and preprocessed
+cache; an all-case refit does not create or modify cross-validation splits.
+
+```python
+history = pipeline.fit(fold="all", epochs=1000, resume=True)
+model = pipeline.load_model(fold="all")  # Uncompiled patch model, final weights.
+pipeline.predict(new_image_paths, "segmentation.nii.gz", folds="refit")
+```
+
+The refit is stored under `fold_all`, separate from numbered checkpoints.
+It does not validate on its training cases. Pass an independent
+`validation_data=(images, targets)` if you need validation; targets must
+match the model's output structure, including deep supervision when used.
+Without validation there is no `best` checkpoint or held-out score.
+`load_model(fold="all")` and `predict(folds="refit")` default to
+`checkpoint="final"`. `predict(folds="all")` still discovers and ensembles
+only numbered checkpoints. Use numbered folds for `evaluate()`,
+configuration selection, and fitting postprocessing.
+
+Omit `cross_validation` and custom `x` when refitting. A cascade still
+requires prepared out-of-fold low-resolution priors. Cascades and active
+JAX data-parallel scopes do not accept external validation data.
 
 ### Controlling `n_folds`
 

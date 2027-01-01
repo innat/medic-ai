@@ -64,12 +64,17 @@ class PreparedVolume:
 
 
 def resolve_predict_folds(
-    folds: int | Sequence[int] | Literal["all"], checkpoint: str | Path, configuration_dir: Path
-) -> tuple[int, ...]:
+    folds: int | Sequence[int] | Literal["all", "refit"],
+    checkpoint: str | Path,
+    configuration_dir: Path,
+) -> tuple[int | Literal["all"], ...]:
+    """Resolve numbered folds or select the single whole-dataset refit."""
     named_checkpoint = isinstance(checkpoint, str) and checkpoint in _CHECKPOINT_FILES
     if isinstance(folds, str):
+        if folds == "refit":
+            return ("all",)
         if folds != "all":
-            raise ValueError('Specify an integer fold, a sequence of folds, or "all".')
+            raise ValueError('Specify an integer fold, a sequence of folds, "all", or "refit".')
         if not named_checkpoint:
             raise ValueError('Discovery with folds="all" requires a named checkpoint.')
         available = []
@@ -452,7 +457,7 @@ def export_prediction(
     output_path,
     probabilities_path,
     *,
-    folds: tuple[int, ...] | None = None,
+    folds: tuple[int | Literal["all"], ...] | None = None,
 ) -> None:
     crop_shape = tuple(axis.stop - axis.start for axis in volume.bbox)
     backward = volume.transpose_backward
@@ -494,5 +499,5 @@ def export_prediction(
             archive["spacing"] = np.asarray(volume.source_spacing)
             archive["spatial_layout"] = "".join(axes[axis] for axis in volume.array_order)
         if folds is not None:
-            archive["folds"] = np.asarray(folds, dtype=np.int64)
+            archive["folds"] = np.asarray(folds, dtype=None if folds == ("all",) else np.int64)
         save_npz(archive, probabilities_path)

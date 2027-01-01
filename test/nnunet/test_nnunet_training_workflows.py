@@ -18,6 +18,7 @@ from medicai.trainers.nnunet import (
     nnUNetTrainer,
 )
 from medicai.trainers.nnunet import pipeline as pipeline_module
+from medicai.trainers.nnunet.inference.predictor import resolve_predict_folds
 from medicai.trainers.nnunet.models.dynamic_unet import build_unet_from_config
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
@@ -29,6 +30,12 @@ def test_pipeline_fit_keeps_plan_managed_arguments(tmp_path, option):
     with pytest.raises(TypeError, match=rf"{option} are managed by nnUNetPipeline\.fit\(\)"):
         pipeline.fit(**{option: 2})
     assert not hasattr(pipeline, "train")
+
+
+@pytest.mark.parametrize("kwargs", [{"x": object()}, {"cross_validation": CrossValidationConfig()}])
+def test_refit_requires_the_entire_manifest_training_pool(tmp_path, kwargs):
+    with pytest.raises(ValueError, match="refit requires the built-in.*without cross_validation"):
+        nnUNetPipeline(tmp_path).fit(fold="all", **kwargs)
 
 
 class _InterruptedTraining(RuntimeError):
@@ -491,6 +498,95 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
         rows = list(csv.DictReader(stream))
     assert [int(row["epoch"]) for row in rows] == [0, 1]
     np.testing.assert_allclose([float(row[name]) for row in rows], full_history[name], atol=1e-6)
+
+
+@pytest.mark.integration
+def test_refit_uses_all_cases_and_resumes_without_validation(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    monkeypatch.setattr(
+        pipeline_module,
+        "TrainingConfig",
+        partial(pipeline_module.TrainingConfig, save_every_n_epochs=1),
+    )
+    open_pipeline, _, _ = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch)
+    fit = dict(fold="all", epochs=2, resume=True, verbose=0)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    with pytest.raises(_InterruptedTraining):
+        pipeline.fit(
+            **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining({}, interrupt=True))]
+        )
+    (run_path,) = pipeline.output_path.rglob("training_run.json")
+    folder = run_path.parent
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    plan = pipeline_module.nnUNetPlan.from_json(pipeline.plan_path)
+    saved = json.loads(run_path.read_text(encoding="utf-8"))
+    assert saved["fold"] == "all" and folder.name == "fold_all"
+    assert saved["run_metadata"]["fold_train_cases"] == [case.id for case in manifest.cases]
+    assert saved["run_metadata"]["fold_validation_cases"] == []
+    assert saved["run_metadata"]["n_folds"] is None
+    assert not (pipeline.plan_path.parent / plan.splits_file).exists()
+    assert (folder / "checkpoint_latest.weights.h5").is_file()
+    assert not (folder / "final_model.weights.h5").exists()
+
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    observations = {}
+    history = pipeline.fit(
+        **fit, callbacks=[PerFoldFactory(lambda: _ObserveTraining(observations))]
+    )
+    assert observations["epochs"] == [1]
+    assert int(observations["restored_optimizer"][0]) == 2
+    assert (
+        int(keras.ops.convert_to_numpy(pipeline._compiled_trainer.model.optimizer.iterations)) == 4
+    )
+    assert np.isfinite(history["loss"]).all()
+    assert not any(key.startswith("val_") for key in history)
+    assert not (folder / "best_model.weights.h5").exists()
+    assert not (folder / "training_backup").exists()
+
+    # Numbered-fold discovery never includes the final-refit weights.
+    numbered = folder.with_name("fold_0")
+    numbered.mkdir()
+    (numbered / "final_model.weights.h5").touch()
+    assert resolve_predict_folds("all", "final", folder.parent) == (0,)
+
+    pipeline = open_pipeline()
+    model = pipeline.load_model(fold="all")
+    assert model.nnunet_output_spec["fold"] == "all"
+    destination = tmp_path / "refit.npy"
+    archive = tmp_path / "refit.npz"
+    source = tmp_path / "unseen.npy"
+    image = np.random.default_rng(20).uniform(0.5, 1.5, (16, 16, 16)).astype(np.float32)
+    np.save(source, image)
+    pipeline.predict(
+        source, destination, folds="refit", probabilities_path=archive, input_layout="DHW", tta=[]
+    )
+    assert np.load(destination).shape == image.shape
+    with np.load(archive) as saved_prediction:
+        assert saved_prediction["folds"].tolist() == ["all"]
+    with pytest.raises(ValueError, match="no held-out"):
+        pipeline.evaluate(fold="all")
+
+
+@pytest.mark.integration
+def test_refit_can_use_an_explicit_external_validation_batch(tmp_path, monkeypatch):
+    pytest.importorskip("grain")
+    open_pipeline, config, _ = _fixture_pipeline(tmp_path, "multi_class", "2d", monkeypatch)
+    pipeline = open_pipeline()
+    pipeline.compile(jit_compile=False)
+    spec = pipeline._compiled_trainer.output_spec
+    image = np.ones((1, *config.patch_size, 1), dtype=np.float32)
+    targets = {
+        name: np.ones(
+            (1, *(round(size * scale) for size, scale in zip(config.patch_size, scales)), 1),
+            dtype=np.int32,
+        )
+        for name, scales in spec.scales.items()
+    }
+    history = pipeline.fit(fold="all", epochs=1, validation_data=(image, targets), verbose=0)
+    assert np.isfinite(history["val_loss"]).all()
+    assert list(pipeline.output_path.rglob("fold_all/best_model.weights.h5"))
 
 
 @pytest.mark.integration

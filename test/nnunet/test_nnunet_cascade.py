@@ -252,6 +252,10 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     assert output.shape == (16, 16, 16)
     np.testing.assert_array_equal(output.affine, affine)
 
+    refit_history = reopened.fit(fold="all", epochs=1, verbose=0)
+    assert np.isfinite(refit_history["loss"]).all()
+    assert not any(key.startswith("val_") for key in refit_history)
+
     np.savez_compressed(report["cases"]["a"]["path"], segmentation=np.zeros((16, 16, 16)))
     with pytest.raises(ValueError, match="Stale cascade inputs for a"):
         reopened.dataset()
@@ -263,6 +267,9 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     assert prediction.shape == (16, 16, 16)
     np.testing.assert_array_equal(prediction.affine, affine)
     assert set(np.unique(np.asanyarray(prediction.dataobj))) <= {0, 1}
+    refit = nib.load(reopened.predict(new_case, tmp_path / "refit_seg.nii.gz", folds="refit"))
+    assert refit.shape == prediction.shape
+    np.testing.assert_array_equal(refit.affine, affine)
 
 
 @pytest.mark.parametrize("masked", [False, True])

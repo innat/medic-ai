@@ -248,6 +248,18 @@ def test_validation_class_logs_follow_validation_frequency(tmp_path, custom):
 
 
 @pytest.mark.unit
+def test_training_only_csv_has_no_validation_columns(tmp_path):
+    path = tmp_path / "training_log.csv"
+    logger = TrainingCSVLogger(str(path), include_validation=False)
+    logger.on_train_begin()
+    logger.on_epoch_end(0, {"loss": 0.8, "dice_object": 0.6})
+    logger.on_train_end()
+    with path.open(newline="", encoding="utf-8") as stream:
+        (row,) = csv.DictReader(stream)
+    assert row == {"epoch": "0", "dice_object": "0.6", "loss": "0.8"}
+
+
+@pytest.mark.unit
 def test_resume_preserves_existing_csv_header(tmp_path):
     path = tmp_path / "training_log.csv"
     path.write_text("epoch,loss,val_foreground_dice\n0,1.2,0.4\n", encoding="utf-8")
