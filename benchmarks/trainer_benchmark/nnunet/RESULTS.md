@@ -508,6 +508,37 @@ of either initialization scheme across seeds. Compare the current MedicAI
 and upstream-style initialization across multiple seeds before changing
 defaults.
 
+### ACDC Initializer Seed Pairs
+
+[Replay v8](https://www.kaggle.com/code/ipythonx/medicai-acdc-full-network-replay/versions/8)
+compared three native MedicAI starts with three native upstream starts.
+Every arm trained in MedicAI JAX mixed precision on the same 512 batches
+in the same order, with the v7 batch checksums, ten fixed validation
+batches, and ten held-out volumes. All six starts were distinct, weight
+mapping checks passed, and all 512 updates per arm were applied.
+
+| Seed | MedicAI RV | MedicAI MYO | MedicAI LV | MedicAI mean | Upstream RV | Upstream MYO | Upstream LV | Upstream mean |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1234 | 0.597 | 0.661 | 0.801 | 0.686 | 0.559 | 0.621 | 0.775 | 0.652 |
+| 1235 | 0.591 | 0.659 | 0.813 | 0.688 | 0.613 | 0.622 | 0.788 | 0.674 |
+| 1236 | 0.120 | 0.595 | 0.792 | 0.502 | 0.637 | 0.651 | 0.812 | 0.700 |
+| Seed average | 0.436 | 0.638 | 0.802 | 0.625 | 0.603 | 0.631 | 0.792 | 0.675 |
+
+The upstream starts gained 0.167 RV and 0.050 mean foreground Dice on
+average, driven by seed 1236. In that pair, the native start scored below
+0.20 RV Dice in nine of ten held-out volumes, and the late fixed-patch RV
+Dice also lagged (0.115 vs. 0.593). The native starts had higher mean
+foreground Dice on the other two seeds. The upstream seed 1234 matched
+the v7 upstream weight checksum and improved held-out RV from 0.496 to
+0.559 across the two jobs, so do not treat the cross-job score as a
+bitwise reproducibility control.
+
+This is evidence of a poor native start on one short ACDC fold, not a
+general mean-quality win for upstream initialization. Keep defaults
+unchanged and test additional seeds and a second patient-grouped fold.
+Compare an upstream-style head-only candidate with a full initializer
+change before deciding what, if anything, to adopt.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
