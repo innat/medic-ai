@@ -312,6 +312,12 @@ It does not establish the cause of the held-out Dice gap. Next, verify a
 logits-based training objective in the full-network update replay, including
 mixed precision, without changing prediction probabilities.
 
+The local FP32 full-network control restored upstream weights and momentum
+by checksum before the second update. On the two synthetic batches, the
+logits-CE path completed both updates, preserved the native probability
+output, and stayed within `7.6e-7` maximum active-weight error. Real-data
+FP32 and mixed-precision results are separate from this smoke test.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
