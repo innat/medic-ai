@@ -69,10 +69,10 @@ class nnUNetForegroundDice(keras.metrics.Metric):
                 if y_true.shape[-1] != self.num_classes + 1:
                     raise ValueError("Region targets with ignore IDs require a validity channel.")
                 valid = y_true[..., -1:] > 0
-                targets = y_true[..., :-1] > 0.5
+                y_true = y_true[..., :-1]
             else:
                 valid = ops.ones_like(y_pred[..., :1], dtype="bool")
-                targets = y_true > 0.5
+            targets = ops.greater(y_true, 0.5)
 
         weights = ops.cast(valid, "float32")
         if sample_weight is not None:

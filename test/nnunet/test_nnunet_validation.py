@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import TaskSpec
-from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
+from medicai.trainers.nnunet.training.trainer import TrainingProgressLogger, nnUNetTrainer
 from medicai.trainers.nnunet.training.validation import PatchDiceLogger
 
 
@@ -68,9 +68,10 @@ def test_multiclass_uses_argmax_and_excludes_background_and_absent_classes():
 
 
 @pytest.mark.unit
-def test_region_dice_keeps_overlaps_and_masks_invalid_voxels():
+@pytest.mark.parametrize("dtype", [np.int32, np.float32], ids=["integer", "float"])
+def test_region_dice_keeps_overlaps_and_masks_invalid_voxels(dtype):
     metric = _metric("region_based", 3, ignore=(9,))
-    target = np.array([[[[1, 1, 0, 1], [1, 0, 0, 1], [0, 0, 0, 0]]]], dtype=np.float32)
+    target = np.array([[[[1, 1, 0, 1], [1, 0, 0, 1], [0, 0, 0, 0]]]], dtype=dtype)
     score = np.array([[[[0.7, 0.51, 0.5], [0.9, 0.8, 0.1], [1, 1, 1]]]], dtype=np.float32)
     metric.update_state(target, score)
     np.testing.assert_allclose(metric.result(), (1 + 2 / 3) / 2)
@@ -91,6 +92,31 @@ def test_validation_dice_uses_manifest_names_in_selected_id_order():
     logs = {"val_foreground_dice": 0.5}
     logger.on_epoch_end(0, logs)
     assert logs == {"val_foreground_dice": 0.5, "val_dice_lv": 1.0, "val_dice_rv": 0.0}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("task_type", ["binary", "multi_class"])
+def test_categorical_progress_shows_only_named_foreground_classes(task_type, capsys):
+    binary = task_type == "binary"
+    classes = (
+        {"organ": 1, "background": 0} if binary else {"lesion": 2, "background": 0, "organ": 1}
+    )
+    task = TaskSpec(task_type, ["MRI"], classes)
+    metric = _metric(task_type, 1 if binary else 3)
+    dice = PatchDiceLogger(metric, "val_foreground_dice", task=task)
+    logs = {"foreground_dice": 1.0, "val_foreground_dice": 1.0}
+    dice.on_epoch_end(0, logs)
+
+    progress = TrainingProgressLogger(dice)
+    progress.set_params({"verbose": 2, "epochs": 1, "steps": 1})
+    progress.on_epoch_begin(0)
+    progress.on_epoch_end(0, logs)
+    output = capsys.readouterr().out
+
+    for prefix in ("", "val_"):
+        assert f" {prefix}dice_organ:" in output
+        assert (f" {prefix}dice_lesion:" in output) is not binary
+        assert f" {prefix}dice_background:" not in output
 
 
 @pytest.mark.unit

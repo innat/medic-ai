@@ -151,7 +151,7 @@ def test_training_progress_keeps_per_head_losses_in_history_and_csv(
 
 
 @pytest.mark.unit
-def test_region_progress_uses_short_names_without_changing_saved_scores(tmp_path, capsys):
+def test_region_progress_uses_manifest_names_without_changing_saved_scores(tmp_path, capsys):
     trainer = _trainer(tmp_path, 2, task_type="region_based")
     trainer.cfg.n_epochs = trainer.cfg.iters_per_epoch = 1
     trainer._validation_task = TaskSpec(
@@ -195,8 +195,8 @@ def test_region_progress_uses_short_names_without_changing_saved_scores(tmp_path
         np.testing.assert_allclose(history[f"dice_{name}"], [training])
         np.testing.assert_allclose(history[f"val_dice_{name}"], [validation])
         for prefix in ("", "val_"):
-            assert f" {prefix}dice_{abbreviation}:" in progress
-            assert f"{prefix}dice_{abbreviation}" not in history
+            assert f" {prefix}dice_{name}:" in progress
+            assert f" {prefix}dice_{abbreviation}:" not in progress
     assert " dice:" in progress and " val_dice:" in progress
     assert "final_foreground_dice:" not in progress
 

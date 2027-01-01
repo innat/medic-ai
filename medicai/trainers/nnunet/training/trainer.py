@@ -58,12 +58,6 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
             self._aliases = {dice_logger.training_monitor: "dice", dice_logger.monitor: "val_dice"}
             self._validation_monitor = dice_logger.monitor
             self._validation_dice_keys = frozenset(dice_logger.columns.values())
-            if dice_logger.metric.task_type == "region_based":
-                brats_names = {"whole_tumor": "wt", "tumor_core": "tc", "enhancing_tumor": "et"}
-                for name in dice_logger.score_names:
-                    if name in brats_names:
-                        for prefix in ("dice_", "val_dice_"):
-                            self._aliases[f"{prefix}{name}"] = f"{prefix}{brats_names[name]}"
 
     def on_train_batch_end(self, batch: int, logs: dict[str, Any] | None = None) -> None:
         """Print batch progress without per-head losses."""

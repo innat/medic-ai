@@ -854,11 +854,12 @@ skipped validation epoch is recorded as NaN.
 
 The default console shows running aggregate `dice` and shows the class or
 region breakdown at epoch end, when both splits' pooled scores are ready.
-For BraTS, the console abbreviates whole tumor, tumor core, and enhancing
-tumor as `dice_wt`, `dice_tc`, and `dice_et` (with `val_` on validation
-scores). These aliases are only for display. There is no additional
-prediction pass or per-batch synchronization. On resume, an existing CSV
-keeps its original header; history still includes the new training scores.
+The breakdown uses the same names as history and CSV, such as
+`dice_whole_tumor`, `dice_tumor_core`, and `dice_enhancing_tumor` for
+BraTS, or `dice_organ` and `dice_lesion` for multiclass masks. Binary and
+multiclass breakdowns do not include background. Validation adds the
+`val_` prefix. There is no additional prediction pass or per-batch
+synchronization. On resume, an existing CSV keeps its original header.
 
 The `best` checkpoint follows `val_foreground_dice_ema`, initialized from the
 first finite score and updated with 90% of the previous value and 10% of the
