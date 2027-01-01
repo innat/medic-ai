@@ -182,13 +182,13 @@ differed by two voxels on each of two held-out frames in the initial run.
 MedicAI now retains all largest-component ties, as upstream does. A new
 frozen fold matched all ten exported masks and all four explicit cleanup
 masks. None of the replay masks contained a largest-component tie; local
-regressions cover that case. The new probability maximum was `1.54e-5`,
-so the production probability resampling gate remains open. A benchmark-only
-integer-coordinate resize passed the full source-space export on all ten
-archived volumes with the Keras JAX and Torch backends (maximum probability
-error `3.58e-7`, identical masks). The candidate also passed synthetic
-binary, multiclass, region, and anisotropic export fixtures with the Torch
-backend. Production still uses the existing resize path.
+regressions cover that case. The prior export resize had a maximum
+probability error of `1.54e-5`. Production source-space export now uses
+integer half-pixel coordinates and passes the `1e-5` tolerance on all ten
+archived ACDC volumes with Keras JAX and Torch on CPU (maximum probability
+error `3.58e-7`, identical masks and matching geometry). Torch also passed
+synthetic binary, multiclass, region-based, and anisotropic export
+fixtures. Preprocessing and cascade prior alignment use their existing grids.
 
 ## What to measure next
 

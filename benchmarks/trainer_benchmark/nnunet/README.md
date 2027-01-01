@@ -58,8 +58,8 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_mirror_scaling.py` | Compare one versus eight mirror views using upstream and MedicAI on the same preprocessed BraTS volume and eight-tile grid. |
 | `nnunet_upstream_stitch_profile.py` | Time native upstream no-TTA prediction and replay frozen resident tile scores through the same stitcher. |
 | `nnunet_acdc_export_replay.py` | Freeze one upstream ACDC fold's held-out multiclass logits and replay export and patient-disjoint cleanup. |
-| `nnunet_acdc_logit_precision.py` | Use archived ACDC logits to separate interpolation errors from softmax and compare a high-precision reference grid. |
-| `nnunet_acdc_candidate_export.py` | Replay both full source-space export paths on the archived ACDC validation fold, comparing the production resize and a benchmark-only integer grid. Keeps one case's exports in scratch at a time. |
+| `nnunet_acdc_logit_precision.py` | Isolate interpolation errors from softmax on archived ACDC logits. Compare the current export and prior resize grids with an FP64 reference. |
+| `nnunet_acdc_candidate_export.py` | Replay source-space export on the full archived ACDC validation fold, comparing the production integer grid and prior resize against upstream. Require identical masks, matching source geometry, and probabilities within `1e-5`. Keeps one case's exports in scratch at a time. |
 | `nnunet_keras_stitching.py` | Benchmark-only compiled Keras loop for full-volume FP32 blending; used by the trained inference runner. |
 | `nnunet_workflow_timing.py` | Compare end-to-end stages on matched upstream CUDA, MedicAI JAX, and MedicAI Torch workflows. |
 | `nnunet_planner_fit_memory.py` | Compare sampled GPU memory for current and final-head-estimate boundary plans, using real deep-supervision training steps on resident synthetic inputs. |

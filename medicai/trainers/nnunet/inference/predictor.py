@@ -22,7 +22,11 @@ from medicai.trainers.nnunet.preprocessing import (
     normalize_and_resample_images,
 )
 from medicai.trainers.nnunet.transforms.spatial.crop_foreground import crop_to_nonzero
-from medicai.trainers.nnunet.transforms.spatial.resampling import resize_spatial, select_coarse_axis
+from medicai.trainers.nnunet.transforms.spatial.resampling import (
+    resize_export_scores,
+    resize_spatial,
+    select_coarse_axis,
+)
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 from medicai.trainers.nnunet.utils.io import save_nifti, save_npz
 from medicai.utils.inference import (
@@ -408,8 +412,11 @@ def restore_probabilities(
     task_type: str,
     *,
     coarse_axis: int | None = None,
+    source_export: bool = False,
 ) -> np.ndarray:
-    scores = resize_spatial(prediction.values, shape, coarse_axis=coarse_axis)
+    """Resize scores before activation, preserving the cascade alignment grid."""
+    resize = resize_export_scores if source_export else resize_spatial
+    scores = resize(prediction.values, shape, coarse_axis=coarse_axis)
     if not prediction.from_logits:
         return scores
     if not np.isfinite(scores).all():
@@ -452,7 +459,11 @@ def export_prediction(
     planned_crop_shape = tuple(crop_shape[backward.index(i)] for i in range(len(backward)))
     rank = len(volume.shape)
     cropped = restore_probabilities(
-        prediction, planned_crop_shape, task.task_type, coarse_axis=volume.export_coarse_axis
+        prediction,
+        planned_crop_shape,
+        task.task_type,
+        coarse_axis=volume.export_coarse_axis,
+        source_export=True,
     ).transpose((*backward, rank))
     segmentation, names = decode(cropped, task)
     full_segmentation = np.zeros(volume.shape, dtype=np.int32)

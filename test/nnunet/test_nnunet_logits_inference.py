@@ -3,8 +3,9 @@ from types import SimpleNamespace
 import keras
 import numpy as np
 import pytest
-from scipy.special import expit
+from scipy.special import expit, softmax
 
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_logit_precision import reference_resize
 from medicai.trainers.nnunet import TaskSpec
 from medicai.trainers.nnunet.inference.predictor import (
     FinalOutputPredictor,
@@ -214,3 +215,26 @@ def test_logits_are_resized_before_sigmoid_and_decoding(tmp_path):
     np.testing.assert_array_equal(np.load(mask), expected > 0)
     with np.load(archive_path) as archive:
         np.testing.assert_allclose(archive["probabilities"][..., 0], expit(expected), atol=1e-6)
+
+
+@pytest.mark.parametrize("coarse_axis", [None, 0], ids=["linear-3d", "separate-coarse-axis"])
+def test_source_export_probability_matches_fp64_half_pixel_grid(tmp_path, coarse_axis):
+    logits = np.random.default_rng(5).normal(0, 25, size=(4, 241, 17, 3)).astype(np.float32)
+    shape = (7, 229, 23)
+    volume = PreparedVolume(
+        logits,
+        shape,
+        tuple(slice(0, size) for size in shape),
+        None,
+        tmp_path / "input.npy",
+        array_order=(0, 1, 2),
+        export_coarse_axis=coarse_axis,
+    )
+    task = TaskSpec("multi_class", ["MR"], {"background": 0, "rv": 1, "lv": 2})
+    mask, scores = tmp_path / "mask.npy", tmp_path / "scores.npz"
+    export_prediction(volume, VolumePrediction(logits, from_logits=True), task, mask, scores)
+
+    expected = softmax(reference_resize(logits, shape, coarse_axis), axis=-1)
+    np.testing.assert_array_equal(np.load(mask), expected.argmax(axis=-1))
+    with np.load(scores) as archive:
+        np.testing.assert_allclose(archive["probabilities"], expected, atol=1e-5, rtol=0)

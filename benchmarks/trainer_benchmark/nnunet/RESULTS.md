@@ -1296,6 +1296,15 @@ maximum logit error was `1.91e-6`, and no hard-label voxels changed. This
 is stage-level evidence on JAX CPU. Check full exports and other geometry
 paths before changing the production resampler.
 
+Production now uses the integer-grid resize for source-space export only.
+The archived-fold replay compared both production and the prior grid against
+upstream. All ten cases passed on JAX and Torch CPU. The prior grid had 55
+probability values outside `1e-5` (maximum error `1.54e-5`); production had
+none (maximum error `3.58e-7`). Both grids matched every hard mask and the
+source shape and affine. Torch also passed synthetic permuted binary,
+multiclass, region-based, and anisotropic exports; focused TensorFlow
+regressions passed. Preprocessing and cascade prior alignment are unchanged.
+
 ### ACDC Patient-Grouped Workflow
 
 `nnunet_paired_acdc.py` can run `medicai` and `upstream` independently with

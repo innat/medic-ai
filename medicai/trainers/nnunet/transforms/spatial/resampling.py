@@ -1,4 +1,4 @@
-"""Spacing-aware image and categorical-label resampling for nnU-Net."""
+"""Spacing-aware image, label, and export score resampling for nnU-Net."""
 
 from collections.abc import Sequence
 from math import gcd
@@ -187,6 +187,65 @@ def resize_spatial(
         indices = (2 * np.arange(count, dtype=np.intp) + 1) * planes.shape[0] // (2 * count)
         planes = planes[indices]
     return np.moveaxis(planes, 0, coarse_axis)
+
+
+def resize_score_grid(
+    scores: Any, shape: tuple[int, ...], *, coarse_axis: int | None = None
+) -> Any:
+    """Resize HWC or DHWC float32 scores on the caller's device.
+
+    Compute half-pixel positions with integer arithmetic and convert only
+    the blend fractions to FP32. Edges are extended. A separate coarse axis
+    uses nearest sampling at voxel centers instead of linear interpolation.
+    """
+    result = scores
+    for axis, (source, target) in enumerate(zip(scores.shape[:-1], shape, strict=True)):
+        if source == target:
+            continue
+        if source < 1 or target < 1:
+            raise ValueError("Score resampling requires positive spatial sizes.")
+        divisor = gcd(source, target)
+        step, center = source // divisor, target // divisor
+        denominator = 2 * center
+        if max(denominator, (source - 1) * denominator, (2 * target - 1) * step) > _INT32_MAX:
+            raise OverflowError("Score grid exceeds int32 coordinate limits.")
+        samples = (2 * ops.arange(target, dtype="int32") + 1) * step
+        if axis == coarse_axis:
+            result = ops.take(result, samples // denominator, axis=axis)
+            continue
+
+        # Large FP32 pixel positions can lose the small fractional part.
+        position = ops.clip(samples - center, 0, (source - 1) * denominator)
+        lower = position // denominator
+        upper = ops.minimum(lower + 1, source - 1)
+        remainder = position % denominator
+        weight_shape = [1] * len(scores.shape)
+        weight_shape[axis] = target
+        left_weight, right_weight = (
+            ops.reshape(ops.cast(numerator, "float32") / denominator, weight_shape)
+            for numerator in (denominator - remainder, remainder)
+        )
+        left = ops.take(result, lower, axis=axis)
+        right = ops.take(result, upper, axis=axis)
+        result = left * left_weight + right * right_weight
+    return result
+
+
+def resize_export_scores(
+    scores: np.ndarray, shape: tuple[int, ...], *, coarse_axis: int | None = None
+) -> np.ndarray:
+    """Resize channel-last inference scores for source-space export."""
+    if scores.shape[:-1] == shape:
+        return scores
+    with keras.device("cpu"):
+        try:
+            resized = resize_score_grid(
+                ops.convert_to_tensor(scores, dtype="float32"), shape, coarse_axis=coarse_axis
+            )
+        except OverflowError:
+            # Preserve support for unusually large axes without requiring JAX int64.
+            return resize_spatial(scores, shape, coarse_axis=coarse_axis)
+        return ops.convert_to_numpy(resized)
 
 
 def resize_array(

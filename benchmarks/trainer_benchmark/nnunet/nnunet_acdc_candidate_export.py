@@ -1,4 +1,4 @@
-"""Evaluate the integer-grid resize in complete source-space ACDC exports."""
+"""Verify the production export grid against upstream and the prior grid."""
 
 import argparse
 import json
@@ -8,24 +8,19 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_logit_precision import (
-    integer_grid_candidate,
-    read_case,
-)
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_logit_precision import read_case
 from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_export
 from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import write_json
 
 
 def run(archive_path: Path, scratch: Path, output: Path, atol: float) -> None:
-    """Compare the production and prototype exports on the same held-out fold."""
+    """Compare production and the prior export on the same held-out fold."""
     import keras
 
     from medicai.trainers.nnunet.inference import predictor
+    from medicai.trainers.nnunet.transforms.spatial.resampling import resize_spatial
 
     scratch.mkdir(parents=True, exist_ok=True)
-
-    def resize(values, shape, *, coarse_axis=None):
-        return integer_grid_candidate(values, tuple(shape), coarse_axis)
 
     report = {"atol": atol, "backend": keras.config.backend(), "cases": {}}
     try:
@@ -52,25 +47,25 @@ def run(archive_path: Path, scratch: Path, output: Path, atol: float) -> None:
                     reference = root / "reference.nii.gz"
                     reference.write_bytes(reference_bytes)
                     args = (logits, properties, reference, plans, dataset, configuration)
-                    baseline = compare_export(*args, root / "production", probability_atol=atol)
-                    with patch.object(predictor, "resize_spatial", resize):
-                        candidate = compare_export(*args, root / "candidate", probability_atol=atol)
+                    production = compare_export(*args, root / "production", probability_atol=atol)
+                    with patch.object(predictor, "resize_export_scores", resize_spatial):
+                        legacy = compare_export(*args, root / "legacy", probability_atol=atol)
                 report["cases"][case] = {
                     "planned_shape": list(logits.shape[1:]),
                     "pre_resampling_shape": properties[
                         "shape_after_cropping_and_before_resampling"
                     ],
                     "spacing_dhw": properties["spacing"],
-                    "production": baseline,
-                    "candidate": candidate,
+                    "production": production,
+                    "legacy": legacy,
                 }
                 write_json(output, report)
-        report["candidate_passed"] = all(
-            row["candidate"]["matches"] for row in report["cases"].values()
-        )
+        report["legacy_passed"] = all(row["legacy"]["matches"] for row in report["cases"].values())
         report["production_passed"] = all(
             row["production"]["matches"] for row in report["cases"].values()
         )
+        if not report["production_passed"]:
+            raise RuntimeError("Production export differs from upstream; see the saved report.")
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
         raise

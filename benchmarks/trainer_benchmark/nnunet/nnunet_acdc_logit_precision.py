@@ -69,44 +69,6 @@ def compare_scores(
     }
 
 
-def integer_grid_candidate(
-    values: np.ndarray, shape: tuple[int, ...], coarse_axis: int | None
-) -> np.ndarray:
-    """Prototype Keras-only linear interpolation with exact coordinate fractions."""
-    import keras
-    from keras import ops
-
-    with keras.device("cpu"):
-        result = ops.convert_to_tensor(values, dtype="float32")
-        for axis, size in enumerate(shape):
-            source = result.shape[axis]
-            if source == size:
-                continue
-            denominator = 2 * size
-            if max(denominator, (source - 1) * denominator, (2 * size - 1) * source) > (
-                np.iinfo(np.int32).max
-            ):
-                raise ValueError("Prototype requires an int32-safe axis grid.")
-            center = (2 * ops.arange(size, dtype="int32") + 1) * source
-            if axis == coarse_axis:
-                result = ops.take(result, center // denominator, axis=axis)
-                continue
-            # Avoid losing the fractional part by forming large FP32 positions.
-            position = ops.clip(center - size, 0, (source - 1) * denominator)
-            lower = position // denominator
-            upper = ops.minimum(lower + 1, source - 1)
-            dims = [1] * result.ndim
-            dims[axis] = size
-            remainder = position % denominator
-            left_weight, right_weight = (
-                ops.reshape(ops.cast(numerator, "float32") / denominator, dims)
-                for numerator in (denominator - remainder, remainder)
-            )
-            left, right = (ops.take(result, indices, axis=axis) for indices in (lower, upper))
-            result = left * left_weight + right * right_weight
-        return ops.convert_to_numpy(result)
-
-
 def run(args: argparse.Namespace) -> None:
     """Run the native reference or compare it against the production JAX export math."""
     args.work.mkdir(parents=True, exist_ok=True)
@@ -126,6 +88,7 @@ def run(args: argparse.Namespace) -> None:
             import keras
 
             from medicai.trainers.nnunet.transforms.spatial.resampling import (
+                resize_export_scores,
                 resize_spatial,
                 select_coarse_axis,
             )
@@ -146,9 +109,9 @@ def run(args: argparse.Namespace) -> None:
                 continue
             axis = select_coarse_axis(config_spacing, spacing)
             values = np.moveaxis(logits, 0, -1)
-            candidate = resize_spatial(values, shape, coarse_axis=axis)
+            legacy = resize_spatial(values, shape, coarse_axis=axis)
             oracle = reference_resize(values, shape, axis)
-            integer_grid = integer_grid_candidate(values, shape, axis)
+            production = resize_export_scores(values, shape, coarse_axis=axis)
             with np.load(path, allow_pickle=False) as data:
                 upstream = np.moveaxis(data["resized"], 0, -1)
                 probs = np.moveaxis(data["probabilities"], 0, -1)
@@ -156,10 +119,11 @@ def run(args: argparse.Namespace) -> None:
                 "separate_axis": axis,
                 "input_shape": list(values.shape[:3]),
                 "output_shape": list(shape),
-                **compare_scores(upstream, candidate, probs, args.atol),
+                "legacy_grid": compare_scores(upstream, legacy, probs, args.atol),
+                "production_grid": compare_scores(upstream, production, probs, args.atol),
                 "upstream_vs_fp64_grid": float(np.max(np.abs(upstream - oracle))),
-                "medicai_vs_fp64_grid": float(np.max(np.abs(candidate - oracle))),
-                "integer_grid_prototype": compare_scores(upstream, integer_grid, probs, args.atol),
+                "legacy_vs_fp64_grid": float(np.max(np.abs(legacy - oracle))),
+                "production_vs_fp64_grid": float(np.max(np.abs(production - oracle))),
             }
         if args.engine == "medicai":
             save_json(args.output, {"probability_atol": args.atol, "cases": results})
