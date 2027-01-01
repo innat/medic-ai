@@ -479,6 +479,22 @@ class nnUNetTrainer:
     def _compile_model(self):
         """Compile the Keras model using resolved components."""
         default_loss, default_loss_weights = self.create_loss()
+        if (
+            type(self.model) is UNet
+            and self.model.output_activation == "softmax"
+            and canonical_task_type(self.task_type) == "multi_class"
+            and not self.plan.target_class_ids
+            and self.custom_loss_fn is None
+            and "loss" not in self.compile_kwargs
+            and type(self).create_loss is nnUNetTrainer.create_loss
+        ):
+            # Custom losses, including recipes that compose create_loss(), keep probabilities.
+            default_loss = keras.tree.map_structure(
+                lambda loss: nnUNetDiceCELoss.from_config(
+                    {**loss.get_config(), "from_logits": True}
+                ),
+                default_loss,
+            )
         default_metrics = self.create_metrics()
         compile_args = {
             "optimizer": self._default_optimizer(),

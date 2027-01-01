@@ -53,7 +53,8 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
-- [ ] Wire stable logits-based cross-entropy into the default multiclass trainer without changing custom loss or inference probability contracts. Run a controlled held-out ACDC comparison before signing off quality.
+- [x] Use logits-based cross-entropy for the built-in multiclass U-Net and default training objective. Keep custom loss inputs, metric probabilities, weight layout, and inference outputs unchanged.
+- [ ] Verify held-out ACDC quality in a controlled comparison with the former clipped CE path, holding the starting weights, cache, split, and training budget fixed.
 - [x] Test logits-based CE in two matched full-network ACDC updates in FP32 and mixed precision. FP32 raw-gradient error fell from 0.539%/0.400% to 0.0734%/0.0485%; AMP retained about 1% error. No updates were skipped, and the benchmark preserved probability outputs.
 - [x] Isolate the shared-logit ACDC loss discrepancy. The CE floor affected 731 full-resolution voxel occurrences across two batches. Changing only CE to use logits reduced the compound logit-gradient error from 0.72% and 0.65% to below `8e-8` relative L2.
 - [x] Replay two real ACDC batches through both full networks in FP32 from shared weights. The first forward pass differed by at most `5.48e-5`; raw gradients differed by 0.54% in relative L2 before the first update. This is a diagnostic result, not a parity sign-off.

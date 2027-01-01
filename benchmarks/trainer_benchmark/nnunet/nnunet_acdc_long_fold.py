@@ -64,18 +64,31 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
         PerFoldFactory,
         TaskSpec,
         nnUNetPipeline,
+        nnUNetTrainer,
     )
     from medicai.trainers.nnunet import pipeline as pipeline_module
     from medicai.trainers.nnunet.training.checkpoints import read_backup_epoch
     from medicai.trainers.nnunet.utils.config import nnUNetPlan
 
     uninterrupted = args.stage == "medicai"
+    ce_mode = getattr(args, "ce_mode", None)
+
+    class ClippedCETrainer(nnUNetTrainer):
+        """Keep the old probability-based CE for the held-out control arm."""
+
+        def create_loss(self):
+            return super().create_loss()
 
     class InterruptedFit(RuntimeError):
         """Stop after the selected epoch has been backed up."""
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
+            if ce_mode:
+                actual_logits = self.model.loss["final"].from_logits
+                if actual_logits != (ce_mode == "logits"):
+                    raise RuntimeError("The A/B arm compiled the wrong default loss.")
+                report["initial_state"] = _training_state(self.model)
             if previous:
                 if _training_state(self.model) != previous["saved_state"]:
                     raise RuntimeError("Resumed model or optimizer state differs from the backup.")
@@ -115,7 +128,12 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     previous = (
         json.loads(args.started.read_text(encoding="utf-8")) if args.stage == "resume" else None
     )
-    pipeline = nnUNetPipeline(input_path=args.work)
+    pipeline = nnUNetPipeline(
+        input_path=args.work,
+        output_path=args.work / f"outputs_{ce_mode}" if ce_mode else None,
+        trainer=ClippedCETrainer if ce_mode == "clipped" else nnUNetTrainer,
+    )
+    report["ce_mode"] = ce_mode
     report.update(runtime=keras.__version__, epochs=[], memory={})
     if not previous:
         DatasetManifest(
@@ -187,7 +205,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
         raise RuntimeError("Resume did not restore the saved optimizer state.")
     verify_epoch_updates(rows, args.epochs, args.steps)
     report["warm_epoch_seconds"] = median(row["seconds"] for row in rows if not row["cold"])
-    prediction = args.work / "predictions"
+    prediction = args.work / (f"predictions_{ce_mode}" if ce_mode else "predictions")
     start = perf_counter()
     pipeline.evaluate(fold=0, output_path=prediction, tta=[])
     report["predict_and_evaluate_seconds"] = perf_counter() - start
@@ -254,6 +272,7 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--val-steps", type=int, default=8)
     parser.add_argument("--interrupt-after", type=int, default=3)
+    parser.add_argument("--ce-mode", choices=("clipped", "logits"))
     args = parser.parse_args()
     if min(args.steps, args.val_steps) < 1 or args.epochs < 2:
         parser.error("Use positive step counts and at least two epochs.")
@@ -261,6 +280,8 @@ def main() -> None:
         parser.error("Interrupted runs require at least two epochs in each process.")
     if args.stage == "resume" and args.started is None:
         parser.error("Resume requires --started.")
+    if args.ce_mode and args.stage != "medicai":
+        parser.error("--ce-mode is only used for the uninterrupted MedicAI A/B.")
     run(args)
 
 

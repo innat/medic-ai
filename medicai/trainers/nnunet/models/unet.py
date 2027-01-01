@@ -1,7 +1,11 @@
+from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import keras
 
+from ..training.objectives import nnUNetDiceCELoss
 from .blocks import (
     ConvNormAct,
     DoubleConvBlock,
@@ -10,6 +14,8 @@ from .blocks import (
     UpBlock,
 )
 from .residual_blocks import ResidualStage
+
+_LOGITS_FOR_LOSS: ContextVar[Any] = ContextVar("nnunet_logits_for_loss", default=None)
 
 
 @keras.saving.register_keras_serializable(package="medicai_nnunet")
@@ -224,10 +230,11 @@ class UNet(keras.Model):
         if return_logits:
             return self.seg_heads[-1](x, training=training, return_logits=True)
 
-        # Segmentation heads on decoder outputs
+        # Use unactivated heads only within the built-in logits loss's train/test steps.
+        all_logits = _LOGITS_FOR_LOSS.get() is self
         seg_outputs = []
         for i, head in enumerate(self.seg_heads):
-            out = head(decoder_outputs[i], training=training)
+            out = head(decoder_outputs[i], training=training, return_logits=all_logits)
             seg_outputs.append(out)
 
         # Full resolution is LAST decoder output (index -1)
@@ -237,6 +244,39 @@ class UNet(keras.Model):
                 outputs[f"aux_{i}"] = output
             return outputs
         return seg_outputs[-1]
+
+    @contextmanager
+    def _loss_outputs(self):
+        loss = self.loss
+        heads = tuple(loss.values()) if isinstance(loss, Mapping) else (loss,)
+        use_logits = heads and all(
+            type(head) is nnUNetDiceCELoss and head.from_logits for head in heads
+        )
+        # Keras owns differentiation and JIT. The scope selects the output representation
+        # when its train/test step calls (or traces) this model, without a second forward.
+        token = _LOGITS_FOR_LOSS.set(self if use_logits else None)
+        try:
+            yield
+        finally:
+            _LOGITS_FOR_LOSS.reset(token)
+
+    def train_step(self, *args: Any, **kwargs: Any) -> Any:
+        """Run the native Keras train step with the compiled loss's output format."""
+        with self._loss_outputs():
+            return super().train_step(*args, **kwargs)
+
+    def test_step(self, *args: Any, **kwargs: Any) -> Any:
+        """Use the same loss input format for Keras validation and training."""
+        with self._loss_outputs():
+            return super().test_step(*args, **kwargs)
+
+    def compute_metrics(
+        self, x: Any, y: Any, y_pred: Any, sample_weight: Any = None
+    ) -> dict[str, Any]:
+        """Keep probability inputs for built-in and custom Keras metrics."""
+        if _LOGITS_FOR_LOSS.get() is self:
+            y_pred = keras.tree.map_structure(lambda z: keras.ops.softmax(z, axis=-1), y_pred)
+        return super().compute_metrics(x, y, y_pred, sample_weight)
 
     def predict_logits(self, inputs: Any) -> Any:
         """Return the unactivated full-resolution head for a channel-last patch batch.

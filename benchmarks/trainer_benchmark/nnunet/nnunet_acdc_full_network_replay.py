@@ -331,7 +331,11 @@ def run_medicai(args: argparse.Namespace, manifest: dict) -> dict:
     recorder = RecordingSGD.from_config(base_optimizer.get_config())
     use_amp = args.precision == "mixed_float16"
     optimizer = keras.optimizers.LossScaleOptimizer(recorder) if use_amp else recorder
-    losses = trainer.losses
+    # Preserve the original clipped-CE control even when the library default uses logits.
+    losses = {
+        name: type(loss).from_config({**loss.get_config(), "from_logits": False})
+        for name, loss in trainer.losses.items()
+    }
     training_model = model
     if args.objective == "logits":
         # Share the native network's variables, but expose logits only to this training probe.

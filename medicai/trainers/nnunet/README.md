@@ -950,12 +950,14 @@ valid background. Region Dice includes every named region. Region BCE averages
 over entries when there are no ignore IDs, and sums channel contributions per
 valid voxel when a validity channel is present, as upstream does.
 
-MedicAI retains the one-channel sigmoid for binary training and reports
-`1 - Dice` plus cross-entropy on probabilities. This is not bit-for-bit the
-upstream logits loss. Explicit multiclass `target_class_ids` selections retain
-their existing MedicAI objective, and `compile(loss=...)` still replaces the
-trainer default. Older interrupted runs using different objectives require a
-fresh run directory; the preprocessing cache and inference weights are unchanged.
+For the built-in multiclass U-Net and default loss, training and validation
+compute cross-entropy directly from FP32 logits, so very small true-class
+probabilities still contribute a gradient. Dice, metrics, and predictions
+continue to use probabilities. Binary and region-based training, explicit
+multiclass `target_class_ids`, custom models or loss hooks, and
+`compile(loss=...)` retain their probability-based contracts. A run interrupted
+under a different objective requires a fresh output directory; existing caches
+and inference weights remain reusable.
 
 Built-in Keras optimizers, losses, metrics, and callbacks are recreated for
 each fold when Keras serialization supports them. For an unregistered or

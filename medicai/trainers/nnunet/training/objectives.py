@@ -11,10 +11,12 @@ from keras import ops
 class nnUNetDiceCELoss(keras.losses.Loss):
     """Soft Dice and cross-entropy with nnU-Net's configuration reductions.
 
-    Predictions are channel-last 2D or 3D probabilities. Binary and multiclass
-    targets contain sparse class IDs; region targets contain one channel per
-    region, with trailing validity when ignore IDs are configured. Dice uses
-    ``1 - Dice`` rather than upstream's ``-Dice`` to keep the loss nonnegative.
+    Predictions have shape ``(B, H, W, C)`` or ``(B, D, H, W, C)`` and are
+    probabilities, or raw multiclass logits when ``from_logits=True``. Binary
+    and multiclass targets contain sparse class IDs; region targets have one
+    channel per region, plus trailing validity when ignore IDs are configured.
+    Dice uses ``1 - Dice`` rather than upstream's ``-Dice`` to keep the loss
+    nonnegative.
     """
 
     def __init__(
@@ -26,12 +28,16 @@ class nnUNetDiceCELoss(keras.losses.Loss):
         reduction: str = "sum_over_batch_size",
         name: str | None = None,
         dtype: str | None = None,
+        from_logits: bool = False,
     ) -> None:
         super().__init__(name=name, reduction=reduction, dtype=dtype)
         self.task_type = task_type
         self.num_classes = num_classes
         self.batch_dice = batch_dice
         self.ignore_class_ids = tuple(ignore_class_ids)
+        if from_logits and task_type != "multi_class":
+            raise ValueError("from_logits is supported only for multiclass nnU-Net loss.")
+        self.from_logits = from_logits
 
     def _targets(self, y_true: Any, y_pred: Any) -> tuple[Any, Any]:
         if self.task_type == "region_based":
@@ -59,6 +65,9 @@ class nnUNetDiceCELoss(keras.losses.Loss):
         y_pred = ops.cast(y_pred, "float32")
         targets, valid = self._targets(y_true, y_pred)
         targets = ops.where(valid, ops.cast(targets, "float32"), 0.0)
+        if self.from_logits:
+            logits = ops.where(valid, y_pred, 0.0)
+            y_pred = ops.softmax(logits, axis=-1)
         predictions = ops.where(valid, y_pred, 0.0)
         categorical = self.task_type == "multi_class"
 
@@ -70,7 +79,9 @@ class nnUNetDiceCELoss(keras.losses.Loss):
         dice_loss = 1.0 - ops.mean((2.0 * intersection + 1e-5) / (mass + 1e-5))
 
         epsilon = keras.config.epsilon()
-        if categorical:
+        if self.from_logits:
+            ce = -targets * ops.log_softmax(logits, axis=-1)
+        elif categorical:
             ce = -targets * ops.log(ops.maximum(predictions, epsilon))
         else:
             probabilities = ops.clip(predictions, epsilon, 1.0 - epsilon)
@@ -91,4 +102,5 @@ class nnUNetDiceCELoss(keras.losses.Loss):
             "num_classes": self.num_classes,
             "batch_dice": self.batch_dice,
             "ignore_class_ids": list(self.ignore_class_ids),
+            **({"from_logits": True} if self.from_logits else {}),
         }
