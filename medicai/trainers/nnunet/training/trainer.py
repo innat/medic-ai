@@ -1,7 +1,7 @@
 import copy
 import csv
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,7 @@ from medicai.trainers.nnunet.training.optimizer import nnUNetSGD
 from medicai.trainers.nnunet.training.provenance import require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
 from medicai.trainers.nnunet.training.validation import (
-    ValidationDiceLogger,
+    PatchDiceLogger,
     nnUNetForegroundDice,
 )
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
@@ -45,13 +45,25 @@ class NetworkContext:
 
 
 class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
-    """Show aggregate loss and final-head metrics without changing saved logs."""
+    """Show succinct Dice and loss names without changing saved logs."""
 
     async_safe = True  # Uses the standard Keras progress logger with filtered copies.
 
-    def __init__(self, *, class_dice_keys: Iterable[str] = ()) -> None:
+    def __init__(self, dice_logger: PatchDiceLogger | None = None) -> None:
         super().__init__()
-        self._class_dice_keys = frozenset(class_dice_keys)
+        self._aliases = {}
+        self._validation_monitor = None
+        self._validation_dice_keys = frozenset()
+        if dice_logger is not None:
+            self._aliases = {dice_logger.training_monitor: "dice", dice_logger.monitor: "val_dice"}
+            self._validation_monitor = dice_logger.monitor
+            self._validation_dice_keys = frozenset(dice_logger.columns.values())
+            if dice_logger.metric.task_type == "region_based":
+                brats_names = {"whole_tumor": "wt", "tumor_core": "tc", "enhancing_tumor": "et"}
+                for name in dice_logger.score_names:
+                    if name in brats_names:
+                        for prefix in ("dice_", "val_dice_"):
+                            self._aliases[f"{prefix}{name}"] = f"{prefix}{brats_names[name]}"
 
     def on_train_batch_end(self, batch: int, logs: dict[str, Any] | None = None) -> None:
         """Print batch progress without per-head losses."""
@@ -62,17 +74,19 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
         super().on_epoch_end(epoch, self._display_logs(logs))
 
     def _display_logs(self, logs: dict[str, Any] | None) -> dict[str, Any]:
+        logs = logs or {}
         display = {}
-        for name, value in (logs or {}).items():
-            if name in self._class_dice_keys:
+        for name, value in logs.items():
+            if name in self._validation_dice_keys and self._validation_monitor not in logs:
                 continue
             metric = name.removeprefix("val_")
             head, _, suffix = metric.partition("_")
             if head == "aux" and suffix.partition("_")[0].isdigit():
                 continue
             if metric != "final_loss" and name != "val_foreground_dice_ema":
-                display[name] = value
-        return display
+                alias = self._aliases.get(name, name)
+                display[name if alias in logs else alias] = value
+        return dict(sorted(display.items(), key=lambda item: item[0].startswith("val_")))
 
 
 class TrainingCSVLogger(keras.callbacks.CSVLogger):
@@ -100,7 +114,11 @@ class TrainingCSVLogger(keras.callbacks.CSVLogger):
                 # Keras normally infers these columns if there are no validation keys yet.
                 logs = {
                     **logs,
-                    **{f"val_{name}": "NA" for name in logs if not name.startswith("val_")},
+                    **{
+                        f"val_{name}": "NA"
+                        for name in logs
+                        if not name.startswith("val_") and f"val_{name}" not in logs
+                    },
                 }
             elif self.keys is not None:
                 # An existing numbered CSV keeps its header; History still uses names.
@@ -733,21 +751,24 @@ class nnUNetTrainer:
                 save_every_n_epochs=cfg.save_every_n_epochs,
             ),
         ]
-        dice_columns = {}
+        dice_logger = None
         if (
-            self.val_dataset is not None
-            and isinstance(checkpoint_metric, nnUNetForegroundDice)
+            isinstance(checkpoint_metric, nnUNetForegroundDice)
             and self.custom_metrics is None
             and "metrics" not in self.compile_kwargs
         ):
-            dice_logger = ValidationDiceLogger(
-                checkpoint_metric, monitor_name, task=self._validation_task
+            dice_logger = PatchDiceLogger(
+                checkpoint_metric,
+                monitor_name,
+                task=self._validation_task,
+                include_validation=self.val_dataset is not None,
             )
             internal_callbacks.append(dice_logger)
-            dice_columns = dice_logger.columns
         internal_callbacks.append(
             TrainingCSVLogger(
-                str(self.output_dir / "training_log.csv"), append=resume, dice_columns=dice_columns
+                str(self.output_dir / "training_log.csv"),
+                append=resume,
+                dice_columns=dice_logger.columns if dice_logger is not None else None,
             )
         )
 
@@ -782,7 +803,7 @@ class nnUNetTrainer:
         if verbose != 0 and not any(
             isinstance(callback, keras.callbacks.ProgbarLogger) for callback in callbacks
         ):
-            all_callbacks.append(TrainingProgressLogger(class_dice_keys=dice_columns.values()))
+            all_callbacks.append(TrainingProgressLogger(dice_logger))
 
         # Execute training
         fit_history = self.model.fit(

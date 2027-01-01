@@ -844,19 +844,21 @@ not an average of patch scores or a full-volume evaluation. Ignored voxels,
 background, and classes or regions absent from both predictions and targets
 are excluded. Use `pipeline.evaluate()` for full-volume evaluation.
 
-With the default metric, the history dictionary and `training_log.csv`
-also record `val_dice_<name>` per scored foreground class or region. For
-example, `"RV"` becomes `val_dice_rv` and `"Whole Tumor"` becomes
-`val_dice_whole_tumor`. Names come from the manifest's labels by integer
-ID or regions in their declared order. They are normalized to lowercase
-with underscores. If a name is missing, becomes empty, or collides with
-another key, use `val_dice_class_<id>` or `val_dice_region_<index>` instead.
+With the default metric, history and new `training_log.csv` files also
+record `dice_<name>` and `val_dice_<name>` per foreground class or region.
+For example, `"RV"` becomes `dice_rv` and `"Whole Tumor"` becomes
+`dice_whole_tumor`. Names come from the manifest's `class_names` by raw
+ID or from `regions` in their declared order. Missing, empty, or colliding
+names fall back to `class_<id>` or `region_<index>`. An absent channel or
+skipped validation epoch is recorded as NaN.
 
-An entirely absent channel or a skipped validation epoch is logged as
-NaN. The values reuse the mean's pooled counts and require no additional
-prediction pass. The default progress bar still shows only the aggregate.
-On resume, an existing CSV keeps its header, including any numbered
-columns; the returned history uses the current metric names.
+The default console shows running aggregate `dice` and shows the class or
+region breakdown at epoch end, when both splits' pooled scores are ready.
+For BraTS, the console abbreviates whole tumor, tumor core, and enhancing
+tumor as `dice_wt`, `dice_tc`, and `dice_et` (with `val_` on validation
+scores). These aliases are only for display. There is no additional
+prediction pass or per-batch synchronization. On resume, an existing CSV
+keeps its original header; history still includes the new training scores.
 
 The `best` checkpoint follows `val_foreground_dice_ema`, initialized from the
 first finite score and updated with 90% of the previous value and 10% of the

@@ -10,16 +10,19 @@ from medicai.trainers.nnunet.training.trainer import TrainingCSVLogger, nnUNetTr
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 
 
-def _trainer(tmp_path, n_scales, *, deep_supervision=True):
+def _trainer(tmp_path, n_scales, *, deep_supervision=True, task_type="multi_class"):
     patch = (16, 16)
+    region_based = task_type == "region_based"
+    channels, activation = (3, "sigmoid") if region_based else (2, "softmax")
+    biases = [2.0, 2.0, -2.0] if region_based else [2.0, -2.0]
     config = NetworkConfig(
         spatial_dims=2,
         patch_size=patch,
         n_pooling=n_scales,
-        n_classes=2,
+        n_classes=channels,
         deep_supervision=deep_supervision,
     )
-    plan = nnUNetPlan(task_type="multi_class", network_type="2d", plan_2d=config)
+    plan = nnUNetPlan(task_type=task_type, network_type="2d", plan_2d=config)
     inputs = keras.Input((*patch, 1))
     heads = {}
     features = inputs
@@ -28,11 +31,11 @@ def _trainer(tmp_path, n_scales, *, deep_supervision=True):
             features = keras.layers.AveragePooling2D(pool_size=2)(features)
         name = f"aux_{level - 1}" if level else "final"
         heads[name] = keras.layers.Conv2D(
-            2,
+            channels,
             1,
-            activation="softmax",
+            activation=activation,
             kernel_initializer="zeros",
-            bias_initializer=keras.initializers.Constant([2.0, -2.0]),
+            bias_initializer=keras.initializers.Constant(biases),
             name=name,
         )(features)
     model = keras.Model(inputs, heads if deep_supervision else heads["final"])
@@ -127,7 +130,9 @@ def test_training_progress_keeps_per_head_losses_in_history_and_csv(
         assert not progress
     else:
         assert "loss:" in progress
-        assert "final_foreground_dice:" in progress
+        assert ("final_foreground_dice:" in progress) is full_progress
+        assert (" dice:" in progress) is not full_progress
+        assert (" val_dice:" in progress) is not full_progress
         assert "val_loss:" in progress
 
     with (trainer.output_dir / "training_log.csv").open(newline="", encoding="utf-8") as stream:
@@ -142,7 +147,58 @@ def test_training_progress_keeps_per_head_losses_in_history_and_csv(
     assert history[name][0] == pytest.approx(history["val_final_foreground_dice"][0])
     assert history[name][0] == pytest.approx(observed[name])
     assert history[name][0] == pytest.approx(float(row[name]))
-    assert (f"{name}:" in progress) is full_progress
+    assert (f"{name}:" in progress) is (fit_kwargs.get("verbose") != 0)
+
+
+@pytest.mark.unit
+def test_region_progress_uses_short_names_without_changing_saved_scores(tmp_path, capsys):
+    trainer = _trainer(tmp_path, 2, task_type="region_based")
+    trainer.cfg.n_epochs = trainer.cfg.iters_per_epoch = 1
+    trainer._validation_task = TaskSpec(
+        "region_based",
+        ["MRI"],
+        {"background": 0, "edema": 2, "core": 1, "enhancing": 4},
+        regions={"whole_tumor": [1, 2, 4], "tumor_core": [1, 4], "enhancing_tumor": [4]},
+        regions_class_order=[2, 1, 4],
+    )
+
+    class OneBatch(keras.utils.PyDataset):
+        def __init__(self, channels):
+            super().__init__()
+            self.channels = np.asarray(channels, dtype=np.float32)
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            image = np.ones((1, 16, 16, 1), dtype=np.float32)
+            labels = {
+                name: np.broadcast_to(self.channels, (1, size, size, 3))
+                for name, size in (("final", 16), ("aux_0", 8))
+            }
+            return image, labels
+
+    trainer.train_dataset = OneBatch([1, 0, 0])
+    trainer.val_dataset = OneBatch([1, 1, 1])
+    trainer.compile(jit_compile=False)
+    history = trainer.run(fit_kwargs={"verbose": 2})
+    progress = capsys.readouterr().out
+
+    assert trainer._metric_monitor_name() == "val_final_foreground_dice"
+    assert history["final_foreground_dice"] == pytest.approx([0.5])
+    assert history["val_final_foreground_dice"] == pytest.approx([2 / 3])
+    for name, abbreviation, training, validation in (
+        ("whole_tumor", "wt", 1.0, 1.0),
+        ("tumor_core", "tc", 0.0, 1.0),
+        ("enhancing_tumor", "et", np.nan, 0.0),
+    ):
+        np.testing.assert_allclose(history[f"dice_{name}"], [training])
+        np.testing.assert_allclose(history[f"val_dice_{name}"], [validation])
+        for prefix in ("", "val_"):
+            assert f" {prefix}dice_{abbreviation}:" in progress
+            assert f"{prefix}dice_{abbreviation}" not in history
+    assert " dice:" in progress and " val_dice:" in progress
+    assert "final_foreground_dice:" not in progress
 
 
 @pytest.mark.unit
@@ -179,13 +235,16 @@ def test_validation_class_logs_follow_validation_frequency(tmp_path, custom):
         rows = list(csv.DictReader(stream))
     if custom:
         assert name not in history
+        assert "dice_rv" not in history
         assert all(name not in row for row in rows)
     else:
         assert np.isnan(history[name][0])
         assert history[name][1] == history[monitor][0] == 0.0
         assert rows[0][monitor] == "NA"
         assert float(rows[1][monitor]) == 0.0
+        assert len(history["dice_rv"]) == 2
         np.testing.assert_allclose([float(row[name]) for row in rows], history[name])
+        np.testing.assert_allclose([float(row["dice_rv"]) for row in rows], history["dice_rv"])
 
 
 @pytest.mark.unit

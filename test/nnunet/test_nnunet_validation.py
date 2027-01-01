@@ -9,7 +9,7 @@ import pytest
 
 from medicai.trainers.nnunet import TaskSpec
 from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
-from medicai.trainers.nnunet.training.validation import ValidationDiceLogger
+from medicai.trainers.nnunet.training.validation import PatchDiceLogger
 
 
 def _metric(task_type, channels, *, ignore=(), target=()):
@@ -84,7 +84,7 @@ def test_region_dice_keeps_overlaps_and_masks_invalid_voxels():
 def test_validation_dice_uses_manifest_names_in_selected_id_order():
     metric = _metric("multi_class", 4, target=(3, 1))
     task = TaskSpec("multi_class", ["MRI"], {"background": 0, "LV": 3, "RV": 1, "Myocardium": 2})
-    logger = ValidationDiceLogger(metric, "val_foreground_dice", task=task)
+    logger = PatchDiceLogger(metric, "val_foreground_dice", task=task)
     target = np.array([[[[3], [1]]]], dtype=np.int32)
     score = np.array([[[[0, 0, 0, 1], [1, 0, 0, 0]]]], dtype=np.float32)
     metric.update_state(target, score)
@@ -103,7 +103,7 @@ def test_validation_dice_uses_declared_region_names_and_order():
         regions={"Whole Tumor": [1, 4], "Enhancing-Tumor": [4]},
         regions_class_order=[1, 4],
     )
-    logger = ValidationDiceLogger(metric, "val_foreground_dice", task=task)
+    logger = PatchDiceLogger(metric, "val_foreground_dice", task=task)
     target = np.array([[[[1, 1], [1, 0]]]], dtype=np.int32)
     score = np.array([[[[0.9, 0.1], [0.8, 0.1]]]], dtype=np.float32)
     metric.update_state(target, score)
@@ -124,7 +124,7 @@ def test_validation_dice_falls_back_when_names_normalize_to_collisions():
         ["MRI"],
         {"background": 0, "Left Atrium": 1, "LEFT-atrium": 2, "---": 3, "class_1": 4},
     )
-    logger = ValidationDiceLogger(metric, "val_foreground_dice", task=task)
+    logger = PatchDiceLogger(metric, "val_foreground_dice", task=task)
     logs = {}
     logger.on_epoch_end(0, logs)
     assert list(logs) == [f"val_dice_class_{index}" for index in range(1, 5)]

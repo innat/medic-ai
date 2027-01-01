@@ -144,28 +144,59 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         }
 
 
-class ValidationDiceLogger(keras.callbacks.Callback):
-    """Log the default metric's validation breakdown without updating any state."""
+class PatchDiceLogger(keras.callbacks.Callback):
+    """Log per-class training and validation Dice from the existing pooled counts."""
 
     def __init__(
-        self, metric: nnUNetForegroundDice, monitor: str, *, task: TaskSpec | None = None
+        self,
+        metric: nnUNetForegroundDice,
+        monitor: str,
+        *,
+        task: TaskSpec | None = None,
+        include_validation: bool = True,
     ) -> None:
         super().__init__()
         self.metric = metric
         self.monitor = monitor
-        self.columns = {
-            f"val_dice_{channel}": f"val_dice_{name}"
-            for channel, name in zip(metric.score_channels, metric.score_names(task), strict=True)
-        }
+        self.training_monitor = monitor.removeprefix("val_")
+        self._include_validation = include_validation
+        self.score_names = metric.score_names(task)
+        self.columns = (
+            {
+                f"val_dice_{channel}": f"val_dice_{name}"
+                for channel, name in zip(metric.score_channels, self.score_names, strict=True)
+            }
+            if include_validation
+            else {}
+        )
+        self._training_scores: tuple[float, ...] | None = None
+
+    def _read_scores(self) -> tuple[float, ...]:
+        return tuple(float(score) for score in ops.convert_to_numpy(self.metric.per_class_dice()))
+
+    def on_epoch_begin(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
+        """Discard the last epoch's training snapshot."""
+        self._training_scores = None
+
+    def on_test_begin(self, logs: dict[str, Any] | None = None) -> None:
+        """Capture the training breakdown before Keras resets metrics for validation."""
+        self._training_scores = self._read_scores()
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
-        """Emit one value per foreground channel, or NaN when validation did not run."""
+        """Log both splits; keep validation columns aligned when validation is skipped."""
         if logs is None:
             return
-        scores = (
-            ops.convert_to_numpy(self.metric.per_class_dice())
-            if self.monitor in logs
-            else (float("nan"),) * len(self.columns)
-        )
-        for name, score in zip(self.columns.values(), scores, strict=True):
-            logs.setdefault(name, float(score))
+        if self.training_monitor in logs:
+            scores = self._training_scores
+            if scores is None:
+                scores = self._read_scores()
+            for name, score in zip(self.score_names, scores, strict=True):
+                logs.setdefault(f"dice_{name}", score)
+        if self._include_validation:
+            scores = (
+                self._read_scores()
+                if self.monitor in logs
+                else (float("nan"),) * len(self.score_names)
+            )
+            for name, score in zip(self.columns.values(), scores, strict=True):
+                logs.setdefault(name, score)
