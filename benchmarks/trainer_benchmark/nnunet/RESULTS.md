@@ -339,6 +339,29 @@ candidate on two updates, not mixed-precision parity or held-out quality.
 Next, wire stable CE into the built-in multiclass trainer without altering
 custom loss or inference contracts, then run a controlled held-out A/B.
 
+### ACDC Held-Out Cross-Entropy A/B
+
+Both MedicAI JAX arms completed eight mixed-precision epochs and 512 updates
+on the corrected ACDC fold. The starting model and optimizer digests,
+learning-rate schedules, plans, and ten held-out cases matched. The clipped
+arm reused all 30 preprocessed volumes without rebuilding any. Kaggle marked
+the notebook as an error only after both arms saved their scores: the summary
+treated a cache count as an iterable. The saved reports were checked locally.
+
+| Held-out Dice | Clipped CE | Logits CE |
+| --- | ---: | ---: |
+| RV | 0.000 | 0.000 |
+| Myocardium | 0.164 | 0.270 |
+| LV | 0.673 | 0.697 |
+| Mean foreground | 0.279 | 0.322 |
+
+Myocardium improved in all ten held-out volumes; LV improved in eight.
+Median warm epochs were 49.95 s and 49.92 s, respectively. The fix improved
+this fold but did not close the gap to the earlier upstream result (0.690 mean
+foreground, 0.569 RV). Next, inspect per-class prediction counts and recall,
+especially for RV, under the same frozen validation inputs before another long
+fit. Zero Dice alone does not distinguish no prediction from no overlap.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
