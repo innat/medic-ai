@@ -54,6 +54,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
 - [x] Consolidate periodic `latest` and validation-selected `best` saves in `nnUNetModelCheckpoint`. Keep their triggers independent and preserve checkpoint aliases, the separate Keras recovery callback, and the post-fit `final` save. Verify cadence and all three checkpoint aliases after resume.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
+- [ ] Support `pipeline.fit(fold="all")` for a single refit on every labeled case, with no validation unless explicitly supplied. Verify separate run artifacts, resume, and inference from `final` without a validation-selected `best`. Keep existing fold-ensemble semantics unchanged.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
 - [x] Use logits-based cross-entropy for the built-in multiclass U-Net and default training objective. Keep custom loss inputs, metric probabilities, weight layout, and inference outputs unchanged.
