@@ -55,6 +55,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.
 - [x] Use logits-based cross-entropy for the built-in multiclass U-Net and default training objective. Keep custom loss inputs, metric probabilities, weight layout, and inference outputs unchanged.
+- [ ] Compute CE/BCE directly from logits in the shared `medicai.losses` Dice+CE classes when `from_logits=True`. Keep Dice on probabilities and preserve probability inputs, masking, class selection, and reductions. Verify saturated-logit gradients and mixed precision across supported backends.
 - [x] Compare logits and clipped CE on the same held-out ACDC fold. Mean foreground Dice rose from 0.279 to 0.322; myocardium improved in all ten held-out volumes, but RV stayed at zero.
 - [x] Compare ACDC per-class learning from identical initial weights and frozen validation patches. Both completed 512 updates. MedicAI learned RV later but did not collapse: held-out mean Dice was 0.635 vs. 0.601 upstream, and RV Dice was 0.512 vs. 0.633.
 - [x] Reproduce the ACDC RV failure from the exact v4 MedicAI start. Both engines completed 512 updates but predicted no RV across eight epochs on the same fixed validation patches; held-out mean Dice was 0.332 vs. 0.297 upstream. The failure was not specific to MedicAI.
@@ -80,6 +81,7 @@ coverage does not constitute full upstream parity or release sign-off.
 ### Evaluation, Cascade And Export
 
 - [x] Export held-out predictions, score and select configurations, ensemble folds/configurations, and learn connected-component cleanup from validation results.
+- [x] Keep logit aggregation for built-in windows, TTA, and compatible folds of one configuration. Average aligned probabilities across configurations and saved archives. Decode only after aggregation, without voting over hard labels.
 - [x] Verify the bounded real Lung CT cascade: low-resolution folds, out-of-fold priors, cascade fit, and cache-free prediction on the original NIfTI grid.
 - [x] Restore source-space geometry and verify hard-label decoding against exported probabilities.
 - [x] Verify native-patch Lung CT cascade training and export with batch size 1 and narrower networks on Kaggle (v1).
