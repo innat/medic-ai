@@ -200,6 +200,54 @@ def test_best_checkpoint_smooths_validation_dice_and_recovers_previous_best(tmp_
 
 
 @pytest.mark.unit
+def test_latest_checkpoint_saves_on_default_cadence_independently_of_validation(tmp_path):
+    from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
+
+    best = tmp_path / "best_model.weights.h5"
+    latest = tmp_path / "checkpoint_latest.weights.h5"
+    callback = nnUNetModelCheckpoint(tmp_path, monitor="val_loss", smooth=False, restore=False)
+    callback.set_model(SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch))))
+    callback.on_train_begin()
+    for epoch, logs in ((0, {"val_loss": 0.4}), (48, {})):
+        callback.on_epoch_end(epoch, logs)
+        assert not latest.exists()
+
+    for epoch, logs in ((49, None), (99, {"val_loss": float("nan")})):
+        callback.on_epoch_end(epoch, logs)
+        assert latest.read_text() == str(epoch)
+        assert best.read_text() == "0"
+    assert not (tmp_path / "final_model.weights.h5").exists()
+
+
+@pytest.mark.unit
+def test_resumed_checkpoint_keeps_best_state_and_absolute_latest_cadence(tmp_path):
+    from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
+
+    best = tmp_path / "best_model.weights.h5"
+    latest = tmp_path / "checkpoint_latest.weights.h5"
+    model = SimpleNamespace(save_weights=lambda path: Path(path).write_text(str(epoch)))
+    config = dict(monitor="val_loss", smooth=False, save_every_n_epochs=2)
+    first = nnUNetModelCheckpoint(tmp_path, restore=False, **config)
+    first.set_model(model)
+    first.on_train_begin()
+    for epoch, logs in ((0, {"val_loss": 0.4}), (1, {})):
+        first.on_epoch_end(epoch, logs)
+    assert best.read_text() == "0"
+    assert latest.read_text() == "1"
+
+    resumed = nnUNetModelCheckpoint(tmp_path, restore=True, **config)
+    resumed.set_model(model)
+    resumed.on_train_begin()
+    epoch = 2
+    resumed.on_epoch_end(epoch, {"val_loss": 0.6})
+    assert best.read_text() == "0"
+    assert latest.read_text() == "1"
+    epoch = 3
+    resumed.on_epoch_end(epoch, {"val_loss": 0.3})
+    assert best.read_text() == latest.read_text() == "3"
+
+
+@pytest.mark.unit
 def test_loss_fallback_minimizes_validation_loss_and_skips_missing_validation(tmp_path):
     from medicai.trainers.nnunet.training.checkpoints import nnUNetModelCheckpoint
 

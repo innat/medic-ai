@@ -1,4 +1,4 @@
-"""Epoch recovery and selection of the best fold checkpoint."""
+"""Fold checkpoints and epoch-boundary recovery helpers."""
 
 import json
 import math
@@ -25,15 +25,37 @@ def read_backup_epoch(directory: Path, n_epochs: int) -> int:
 
 
 class nnUNetModelCheckpoint(keras.callbacks.Callback):
-    """Track smoothed patch Dice, or a user's validation monitor."""
+    """Save periodic fold weights and track the best validation checkpoint.
 
-    def __init__(self, directory: Path, *, monitor: str, smooth: bool, restore: bool) -> None:
+    Periodic saves use the completed epoch number and do not require validation.
+    Best saves use the selected monitor and may smooth foreground Dice.
+    Keras ``BackupAndRestore`` owns automatic training recovery.
+
+    Args:
+        directory: Existing output directory for one configuration and fold.
+        monitor: Validation log key used to select the best weights.
+        smooth: Apply exponential smoothing before comparing validation scores.
+        restore: Restore the best-score state for a genuine training resume.
+        save_every_n_epochs: Save latest weights at this completed-epoch interval.
+    """
+
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        monitor: str,
+        smooth: bool,
+        restore: bool,
+        save_every_n_epochs: int = 50,
+    ) -> None:
         super().__init__()
         self.weights_path = directory / "best_model.weights.h5"
+        self.latest_path = directory / "checkpoint_latest.weights.h5"
         self.state_path = directory / "best_checkpoint.json"
         self.monitor = monitor
         self.smooth = smooth
         self.restore = restore
+        self.save_every_n_epochs = save_every_n_epochs
         self.ema = None
         self.best = None
         self.last_epoch = -1
@@ -51,7 +73,15 @@ class nnUNetModelCheckpoint(keras.callbacks.Callback):
             self._save_state()
 
     def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
-        """Update selection before the recovery callback commits the epoch."""
+        """Apply both save policies before the recovery callback commits the epoch."""
+        self._save_latest_if_due(epoch)
+        self._save_best_if_improved(epoch, logs)
+
+    def _save_latest_if_due(self, epoch: int) -> None:
+        if (epoch + 1) % self.save_every_n_epochs == 0:
+            self.model.save_weights(str(self.latest_path))
+
+    def _save_best_if_improved(self, epoch: int, logs: dict[str, Any] | None) -> None:
         if logs is None or self.monitor not in logs:
             return
         score = float(logs[self.monitor])

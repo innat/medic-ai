@@ -51,7 +51,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [x] Compare held-out Heart Dice and source-space exports after six matched epochs. Native vs. eligible-stage shuffle mean Dice was 0.8469 vs. 0.8589 on two cases; warm epochs took 65.32 s vs. 43.82 s. This does not generalize the production default.
 - [ ] Verify epoch-varying deterministic validation patches and explicit saved-fold seed handling.
 - [ ] Clarify recovery opt-in and measure checkpoint I/O before revisiting backup defaults.
-- [ ] Consolidate periodic `latest` and validation-selected `best` saves in `nnUNetModelCheckpoint`. Keep their triggers independent and preserve checkpoint aliases, the separate Keras recovery callback, and the post-fit `final` save.
+- [x] Consolidate periodic `latest` and validation-selected `best` saves in `nnUNetModelCheckpoint`. Keep their triggers independent and preserve checkpoint aliases, the separate Keras recovery callback, and the post-fit `final` save. Verify cadence and all three checkpoint aliases after resume.
 - [x] Support Keras-style compile and fit, trainer extension hooks, independent fold state, and default or user-defined cross-validation splits.
 - [x] Verify checkpoint reload and interrupted-training recovery on isotropic BraTS and thick-slice prostate MRI.
 - [x] Verify mixed-precision fresh-process recovery on a paired eight-epoch ACDC 3D fold. The resume restored model and optimizer state exactly and reused all 30 cached volumes.

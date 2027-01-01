@@ -375,7 +375,7 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
         monkeypatch.setattr(
             pipeline_module,
             "TrainingConfig",
-            partial(pipeline_module.TrainingConfig, save_every_n_epochs=1),
+            partial(pipeline_module.TrainingConfig, save_every_n_epochs=2),
         )
     open_pipeline, _, cv = _fixture_pipeline(tmp_path, "binary", "2d", monkeypatch, factory)
     pipeline = open_pipeline()
@@ -393,6 +393,8 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
     assert before["epochs"] == [0]
     assert int(before["optimizer"][0]) == 2
     state_path = backups[0].parent / "best_checkpoint.json"
+    assert not state_path.with_name("checkpoint_latest.weights.h5").exists()
+    assert not state_path.with_name("final_model.weights.h5").exists()
     previous_best = json.loads(state_path.read_text())
     assert previous_best["epoch"] == 0
     assert previous_best["ema"] == previous_best["best"]

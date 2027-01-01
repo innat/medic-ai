@@ -858,6 +858,11 @@ If you replace the default metrics in `compile()`, the first metric on the
 final output is maximized without smoothing. With no final-output metric,
 the total validation loss is minimized instead.
 
+The `latest` checkpoint is a separate weights snapshot saved every 50
+completed epochs by default, even if validation was skipped. The `final`
+checkpoint is written after `fit()` returns successfully. These checkpoint
+aliases do not control automatic resume, which uses Keras's training backup.
+
 ## Workflow C: Resume Interrupted Training
 
 The current plain U-Net uses convolution biases, affine instance normalization,

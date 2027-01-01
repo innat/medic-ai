@@ -44,19 +44,6 @@ class NetworkContext:
     jax_shuffle_upsampling: bool = False
 
 
-class EpochCheckpoint(keras.callbacks.Callback):
-    """Save weights at a fixed epoch interval (not a batch interval)."""
-
-    def __init__(self, filepath, every_n_epochs):
-        super().__init__()
-        self.filepath = str(filepath)
-        self.every_n_epochs = every_n_epochs
-
-    def on_epoch_end(self, epoch, logs=None):
-        if (epoch + 1) % self.every_n_epochs == 0:
-            self.model.save_weights(self.filepath)
-
-
 class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
     """Show aggregate loss and final-head metrics without changing saved logs."""
 
@@ -743,10 +730,7 @@ class nnUNetTrainer:
                 monitor=monitor_name,
                 smooth=isinstance(checkpoint_metric, nnUNetForegroundDice),
                 restore=resume and has_backup,
-            ),
-            EpochCheckpoint(
-                filepath=self.output_dir / "checkpoint_latest.weights.h5",
-                every_n_epochs=cfg.save_every_n_epochs,
+                save_every_n_epochs=cfg.save_every_n_epochs,
             ),
         ]
         dice_columns = {}
