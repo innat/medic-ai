@@ -314,14 +314,14 @@ def stage_cohort(
     if not upstream_cases:
         suffix = ".nii.gz" if cases[0].image_paths[0].endswith(".nii.gz") else ".nii"
         upstream_cases = {c.id: {"images": c.image_paths, "label": c.label} for c in cases}
-    labels = dict(task.labels)
+    labels = dict(task.class_names)
     if task.regions:
         labels = {"background": 0, **task.regions}
     if task.ignore_class_ids:
         labels["ignore"] = task.ignore_class_ids[0]
     dataset = {
         "dataset": upstream_cases,
-        "channel_names": dict(enumerate(task.modalities)),
+        "channel_names": dict(enumerate(task.channel_names)),
         "numTraining": len(cases),
         "labels": labels,
         "file_ending": suffix,

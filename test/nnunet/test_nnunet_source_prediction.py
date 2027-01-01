@@ -83,8 +83,8 @@ def nifti_case(tmp_path):
 
     task = TaskSpec(
         task_type="region_based",
-        modalities=["T1", "T2"],
-        labels={"background": 0, "core": 1, "edema": 2, "enhancing": 4},
+        channel_names=["T1", "T2"],
+        class_names={"background": 0, "core": 1, "edema": 2, "enhancing": 4},
         regions={"whole": [1, 2, 4], "core": [1, 4], "enhancing": [4]},
         regions_class_order=[2, 1, 4],
     )
@@ -336,7 +336,7 @@ def test_all_available_folds_only_discovers_requested_checkpoints(tmp_path):
 def test_export_categorical_predictions_in_source_order(
     tmp_path, task_type, scores, labels, background
 ):
-    task = TaskSpec(task_type=task_type, modalities=["T1"], labels=labels)
+    task = TaskSpec(task_type=task_type, channel_names=["T1"], class_names=labels)
     reference = tmp_path / "reference.nii.gz"
     affine = np.eye(4)
     nib.save(nib.Nifti1Image(np.zeros((6, 5, 4), dtype=np.float32), affine), reference)

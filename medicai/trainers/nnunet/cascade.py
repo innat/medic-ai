@@ -127,7 +127,7 @@ def prepare_cascade(
         "dataset": manifest.name,
         "source_configuration": _LOWRES,
         "target_configuration": _FULLRES,
-        "foreground_labels": sorted(set(manifest.task.labels.values()) - {0}),
+        "foreground_labels": sorted(set(manifest.task.class_names.values()) - {0}),
         "contract": contract,
         "checkpoint": checkpoint,
         "tta": list(tta),

@@ -14,8 +14,8 @@ from medicai.trainers.nnunet.utils.io import normalize_layout_and_spacing
 def _task(task_type="multi_class"):
     return TaskSpec(
         task_type=task_type,
-        modalities=["image"],
-        labels={"background": 0, "foreground": 1},
+        channel_names=["image"],
+        class_names={"background": 0, "foreground": 1},
     )
 
 
@@ -34,7 +34,7 @@ def test_typed_manifest_adapts_to_existing_pipeline_contract():
     manifest = DatasetManifest(task=_task(), cases=[_case()])
 
     assert manifest.task_type == "multi_class"
-    assert manifest.modalities == ["image"]
+    assert manifest.channel_names == ["image"]
     assert manifest.items[0].images == ["case.npy"]
     assert manifest.items[0].label == "mask.npy"
     assert manifest.items[0].image_layout == "DHWC"
@@ -65,8 +65,8 @@ def test_case_record_uses_single_image_field_for_one_modality():
 def test_case_record_image_list_follows_task_modality_order():
     task = TaskSpec(
         task_type="multi_class",
-        modalities=["FLAIR", "T1", "T1CE"],
-        labels={"background": 0, "tumor": 1},
+        channel_names=["FLAIR", "T1", "T1CE"],
+        class_names={"background": 0, "tumor": 1},
     )
     case = CaseRecord(
         id="case_001",
@@ -124,6 +124,66 @@ def test_typed_manifest_json_roundtrip(tmp_path):
 
     assert loaded.task.to_dict() == manifest.task.to_dict()
     assert loaded.cases[0].to_dict() == manifest.cases[0].to_dict()
+
+
+def test_manifest_serializes_channel_order_and_explicit_class_ids(tmp_path):
+    channels = ["FLAIR", "T1"]
+    classes = {"background": 0, "core": 1, "enhancing": 4}
+    manifest = DatasetManifest(
+        task=TaskSpec(
+            task_type="region_based",
+            channel_names=channels,
+            class_names=classes,
+            regions={"whole_tumor": [1, 4], "enhancing": [4]},
+            regions_class_order=[1, 4],
+        ),
+        cases=[
+            CaseRecord(
+                "case_001",
+                image={"T1": "t1.nii.gz", "FLAIR": "flair.nii.gz"},
+                label="mask.nii.gz",
+            )
+        ],
+    )
+
+    path = tmp_path / "manifest.json"
+    manifest.to_json(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["task"]["channel_names"] == channels
+    assert payload["task"]["class_names"] == classes
+    assert not {"modalities", "labels"} & payload["task"].keys()
+
+    restored = DatasetManifest.from_json(path)
+    assert restored.channel_names == channels
+    assert restored.class_names == classes
+    assert restored.items[0].images == ["flair.nii.gz", "t1.nii.gz"]
+
+
+@pytest.mark.parametrize("class_id", [1.5, "1", True])
+def test_class_names_require_integer_ids(class_id):
+    with pytest.raises(ValueError, match="integer IDs"):
+        TaskSpec("binary", ["image"], {"background": 0, "foreground": class_id})
+
+
+def test_class_names_require_an_explicit_mapping():
+    with pytest.raises(TypeError, match="class_names.*mapping"):
+        TaskSpec("binary", ["image"], ["background", "foreground"])
+
+
+@pytest.mark.parametrize("channels", ["CT", {"0": "CT"}, {"CT", "T1"}])
+def test_channel_names_require_an_ordered_sequence(channels):
+    with pytest.raises(TypeError, match="channel_names.*ordered sequence"):
+        TaskSpec("binary", channels, {"background": 0, "foreground": 1})
+
+
+@pytest.mark.parametrize(
+    "old_name,new_name", [("modalities", "channel_names"), ("labels", "class_names")]
+)
+def test_typed_manifest_rejects_old_task_keys(old_name, new_name):
+    task = _task().to_dict()
+    task[old_name] = task.pop(new_name)
+    with pytest.raises(TypeError, match=old_name):
+        DatasetManifest(task=task, cases=[_case()])
 
 
 def test_typed_manifest_preserves_dataset_input_layout(tmp_path):
@@ -281,7 +341,7 @@ def test_region_based_task_accepts_sparse_categorical_label_ids():
         regions_class_order=[2, 1, 4],
     )
 
-    assert task.labels["enhancing_tumor"] == 4
+    assert task.class_names["enhancing_tumor"] == 4
     assert task.regions["whole_tumor"] == [1, 2, 4]
 
 

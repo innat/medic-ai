@@ -108,7 +108,7 @@ def _fixture_pipeline(
     labels = {"background": 0, "object": 1}
     if task_type == "multi_class":
         labels["another_object"] = 2
-    task = TaskSpec(task_type=task_type, modalities=["T1"], labels=labels)
+    task = TaskSpec(task_type=task_type, channel_names=["T1"], class_names=labels)
     rng = np.random.default_rng(13)
     cases = []
     for case_index in range(3):

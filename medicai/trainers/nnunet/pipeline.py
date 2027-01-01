@@ -301,7 +301,7 @@ class nnUNetPipeline:
         self._analyzed_fingerprint = None
         errors = []
         warnings = []
-        declared_label_ids = set(manifest.task.labels.values())
+        declared_label_ids = set(manifest.task.class_names.values())
         allowed_label_ids = declared_label_ids | set(manifest.ignore_class_ids)
         class_voxel_counts = {label_id: 0 for label_id in declared_label_ids}
         region_voxel_counts = {name: 0 for name in manifest.task.regions}
@@ -323,9 +323,9 @@ class nnUNetPipeline:
                     image_layout=item.image_layout or manifest.image_layout,
                 )
                 if manifest.spatial_dims == 2 and (
-                    spatial_dims != 2 or len(images) != len(manifest.modalities)
+                    spatial_dims != 2 or len(images) != len(manifest.channel_names)
                 ):
-                    raise ValueError("Native 2D image channels must match TaskSpec.modalities.")
+                    raise ValueError("Native 2D image channels must match TaskSpec.channel_names.")
                 validate_label_alignment(
                     label_path=item.label,
                     image_shape=shape,
@@ -391,7 +391,7 @@ class nnUNetPipeline:
         if labeled_voxel_count:
             missing_classes = [
                 name
-                for name, label_id in manifest.task.labels.items()
+                for name, label_id in manifest.task.class_names.items()
                 if label_id != 0 and class_voxel_counts[label_id] == 0
             ]
             if missing_classes:
@@ -430,7 +430,7 @@ class nnUNetPipeline:
             fingerprint=fingerprint,
             class_prevalence={
                 name: class_voxel_counts[label_id] / max(labeled_voxel_count, 1)
-                for name, label_id in manifest.task.labels.items()
+                for name, label_id in manifest.task.class_names.items()
             },
             region_prevalence={
                 name: count / max(labeled_voxel_count, 1)
@@ -518,7 +518,7 @@ class nnUNetPipeline:
         plan.regions_class_order = manifest.task.regions_class_order
         if {_LOWRES, _FULLRES} <= plan.configurations.keys():
             cascade = copy(plan.plan_3d_fullres)
-            cascade.cascade_labels = sorted(set(manifest.task.labels.values()) - {0})
+            cascade.cascade_labels = sorted(set(manifest.task.class_names.values()) - {0})
             plan.plan_3d_cascade_fullres = cascade
         preferred = plan.network_type
         if preferred == "3d_cascade":
@@ -816,7 +816,7 @@ class nnUNetPipeline:
         if plan.task_type == "binary":
             label_ids = (0, 1, *plan.ignore_class_ids)
         else:
-            label_ids = (*manifest.task.labels.values(), *plan.ignore_class_ids)
+            label_ids = (*manifest.task.class_names.values(), *plan.ignore_class_ids)
         with host_sampling_scope():
             augmentor = AugmentationPipeline(
                 augmentation_config,
@@ -1728,7 +1728,7 @@ class nnUNetPipeline:
         self._sync_configuration(plan)
         manifest = DatasetManifest.from_json(self.manifest_file)
         paths, array_input = prediction_paths(
-            input_path, manifest.modalities, len(plan.transpose_forward)
+            input_path, manifest.channel_names, len(plan.transpose_forward)
         )
         if array_input:
             if output_path.suffix.lower() != ".npy":

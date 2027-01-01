@@ -144,7 +144,7 @@ def compare_postprocessing(
     target_keys = (
         dict(zip(task.regions, label_manager.foreground_regions, strict=True))
         if task.regions
-        else {name: value for name, value in task.labels.items() if value != 0}
+        else {name: value for name, value in task.class_names.items() if value != 0}
     )
 
     output.mkdir(parents=True, exist_ok=True)

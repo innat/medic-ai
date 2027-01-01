@@ -161,7 +161,7 @@ def _run(dataset_root: Path, work_dir: Path, image_resampling: str = "linear") -
     assert prediction.shape == reference.shape[:3]
     np.testing.assert_allclose(prediction.affine, reference.affine, rtol=0, atol=1e-5)
     decoded = np.asanyarray(prediction.dataobj)
-    n_classes = len(manifest.task.labels)
+    n_classes = len(manifest.task.class_names)
     with np.load(scores_path, allow_pickle=False) as archive:
         scores = archive["probabilities"]
         assert scores.shape == (*reference.shape[:3], n_classes)

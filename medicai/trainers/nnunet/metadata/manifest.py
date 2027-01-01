@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
@@ -92,27 +94,17 @@ def resolve_case_layouts(
     return image_layout, label_layout
 
 
-def as_label_mapping(labels: dict[str, Any] | list[str] | tuple[str, ...]) -> dict[str, int]:
-    if isinstance(labels, dict):
-        try:
-            return {str(name): int(value) for name, value in labels.items()}
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Task labels must map label names to integer IDs.") from exc
-    if isinstance(labels, (list, tuple)):
-        return {str(name): idx for idx, name in enumerate(labels)}
-    raise TypeError("TaskSpec.labels must be a name-to-ID mapping or an ordered label-name list.")
-
-
 @dataclass
 class TaskSpec:
     """Describe a segmentation task and its categorical/region label contract.
 
     Args:
         task_type: ``binary``, ``multi_class``, or ``region_based``.
-        modalities: Ordered modality/channel names, matching every case's image map.
-        labels: Ordered label-name to integer-ID mapping. Categorical labels
-            must include background ID 0. Multi-class IDs must be consecutive;
-            region-based tasks may use sparse IDs such as BraTS' 1, 2, and 4.
+        channel_names: Ordered image channel names, matching the paths in each
+            case or the last axis of a packed 2D image.
+        class_names: Mapping from class names to raw integer mask IDs. Include
+            background ID 0. Multi-class IDs must be consecutive; region-based
+            tasks may use sparse IDs such as BraTS' 1, 2, and 4.
         regions: Optional named region to categorical label-ID mapping.
         regions_class_order: Integer labels used to collapse region probabilities
             to one map, in region order. Keep probabilities for overlapping output.
@@ -121,8 +113,8 @@ class TaskSpec:
     """
 
     task_type: str
-    modalities: list[str]
-    labels: dict[str, int] | list[str]
+    channel_names: Sequence[str]
+    class_names: Mapping[str, int]
     regions: dict[str, list[int]] = field(default_factory=dict)
     regions_class_order: list[int] | None = None
     ignore_class_ids: list[int] = field(default_factory=list)
@@ -130,8 +122,6 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         self.task_type = canonical_task_type(self.task_type)
-        self.modalities = [str(value) for value in self.modalities]
-        self.labels = as_label_mapping(self.labels)
         self.regions = {
             str(name): [int(label_id) for label_id in label_ids]
             for name, label_ids in self.regions.items()
@@ -141,17 +131,35 @@ class TaskSpec:
         self.ignore_class_ids = [int(value) for value in self.ignore_class_ids]
         self.target_class_ids = [int(value) for value in self.target_class_ids]
         self.validate()
+        self.channel_names = list(self.channel_names)
+        self.class_names = {name: int(value) for name, value in self.class_names.items()}
 
     def validate(self) -> None:
-        if not self.modalities or any(not item for item in self.modalities):
-            raise ValueError("TaskSpec.modalities must contain at least one non-empty name.")
-        if len(set(self.modalities)) != len(self.modalities):
-            raise ValueError("TaskSpec.modalities must be unique and ordered.")
-        if not self.labels or len(set(self.labels.values())) != len(self.labels):
-            raise ValueError("TaskSpec.labels must contain unique integer IDs.")
+        """Check the channel order, raw class IDs, and target declarations."""
+        if not isinstance(self.channel_names, Sequence) or isinstance(
+            self.channel_names, (str, bytes)
+        ):
+            raise TypeError("TaskSpec.channel_names must be an ordered sequence of names.")
+        if not self.channel_names or any(
+            not isinstance(name, str) or not name.strip() for name in self.channel_names
+        ):
+            raise ValueError("TaskSpec.channel_names must contain at least one non-empty name.")
+        if len(set(self.channel_names)) != len(self.channel_names):
+            raise ValueError("TaskSpec.channel_names must be unique.")
+        if not isinstance(self.class_names, Mapping):
+            raise TypeError("TaskSpec.class_names must be an explicit name-to-ID mapping.")
+        if not self.class_names or any(
+            not isinstance(name, str) or not name.strip() for name in self.class_names
+        ):
+            raise ValueError("TaskSpec.class_names must contain non-empty class names.")
+        values = list(self.class_names.values())
+        if any(not isinstance(value, Integral) or isinstance(value, bool) for value in values):
+            raise ValueError("TaskSpec.class_names must map class names to integer IDs.")
+        if len(set(values)) != len(values):
+            raise ValueError("TaskSpec.class_names must contain unique integer IDs.")
 
-        ids = sorted(self.labels.values())
-        if self.labels.get("background") != 0:
+        ids = sorted(values)
+        if self.class_names.get("background") != 0:
             raise ValueError("Categorical/region labels must define 'background' as ID 0.")
         if any(label_id < 0 for label_id in ids):
             raise ValueError("TaskSpec label IDs must be non-negative integers.")
@@ -205,7 +213,8 @@ class CaseRecord:
     Args:
         id: Stable, unique file-name identifier, without path components.
             Numeric suffixes and dots in the identifier are preserved.
-        image: One path, or ordered paths matching ``TaskSpec.modalities``.
+        image: One path, paths ordered like ``TaskSpec.channel_names``, or a
+            mapping from channel names to paths.
         label: Path to one categorical label map. Every manifest case is a labeled training case.
         input_layout: Shared source axes such as ``"DHW"``/``"HWDC"``, or a mapping
             with ``"image"`` and optionally ``"label"`` axis strings.
@@ -269,24 +278,24 @@ class CaseRecord:
         if self.spacing is not None:
             self.spacing = tuple(float(value) for value in self.spacing)
 
-    def image_map(self, modalities: list[str]) -> dict[str, str]:
+    def image_map(self, channel_names: Sequence[str]) -> dict[str, str]:
         """Pair this case's paths with the modality order declared by its task."""
         if isinstance(self.image, dict):
             image_map = self.image
-            if set(image_map) != set(modalities):
-                missing = sorted(set(modalities) - set(image_map))
-                extra = sorted(set(image_map) - set(modalities))
+            if set(image_map) != set(channel_names):
+                missing = sorted(set(channel_names) - set(image_map))
+                extra = sorted(set(image_map) - set(channel_names))
                 raise ValueError(f"image modalities mismatch; missing={missing}, extra={extra}.")
-            return {modality: image_map[modality] for modality in modalities}
+            return {name: image_map[name] for name in channel_names}
 
         paths = [self.image] if isinstance(self.image, str) else self.image
         if not paths:
             raise ValueError("CaseRecord.image must contain at least one image path.")
-        if len(paths) != len(modalities):
+        if len(paths) != len(channel_names):
             raise ValueError(
-                f"Case has {len(paths)} image path(s) for {len(modalities)} declared modalities."
+                f"Case has {len(paths)} image path(s) for {len(channel_names)} declared channels."
             )
-        return dict(zip(modalities, paths, strict=True))
+        return dict(zip(channel_names, paths, strict=True))
 
     @property
     def image_paths(self) -> list[str]:
@@ -359,12 +368,14 @@ class DatasetManifest:
         self._validate_and_adapt()
 
     @property
-    def modalities(self) -> list[str]:
-        return self.task.modalities
+    def channel_names(self) -> list[str]:
+        """Ordered image channel names declared in the task."""
+        return list(self.task.channel_names)
 
     @property
-    def class_names(self) -> list[str]:
-        return list(self.task.labels)
+    def class_names(self) -> dict[str, int]:
+        """Class names mapped to the original mask IDs."""
+        return dict(self.task.class_names)
 
     @property
     def task_type(self) -> str:
@@ -452,7 +463,7 @@ class DatasetManifest:
             )
             try:
                 ordered_paths = (
-                    [case.image] if packed_2d else list(case.image_map(self.modalities).values())
+                    [case.image] if packed_2d else list(case.image_map(self.channel_names).values())
                 )
             except ValueError as exc:
                 raise ValueError(f"Case {case.id!r}: {exc}") from exc

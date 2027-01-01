@@ -38,8 +38,8 @@ def stage_drive(dataset_root: Path, work: Path) -> list[str]:
     write_json(
         raw / "dataset.json",
         {
-            "channel_names": dict(enumerate(manifest.modalities)),
-            "labels": manifest.task.labels,
+            "channel_names": dict(enumerate(manifest.channel_names)),
+            "labels": manifest.task.class_names,
             "numTraining": len(manifest.cases),
             "file_ending": ".png",
             "overwrite_image_reader_writer": "NaturalImage2DIO",

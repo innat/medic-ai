@@ -53,8 +53,8 @@ def fingerprint_dataset(
     Build a :class:`DatasetFingerprint` directly from a manifest.
     """
 
-    modalities = manifest.modalities
-    class_names = manifest.class_names
+    modalities = manifest.channel_names
+    classes_by_id = {class_id: name for name, class_id in manifest.class_names.items()}
     task_type = manifest.task_type
     ignore_class_ids = manifest.ignore_class_ids
     target_class_ids = manifest.target_class_ids
@@ -67,7 +67,7 @@ def fingerprint_dataset(
         raise FileNotFoundError("No labeled training cases resolved inside manifest.")
 
     dataset_name = dataset_name or manifest.dataset_name
-    n_classes = len(class_names)
+    n_classes = len(classes_by_id)
     if task_type == "region_based":
         output_channels = len(manifest.regions)
     elif task_type == "binary":
@@ -79,7 +79,7 @@ def fingerprint_dataset(
     sizes = []
     median_relative_sizes = []
     spatial_dims = None
-    class_voxel_counts = {class_id: 0 for class_id in range(n_classes)}
+    class_voxel_counts = dict.fromkeys(classes_by_id, 0)
     total_voxels = 0
     all_images_per_modality = {modality_idx: [] for modality_idx in range(len(modalities))}
     ct_modalities = [is_ct_modality(name) for name in modalities]
@@ -102,7 +102,7 @@ def fingerprint_dataset(
         )
         if len(channels) != len(modalities):
             raise ValueError(
-                f"Case {item.case_id}: image channel count must match TaskSpec.modalities."
+                f"Case {item.case_id}: image channel count must match TaskSpec.channel_names."
             )
         # Match preprocessing's all-channel crop without allocating a packed image copy.
         nonzero = channels[0] != 0
@@ -190,10 +190,10 @@ def fingerprint_dataset(
     anisotropy_ratio = max(median_spacing) / max(min(median_spacing), 1e-8)
     is_anisotropic = anisotropy_ratio > 3.0
 
-    class_stats = {}
-    for class_id in range(n_classes):
-        freq = class_voxel_counts[class_id] / max(total_voxels, 1)
-        class_stats[class_names[class_id]] = round(freq, 6)
+    class_stats = {
+        classes_by_id[class_id]: round(class_voxel_counts[class_id] / max(total_voxels, 1), 6)
+        for class_id in sorted(classes_by_id)
+    }
 
     image_type = "CT" if has_ct else "MRI"
 
@@ -209,7 +209,7 @@ def fingerprint_dataset(
         dataset_name=dataset_name,
         n_cases=len(items),
         n_classes=n_classes,
-        class_names=class_names,
+        class_names=list(class_stats),
         modalities=modalities,
         spacings=spacings,
         sizes=sizes,

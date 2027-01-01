@@ -124,7 +124,7 @@ def test_selection_rejects_incomparable_reports(selection_inputs, problem):
             summary["window_policy"] = "nnunet"
             expected = "sliding-window policy"
         else:
-            summary["task"]["labels"] = {"background": 0, "other": 1}
+            summary["task"]["class_names"] = {"background": 0, "other": 1}
             expected = "does not match the manifest task"
         paths[-1].write_text(json.dumps(summary), encoding="utf-8")
     with pytest.raises(ValueError, match=expected):

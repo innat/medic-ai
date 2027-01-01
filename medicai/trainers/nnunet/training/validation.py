@@ -104,7 +104,7 @@ class nnUNetForegroundDice(keras.metrics.Metric):
             if len(names) != len(channels):
                 return channels
         else:
-            by_id = {index: name for name, index in task.labels.items()}
+            by_id = {index: name for name, index in task.class_names.items()}
             ids = self._class_ids if self._categorical else (1,)
             names = tuple(by_id.get(index, "") for index in ids)
         slugs = [re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") for name in names]

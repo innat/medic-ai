@@ -102,7 +102,7 @@ def load_cache(
     with np.load(cache / f"{key}.npz", allow_pickle=False) as archive:
         image, label = archive["image"], archive["label"]
     ignore = next(iter(manifest.task.ignore_class_ids), None)
-    ids = {-1, *manifest.task.labels.values(), *manifest.task.ignore_class_ids}
+    ids = {-1, *manifest.task.class_names.values(), *manifest.task.ignore_class_ids}
     if manifest.task.task_type == "binary":
         ids.add(1)  # Binary caches encode the declared foreground as 1.
     contract = LabelContract(

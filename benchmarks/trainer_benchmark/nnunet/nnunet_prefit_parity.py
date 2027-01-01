@@ -344,7 +344,7 @@ def audit(
             "medicai_intensities": med.intensity_stats,
             "upstream_intensities": dict(
                 zip(
-                    manifest.modalities,
+                    manifest.channel_names,
                     up["foreground_intensity_properties_per_channel"].values(),
                     strict=True,
                 )

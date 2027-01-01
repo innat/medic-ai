@@ -28,8 +28,8 @@ def _write_brats_manifest(root: Path, count: int, path: Path) -> None:
             "name": "BraTSPlannerParity",
             "task": {
                 "task_type": "region_based",
-                "modalities": _MODALITIES,
-                "labels": {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
+                "channel_names": _MODALITIES,
+                "class_names": {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
                 "regions": _REGIONS,
                 "regions_class_order": [2, 1, 4],
             },
@@ -40,7 +40,7 @@ def _write_brats_manifest(root: Path, count: int, path: Path) -> None:
 
 def _upstream_dataset(manifest: dict, raw_dir: Path) -> dict:
     task = manifest["task"]
-    labels = task["labels"]
+    labels = task["class_names"]
     remap = None
     if task["task_type"] == "region_based":
         # Preserve the manifest's region definitions while following the upstream
@@ -74,7 +74,7 @@ def _upstream_dataset(manifest: dict, raw_dir: Path) -> dict:
     )
     dataset = {
         "dataset": source_paths,
-        "channel_names": dict(enumerate(task["modalities"])),
+        "channel_names": dict(enumerate(task["channel_names"])),
         "labels": labels,
         "numTraining": len(source_paths),
         "file_ending": file_ending,
@@ -298,7 +298,7 @@ def _medicai(
     fingerprint = report.fingerprint
     plan_kwargs = {} if image_resampling is None else {"image_resampling": image_resampling}
     plan = pipeline.plan(**plan_kwargs)
-    masks = [fingerprint.use_mask_for_norm[modality] for modality in manifest.modalities]
+    masks = [fingerprint.use_mask_for_norm[modality] for modality in manifest.channel_names]
     mask_channels = tuple(index for index, enabled in enumerate(masks) if enabled)
     configurations = {}
     for name, cfg in plan.configurations.items():

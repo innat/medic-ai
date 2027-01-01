@@ -82,12 +82,20 @@ for sigmoid outputs. Existing plans and checkpoints are not rewritten.
 | Argument | Required? | Meaning |
 | --- | --- | --- |
 | `task_type` | Yes | `"binary"`, `"multi_class"`, or `"region_based"`. |
-| `modalities` | Yes | Ordered names for image channels/modalities; path order in each case must match. |
-| `labels` | Yes | Mapping from label names to integer IDs, including `{"background": 0}`. An ordered list of label names is also accepted; a mapping is clearer. |
+| `channel_names` | Yes | Ordered names for image channels/modalities; a list of paths in each case follows this order. |
+| `class_names` | Yes | Mapping from class names to raw integer mask IDs, including `{"background": 0}`. IDs are not inferred from names or mask values. |
 | `regions` | Optional; required for region-based tasks | Mapping from region name to the categorical label IDs in that region. |
 | `regions_class_order` | Optional; required for region-based tasks | One foreground class ID per region, in the same order as `regions`, for hard-map decoding. |
 | `ignore_class_ids` | Optional | Label IDs excluded from loss/metrics. |
 | `target_class_ids` | Optional | Foreground label IDs included in the target/loss/metric contract. |
+
+MedicAI manifests use these same keys under `task`. If you have an earlier
+MedicAI manifest, rename `task.modalities` to `task.channel_names` and
+`task.labels` to `task.class_names`. Convert any old list of label names to a
+mapping using the actual mask IDs, then rerun analysis to refresh the
+fingerprint. Regenerate any saved postprocessing or configuration-selection
+recipes that refer to the old task. This does not change network output shapes.
+An upstream `dataset.json` still uses its official keys and format.
 
 For region-based tasks with `ignore_class_ids`, cached targets append a
 valid-voxel channel after the region channels. A value of 1 marks a voxel
@@ -101,8 +109,8 @@ Binary example:
 ```python
 task = TaskSpec(
     task_type="binary",
-    modalities=["CT"],
-    labels={"background": 0, "lesion": 1},
+    channel_names=["CT"],
+    class_names={"background": 0, "lesion": 1},
 )
 ```
 
@@ -111,8 +119,8 @@ For a region-based task, overlapping memberships are allowed:
 ```python
 task = TaskSpec(
     task_type="region_based",
-    modalities=["T1", "T1ce", "T2", "FLAIR"],
-    labels={"background": 0, "edema": 1, "core": 2, "enhancing": 3},
+    channel_names=["T1", "T1ce", "T2", "FLAIR"],
+    class_names={"background": 0, "edema": 1, "core": 2, "enhancing": 3},
     regions={"whole_tumor": [1, 2, 3], "tumor_core": [2, 3]},
     regions_class_order=[1, 2],
 )
@@ -126,14 +134,14 @@ names and their order are declared once in `TaskSpec`.
 | Argument | Required? | Meaning |
 | --- | --- | --- |
 | `id` | Yes | Unique stable case identifier; used for cache files and cross-validation folds. |
-| `image` | Yes | One NIfTI path for one modality, or a list of paths ordered like `TaskSpec.modalities`. A modality-to-path mapping may also be used. |
+| `image` | Yes | One NIfTI path for one channel, a list of paths ordered like `TaskSpec.channel_names`, or a channel-name-to-path mapping. |
 | `label` | Yes | Path to one categorical label-map NIfTI. Region-based tasks still use one map. Every manifest case is a labeled training case used for cross-validation. |
 | `input_layout` | Optional for NIfTI | Shared axis string, or `{"image": ..., "label": ...}` for arrays with different source axis orders. NIfTI normally derives axes from file geometry. |
 | `spacing` | Optional for NIfTI | Source voxel spacing. NIfTI normally derives it from the header. For TIFF, provide this per case or through the supported spacing sidecar. |
 | `meta` | Optional | Additional case metadata. |
 
 For example, if each NIfTI file is one image channel, list channels in the same
-order as `modalities`:
+order as `channel_names`:
 
 ```python
 case = CaseRecord(
@@ -157,7 +165,7 @@ is ordered like the image's source spatial axes.
 Native 2D datasets use `.npy` images and categorical `.npy` masks, with
 `input_layout="HW"` for channel-free arrays or
 `input_layout={"image": "HWC", "label": "HW"}` for a packed channel image.
-The channel count and order must match `TaskSpec.modalities`. Optional
+The channel count and order must match `TaskSpec.channel_names`. Optional
 `spacing` contains two values in source spatial order; the default is `(1, 1)`.
 The `2d` configuration then trains directly on image patches, not on slices
 from a synthetic depth axis. Its preprocessed image cache uses `HWC`.
@@ -179,8 +187,8 @@ root = Path("/data/my_dataset").resolve()
 
 task = TaskSpec(
     task_type="multi_class",
-    modalities=["CT"],
-    labels={"background": 0, "organ": 1, "lesion": 2},
+    channel_names=["CT"],
+    class_names={"background": 0, "organ": 1, "lesion": 2},
 )
 
 cases = [

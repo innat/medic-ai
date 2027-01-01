@@ -52,7 +52,7 @@ def read_segmentation(path: Path, task: TaskSpec):
         valid_rank = labels.ndim == 3
     else:
         raise ValueError(f"Postprocessing expects a NIfTI or NumPy hard map in {path}.")
-    if not valid_rank or not np.isin(np.unique(labels), list(task.labels.values())).all():
+    if not valid_rank or not np.isin(np.unique(labels), list(task.class_names.values())).all():
         raise ValueError(f"Expected a spatial hard map with task label IDs in {path}.")
     return source, labels
 

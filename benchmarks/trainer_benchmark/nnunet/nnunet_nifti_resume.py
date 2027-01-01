@@ -237,7 +237,9 @@ def _export(work_dir: Path) -> dict:
     task = manifest.task
     region_based = task.task_type == "region_based"
     channels = (
-        list(task.regions) if region_based else sorted(task.labels, key=task.labels.__getitem__)
+        list(task.regions)
+        if region_based
+        else sorted(task.class_names, key=task.class_names.__getitem__)
     )
     with np.load(scores_path, allow_pickle=False) as archive:
         scores = archive["probabilities"]

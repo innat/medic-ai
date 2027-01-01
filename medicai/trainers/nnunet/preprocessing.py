@@ -599,7 +599,7 @@ def process_item_helper(
     label_class_ids = None
     if plan.label_aware_resampling:
         label_class_ids = tuple(
-            sorted(set(manifest.task.labels.values()) | set(manifest.ignore_class_ids))
+            sorted(set(manifest.task.class_names.values()) | set(manifest.ignore_class_ids))
         )
         bounds = np.iinfo(np.int32)
         if label_class_ids[0] < bounds.min or label_class_ids[-1] > bounds.max:

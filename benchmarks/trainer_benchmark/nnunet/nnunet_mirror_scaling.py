@@ -225,7 +225,7 @@ def medicai_arm(args: argparse.Namespace) -> dict:
     pipeline = nnUNetPipeline(args.work)
     pipeline.set_configuration(_CONFIG)
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
-    if list(manifest.task.modalities) != shared["modalities"]:
+    if list(manifest.task.channel_names) != shared["modalities"]:
         raise ValueError("MedicAI checkpoint modalities differ from the shared input order.")
     network = nnUNetPlan.from_json(pipeline.plan_path).get_configuration(_CONFIG)
     (weights,) = pipeline.output_path.rglob("fold_0/final_model.weights.h5")

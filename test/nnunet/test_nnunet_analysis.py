@@ -70,6 +70,27 @@ def test_fingerprint_persists_manifest_derived_metadata(tmp_path):
     assert DatasetFingerprint.from_json(pipeline.fingerprint_path).to_dict() == computed.to_dict()
 
 
+def test_fingerprint_counts_sparse_classes_by_raw_id_not_mapping_order(tmp_path):
+    labels = np.zeros(8 * 8 * 8, dtype=np.int16)
+    labels[64:128] = 1
+    labels[128:256] = 4
+    pipeline = _write_dataset(tmp_path, labels)
+    manifest = DatasetManifest.from_json(pipeline.manifest_file)
+    manifest.task = TaskSpec(
+        task_type="region_based",
+        channel_names=["CT"],
+        class_names={"enhancing": 4, "background": 0, "core": 1},
+        regions={"whole_tumor": [1, 4], "enhancing": [4]},
+        regions_class_order=[1, 4],
+    )
+    manifest.to_json(pipeline.manifest_file)
+
+    fingerprint = pipeline.fingerprint()
+
+    assert fingerprint.class_stats == {"background": 0.625, "core": 0.125, "enhancing": 0.25}
+    assert fingerprint.class_names == ["background", "core", "enhancing"]
+
+
 @pytest.mark.unit
 def test_plan_reuses_read_only_analysis_and_reopened_fingerprint(tmp_path, monkeypatch):
     labels = np.zeros(8 * 8 * 8, dtype=np.int16)

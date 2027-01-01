@@ -135,7 +135,7 @@ def _prepare(
         or audit["cases"] != case_ids
         or fingerprint.n_cases != len(case_ids)
         or plan.dataset_name != source.name
-        or source.modalities != ["CT"]
+        or source.channel_names != ["CT"]
         or source.task.task_type != "binary"
         or not {_LOWRES, _FULLRES, _CASCADE} <= plan.configurations.keys()
     ):

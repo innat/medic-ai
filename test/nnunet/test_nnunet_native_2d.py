@@ -50,7 +50,7 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
             label[5, 6] = 9
         elif task_type == "multi_class":
             label[8:12, 11:15] = 2
-        channels = len(task.modalities)
+        channels = len(task.channel_names)
         image = np.zeros((*shape, channels), dtype=np.float32)
         image[3:17, 5:23] = rng.uniform(0.2, 1.3, (14, 18, channels))
         image += (label > 0)[..., None]
@@ -75,7 +75,7 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     assert fingerprint.median_size == [14, 18]
     assert fingerprint.median_spacing == [1, 1]
     assert fingerprint.spacings[0] == [2, 1]
-    assert set(fingerprint.intensity_stats) == set(task.modalities)
+    assert set(fingerprint.intensity_stats) == set(task.channel_names)
 
     plan = pipeline.plan()
     assert list(plan.configurations) == ["2d"]
@@ -146,7 +146,7 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     predicted = np.load(prediction)
     assert predicted.shape == expected_shape
     assert np.all(predicted[:3] == 0)
-    assert set(np.unique(predicted)) <= set(task.labels.values())
+    assert set(np.unique(predicted)) <= set(task.class_names.values())
 
 
 @pytest.mark.parametrize("invalid", ["image-channels", "label-channels"])
@@ -164,5 +164,5 @@ def test_native_2d_analysis_rejects_mismatched_channels(tmp_path, invalid):
     errors = pipeline.analyze().errors
     assert len(errors) == 1
     assert (
-        "TaskSpec.modalities" if invalid == "image-channels" else "one categorical ID"
+        "TaskSpec.channel_names" if invalid == "image-channels" else "one categorical ID"
     ) in errors[0]

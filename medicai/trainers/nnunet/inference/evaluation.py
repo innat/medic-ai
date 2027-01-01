@@ -74,7 +74,7 @@ def foreground_targets(task: TaskSpec) -> dict[str, list[int]]:
         if task.task_type == "region_based"
         else {
             name: [label_id]
-            for name, label_id in task.labels.items()
+            for name, label_id in task.class_names.items()
             if label_id != 0 and label_id not in task.ignore_class_ids
         }
     )
@@ -151,7 +151,7 @@ def load_reference(
         if not np.allclose(reference.affine, volume.affine, rtol=1e-5, atol=1e-5):
             raise ValueError(f"Validation reference {path} affine does not match the source image.")
     ids = np.unique(labels)
-    allowed = list(task.labels.values()) + task.ignore_class_ids
+    allowed = list(task.class_names.values()) + task.ignore_class_ids
     invalid = ids[~np.isin(ids, allowed)]
     if invalid.size:
         raise ValueError(f"Validation reference {path} has undeclared label values: {invalid}.")
@@ -198,7 +198,7 @@ def evaluate_fold(
     }
     for case in cases:
         case_id = case.id
-        paths, array_input = prediction_paths(case.image_paths, manifest.modalities, rank)
+        paths, array_input = prediction_paths(case.image_paths, manifest.channel_names, rank)
         suffix = ".npy" if array_input else ".nii.gz"
         prediction_path = output / f"{case_id}{suffix}"
         probabilities_path = output / f"{case_id}.npz" if save_probabilities else None

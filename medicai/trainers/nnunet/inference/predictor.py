@@ -204,7 +204,7 @@ def prepare_volume(
         planned_source_spacing,
         planned_spacing,
         configuration,
-        manifest.modalities,
+        manifest.channel_names,
         plan.normalization_schemes,
         fingerprint.intensity_stats,
         fingerprint.use_mask_for_norm,
@@ -427,7 +427,7 @@ def restore_probabilities(
 def channel_names(task) -> list[str]:
     if task.task_type == "region_based":
         return list(task.regions)
-    label_names = {number: name for name, number in task.labels.items()}
+    label_names = {number: name for name, number in task.class_names.items()}
     if task.task_type == "binary":
         return [label_names[(task.target_class_ids or [1])[0]]]
     return [label_names[index] for index in sorted(label_names)]

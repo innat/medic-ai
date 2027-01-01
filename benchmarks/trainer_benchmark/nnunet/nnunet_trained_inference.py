@@ -523,7 +523,7 @@ def prepare_first_case(fixture, pipeline):
     plan = nnUNetPlan.from_json(pipeline.plan_path)
     network = plan.configurations[pipeline.configuration]
     volume = predictor_module.prepare_volume(
-        predictor_module.ordered_paths(inputs["image"], manifest.task.modalities),
+        predictor_module.ordered_paths(inputs["image"], manifest.task.channel_names),
         manifest=manifest,
         plan=plan,
         network=network,

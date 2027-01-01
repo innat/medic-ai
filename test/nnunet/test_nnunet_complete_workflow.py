@@ -24,8 +24,8 @@ def test_trained_folds_select_and_export_unlabeled_nifti(tmp_path, monkeypatch):
     affine = np.array([[0, -1, 0, 10], [1, 0, 0, -5], [0, 0, 1.25, 2], [0, 0, 0, 1]])
     task = TaskSpec(
         task_type="region_based",
-        modalities=["T1"],
-        labels={"background": 0, "outer": 1, "inner": 4},
+        channel_names=["T1"],
+        class_names={"background": 0, "outer": 1, "inner": 4},
         regions={"whole": [1, 4], "inner": [4]},
         regions_class_order=[1, 4],
     )
