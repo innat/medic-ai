@@ -23,6 +23,9 @@ from .nnunet_acdc_long_fold import CONFIGURATION, read_fixture, verify_epoch_upd
 from .nnunet_acdc_stream_crossover import capture_stream
 from .nnunet_paired_acdc import DATASET, SEED, checksum, write_json
 
+INITIALIZERS = ("medicai", "upstream_heads", "keras_heads", "upstream")
+HEAD_ONLY_INITIALIZERS = ("upstream_heads", "keras_heads")
+
 
 def mix_initial_weights(
     body: Mapping[str, np.ndarray], heads: Mapping[str, np.ndarray]
@@ -43,6 +46,31 @@ def mix_initial_weights(
     return mixed
 
 
+def keras_head_initialization(native: Mapping[str, np.ndarray], seed: int) -> dict[str, np.ndarray]:
+    """Replace all segmentation heads with upstream-style Kaiming normal kernels."""
+    import keras
+
+    # Upstream plain U-Net uses untruncated Kaiming normal with a=0.01 and zero bias.
+    initializer = keras.initializers.VarianceScaling(
+        scale=2 / (1 + 0.01**2),
+        mode="fan_in",
+        distribution="untruncated_normal",
+        seed=keras.random.SeedGenerator(seed),
+    )
+    heads = {}
+    for key, array in sorted(native.items()):
+        if not key.startswith("head."):
+            continue
+        if key.endswith(".kernel"):
+            value = initializer(array.shape, dtype=array.dtype.name)
+            heads[key] = keras.ops.convert_to_numpy(value)
+        elif key.endswith(".bias"):
+            heads[key] = np.zeros_like(array)
+        else:
+            raise ValueError(f"Unexpected segmentation-head parameter {key}.")
+    return mix_initial_weights(native, {**native, **heads})
+
+
 def group_digests(weights: Mapping[str, np.ndarray]) -> dict[str, str]:
     """Hash each parameter group so the four-arm swap can be verified independently."""
     return {
@@ -50,6 +78,40 @@ def group_digests(weights: Mapping[str, np.ndarray]) -> dict[str, str]:
             weights[key] for key in sorted(weights) if key.startswith("head.") == is_head
         )
         for group, is_head in (("body", False), ("heads", True))
+    }
+
+
+def summarize_initializer_seed(arms: Mapping[str, dict]) -> dict:
+    """Verify which weight groups changed and summarize matched held-out scores."""
+    if set(arms) != set(INITIALIZERS):
+        raise ValueError("The seed must contain all four initializer arms.")
+    native = arms["medicai"]["initial_groups"]
+    upstream = arms["upstream"]["initial_groups"]
+    exact_heads = arms["upstream_heads"]["initial_groups"]
+    keras_heads = arms["keras_heads"]["initial_groups"]
+    if exact_heads != {"body": native["body"], "heads": upstream["heads"]}:
+        raise ValueError("Imported heads must preserve the native body and match upstream.")
+    if keras_heads["body"] != native["body"] or keras_heads["heads"] in {
+        native["heads"],
+        upstream["heads"],
+    }:
+        raise ValueError("The Keras candidate must change only the heads and draw fresh weights.")
+
+    held_out = {
+        name: {**arm["held_out"]["mean_by_class"], "mean_fg": arm["held_out"]["mean_fg"]}
+        for name, arm in arms.items()
+    }
+    baseline = held_out["medicai"]
+    return {
+        "held_out": held_out,
+        "delta_vs_medicai": {
+            name: {key: scores[key] - baseline[key] for key in baseline}
+            for name, scores in held_out.items()
+            if name != "medicai"
+        },
+        "applied_updates": {
+            name: arm["epochs"][-1]["optimizer_updates"] for name, arm in arms.items()
+        },
     }
 
 
@@ -160,9 +222,9 @@ def load_weight_archive(path: Path, expected_digest: str) -> dict[str, np.ndarra
 
 def load_initialization(args: argparse.Namespace) -> dict[str, np.ndarray] | None:
     """Verify imported weights, or keep the freshly built MedicAI weights."""
-    if args.initializer == "medicai":
+    if args.initializer in ("medicai", "keras_heads"):
         return None
-    if args.initializer == "upstream":
+    if args.initializer in ("upstream", "upstream_heads"):
         stem = args.work / f"upstream_initial_{args.seed}"
         receipt = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
         if (receipt["seed"], receipt["fixture_sha256"]) != (args.seed, checksum(args.fixture)):
@@ -280,15 +342,23 @@ def train(args: argparse.Namespace, report: dict) -> None:
         if not model.loss["final"].from_logits:
             raise ValueError("The experiment requires the production multiclass logits loss.")
         params = parameter_map(model, reference=False)
-        if initial is None:
-            initial = {key: keras.ops.convert_to_numpy(var) for key, (var, _) in params.items()}
-        else:
+        if args.initializer in HEAD_ONLY_INITIALIZERS or initial is None:
+            native = {key: keras.ops.convert_to_numpy(var) for key, (var, _) in params.items()}
+            if args.initializer == "upstream_heads":
+                initial = mix_initial_weights(native, initial)
+            elif args.initializer == "keras_heads":
+                initial = keras_head_initialization(native, args.seed)
+            else:
+                initial = native
+            del native
+        if args.initializer != "medicai":
             if set(params) != set(initial):
                 raise ValueError(
                     "The selected initialization doesn't describe the compiled network."
                 )
             for key, (variable, _) in params.items():
-                variable.assign(initial[key])
+                if args.initializer not in HEAD_ONLY_INITIALIZERS or key.startswith("head."):
+                    variable.assign(initial[key])
         report.update(
             initial_digest=weight_digest(initial[key] for key in sorted(initial)),
             initial_groups=group_digests(initial),
@@ -325,7 +395,7 @@ def main() -> None:
     parser.add_argument("--reference-digest")
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--initializer", choices=("medicai", "upstream"))
+    parser.add_argument("--initializer", choices=INITIALIZERS)
     parser.add_argument("--body", choices=("v4", "v5"))
     parser.add_argument("--heads", choices=("v4", "v5"))
     parser.add_argument("--epochs", type=int, default=8)

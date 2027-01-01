@@ -6,8 +6,10 @@ import pytest
 from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_frozen_fit import weight_digest
 from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_head_swap import (
     group_digests,
+    keras_head_initialization,
     load_initialization,
     mix_initial_weights,
+    summarize_initializer_seed,
 )
 from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import checksum, write_json
 
@@ -74,3 +76,50 @@ def test_seeded_upstream_archive_checks_provenance(tmp_path, mismatch):
     else:
         loaded = load_initialization(args)
         np.testing.assert_array_equal(loaded["head.0.kernel"], arrays["head.0.kernel"])
+
+
+@pytest.mark.unit
+def test_keras_head_initializer_is_seeded_and_leaves_body_untouched():
+    native = {"body.kernel": np.ones(2, dtype=np.float32)}
+    for i in range(2):
+        native[f"head.{i}.kernel"] = np.ones((1, 1, 1, 256, 8), dtype=np.float32)
+        native[f"head.{i}.bias"] = np.ones(8, dtype=np.float32)
+
+    weights = keras_head_initialization(native, 1234)
+    assert group_digests(weights)["body"] == group_digests(native)["body"]
+    assert group_digests(weights) == group_digests(keras_head_initialization(native, 1234))
+    assert (
+        group_digests(weights)["heads"]
+        != group_digests(keras_head_initialization(native, 1236))["heads"]
+    )
+    assert not np.array_equal(weights["head.0.kernel"], weights["head.1.kernel"])
+    for i in range(2):
+        kernel = weights[f"head.{i}.kernel"]
+        assert kernel.shape == native[f"head.{i}.kernel"].shape
+        assert kernel.dtype == np.float32
+        assert kernel.std() == pytest.approx(np.sqrt(2 / (256 * (1 + 0.01**2))), rel=0.1)
+        np.testing.assert_array_equal(weights[f"head.{i}.bias"], np.zeros(8))
+
+
+@pytest.mark.unit
+def test_initializer_summary_rejects_an_unintended_body_change():
+    groups = {
+        "medicai": ("native_body", "native_heads", 0.1),
+        "upstream_heads": ("native_body", "upstream_heads", 0.6),
+        "keras_heads": ("native_body", "keras_heads", 0.5),
+        "upstream": ("upstream_body", "upstream_heads", 0.7),
+    }
+    arms = {
+        name: {
+            "initial_groups": {"body": body, "heads": heads},
+            "held_out": {"mean_by_class": {"RV": score}, "mean_fg": score},
+            "epochs": [{"optimizer_updates": 512}],
+        }
+        for name, (body, heads, score) in groups.items()
+    }
+    result = summarize_initializer_seed(arms)
+    assert result["delta_vs_medicai"]["upstream_heads"]["RV"] == pytest.approx(0.5)
+    assert result["delta_vs_medicai"]["keras_heads"]["RV"] == pytest.approx(0.4)
+    arms["keras_heads"]["initial_groups"]["body"] = "upstream_body"
+    with pytest.raises(ValueError, match="change only the heads"):
+        summarize_initializer_seed(arms)
