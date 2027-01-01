@@ -532,11 +532,49 @@ foreground Dice on the other two seeds. The upstream seed 1234 matched
 the v7 upstream weight checksum but scored 0.559 held-out RV Dice versus
 0.496 in v7. The scores were not identical across jobs.
 
-This is evidence of a poor native start on one short ACDC fold, not a
-general mean-quality win for upstream initialization. Keep defaults
-unchanged and test additional seeds and a second patient-grouped fold.
-Compare an upstream-style head-only candidate with a full initializer
-change before deciding what, if anything, to adopt.
+This was evidence of a poor native start on one short ACDC fold, not a
+general mean-quality win for upstream initialization. The two-fold matrix
+below tests whether the head-only candidate generalizes.
+
+### ACDC Final Initializer Matrix
+
+[Fold 0 v9](https://www.kaggle.com/code/ipythonx/medicai-acdc-full-network-replay/versions/9)
+and [fold 1 v1](https://www.kaggle.com/code/ipythonx/medicai-acdc-initializer-fold-1/versions/1)
+completed all 24 arms. Each trained in MedicAI JAX on 512 distinct captured
+batches per fold, with ten fixed validation batches and ten source-space
+held-out volumes. The held-out patient groups were disjoint across folds.
+Each matched seed and method started from identical weights across folds.
+Within each fold, both head-only arms preserved all native encoder and
+decoder weights, all input checks passed, and all 512 updates were applied
+per arm. Fold 0 reused the exact v7 training batch bytes; fold 1 had its
+own capture.
+
+Each cell is held-out RV Dice / mean foreground Dice:
+
+| Fold | Seed | Native MedicAI | Imported upstream heads | Keras-native heads | Full upstream |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1234 | 0.625 / 0.685 | 0.645 / 0.705 | 0.384 / 0.581 | 0.512 / 0.638 |
+| 0 | 1236 | 0.066 / 0.473 | 0.172 / 0.552 | 0.461 / 0.631 | 0.620 / 0.703 |
+| 0 | 1237 | 0.554 / 0.655 | 0.000 / 0.441 | 0.673 / 0.714 | 0.612 / 0.699 |
+| 1 | 1234 | 0.588 / 0.656 | 0.000 / 0.373 | 0.004 / 0.414 | 0.000 / 0.219 |
+| 1 | 1236 | 0.107 / 0.455 | 0.000 / 0.173 | 0.094 / 0.475 | 0.000 / 0.420 |
+| 1 | 1237 | 0.170 / 0.499 | 0.019 / 0.380 | 0.610 / 0.672 | 0.651 / 0.686 |
+| Both | Mean | 0.352 / 0.571 | 0.139 / 0.437 | 0.371 / 0.581 | 0.399 / 0.561 |
+
+Keras-native heads gained 0.091 RV Dice and 0.038 mean Dice on fold 0,
+but lost 0.053 RV Dice and 0.017 mean Dice on fold 1. Across both folds
+RV Dice was below 0.20 in two of six Keras-head runs versus three of six
+native runs. The candidate rescued fold 0 seed 1236 but introduced a
+near-total RV failure on fold 1 seed 1234, where the native start scored
+0.588. That drop was also visible on the fixed validation patches
+(0.626 to 0.006). Full upstream weights improved pooled mean RV Dice
+but lowered pooled mean myocardium Dice from 0.593 to 0.516; importing
+only upstream heads performed worst overall.
+
+Keep the current production initializer and close this experiment.
+The head-only change moved the failure between starts rather than
+consistently preventing it. These are short ACDC fits, not a ranking
+of final model quality or a claim about other datasets.
 
 ### Full BraTS Cache
 
