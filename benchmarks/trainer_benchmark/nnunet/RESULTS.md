@@ -318,6 +318,27 @@ logits-CE path completed both updates, preserved the native probability
 output, and stayed within `7.6e-7` maximum active-weight error. Real-data
 FP32 and mixed-precision results are separate from this smoke test.
 
+### ACDC Shared-State Update Replay
+
+The T4 run verified identical frozen batches and initial weights across both
+precisions. Before the second update, each MedicAI arm restored the matching
+upstream weights and momentum and verified their digest. Every update ran;
+both AMP engines held the loss scale at `32768`.
+
+| Raw gradient relative L2 error | Step 1, clipped to logits CE | Step 2, clipped to logits CE |
+| --- | ---: | ---: |
+| FP32 | 0.539% to 0.0734% | 0.400% to 0.0485% |
+| Mixed float16 | 1.127% to 1.003% | 1.164% to 1.095% |
+
+The maximum active-weight error across the FP32 steps dropped from `1.35e-5`
+to `4.47e-7`. In AMP it dropped from `1.39e-5` to `8.43e-6`; MedicAI's
+segmentation logits remain FP32 while upstream's are FP16 in this comparison.
+The benchmark used a separate logits training output and verified that the
+native probability output still matched its softmax. This validates the
+candidate on two updates, not mixed-precision parity or held-out quality.
+Next, wire stable CE into the built-in multiclass trainer without altering
+custom loss or inference contracts, then run a controlled held-out A/B.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
