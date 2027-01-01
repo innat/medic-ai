@@ -317,9 +317,16 @@ def prepare_upstream(args, cases, folds, report):
     write_json(cache / DATASET / "splits_final.json", folds)
     plugins = args.work / "trainers"
     plugins.mkdir()
+    epoch_probe = getattr(args, "epoch_probe", None)
+    probe_import = (
+        "from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_epoch_probe import UpstreamEpochProbe\n"
+        if epoch_probe is not None
+        else ""
+    )
+    bases = "UpstreamEpochProbe, nnUNetTrainer" if epoch_probe is not None else "nnUNetTrainer"
     (plugins / "acdc_smoke.py").write_text(
         "from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer\n\n"
-        "class ACDCSmokeTrainer(nnUNetTrainer):\n"
+        f"{probe_import}class ACDCSmokeTrainer({bases}):\n"
         "    def __init__(self, plans, configuration, fold, dataset_json, device):\n"
         "        super().__init__(plans, configuration, fold, dataset_json, device)\n"
         f"        self.num_epochs = {getattr(args, 'epochs', 1)}\n"
@@ -338,6 +345,8 @@ def prepare_upstream(args, cases, folds, report):
         nnUNet_n_proc_DA="2",
         nnUNet_compile="true" if getattr(args, "compile_model", args.device == "cuda") else "false",
     )
+    if epoch_probe is not None:
+        env["MEDICAI_ACDC_EPOCH_PROBE"] = str(epoch_probe.resolve())
     report["analysis_s"] = run_command(
         "nnUNetv2_extract_fingerprint",
         "-d",

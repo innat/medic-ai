@@ -153,7 +153,13 @@ def balanced_samples(
 
 
 def medicai_streams(
-    args: argparse.Namespace, cases: dict, folds: list, *, validation_batches: int, num_threads: int
+    args: argparse.Namespace,
+    cases: dict,
+    folds: list,
+    *,
+    validation_batches: int,
+    num_threads: int,
+    dataset_name: str = "ACDCFrozenFit",
 ) -> tuple[dict, list[Path], list, Callable, Callable]:
     """Preprocess once and return the production Grain split and stream factory."""
     from medicai.trainers.nnunet import (
@@ -169,7 +175,7 @@ def medicai_streams(
     DatasetManifest(
         task=TaskSpec("multi_class", ["cineMRI"], LABELS),
         cases=[CaseRecord(key, c["image"], c["label"]) for key, c in cases.items()],
-        name="ACDCFrozenFit",
+        name=dataset_name,
     ).to_json(pipeline.manifest_file)
     plan = pipeline.plan()
     pipeline.set_configuration(CONFIGURATION)
