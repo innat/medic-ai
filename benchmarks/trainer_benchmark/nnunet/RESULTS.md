@@ -414,6 +414,43 @@ overlap voxel counts from the same fixed validation batches each epoch,
 alongside the native metrics. Use the same initialized weights and fresh
 training batches rather than reusing only 64 batches for the entire fit.
 
+### ACDC Shared-Initialization Learning Curves
+
+Both native fits completed all 512 updates. The mapped initial weights,
+fixture, model grid, ten frozen validation batches, and LR schedule matched.
+Each engine still drew its own fresh augmented training batches. Below is
+Dice in percent on the shared validation patches, not on full volumes.
+
+| Epoch | MedicAI RV / MYO / LV (%) | Upstream RV / MYO / LV (%) |
+| ---: | ---: | ---: |
+| 1 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| 2 | 0.00 / 0.00 / 0.00 | 0.00 / 0.00 / 0.00 |
+| 3 | 1.67 / 0.00 / 8.42 | 0.83 / 0.00 / 25.13 |
+| 4 | 0.00 / 0.00 / 59.34 | 0.00 / 0.00 / 51.78 |
+| 5 | 0.00 / 48.54 / 73.96 | 0.47 / 0.00 / 69.95 |
+| 6 | 3.20 / 63.43 / 79.82 | 52.81 / 0.00 / 68.93 |
+| 7 | 15.38 / 59.87 / 79.19 | 52.78 / 26.42 / 70.87 |
+| 8 | 50.06 / 58.56 / 78.57 | 61.32 / 41.55 / 77.20 |
+
+MedicAI predicted no RV voxels in epochs 4 and 5. By epoch 8 it correctly
+identified 69,737 of 168,117 RV voxels (41.48% recall); upstream identified
+95,180 (56.62%). MedicAI's largest RV error at that point was RV predicted
+as background (66,254 voxels). Upstream did not predict myocardium through
+epoch 6, whereas MedicAI reached 48.54% myocardium Dice by epoch 5.
+
+| Final held-out Dice | MedicAI | Upstream |
+| --- | ---: | ---: |
+| RV | 0.512 | 0.633 |
+| Myocardium | 0.626 | 0.429 |
+| LV | 0.768 | 0.743 |
+| Mean foreground | 0.635 | 0.601 |
+
+MedicAI's earlier zero held-out RV did not reproduce, but upstream still
+scored higher on RV in nine of ten volumes. This single initialization and
+native-stream pair does not establish quality parity or isolate the cause
+of the earlier collapse. Repeat with another shared initialization, ideally
+the earlier MedicAI initialization, and hold the validation probe fixed.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
