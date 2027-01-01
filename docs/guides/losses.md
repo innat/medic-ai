@@ -15,6 +15,11 @@ Loss functions exported by `medicai.losses`.
 
 ## Dice Cross-Entropy
 
+For a model with a linear segmentation head, use `from_logits=True`.
+The Dice term uses softmax probabilities for categorical targets or sigmoid
+probabilities for binary targets; CE or BCE uses the logits directly.
+Select `from_logits=False` if the model already outputs probabilities.
+
 ```{eval-rst}
 .. autoclass:: medicai.losses.BinaryDiceCELoss
 

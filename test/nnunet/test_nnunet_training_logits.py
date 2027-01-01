@@ -81,11 +81,13 @@ def test_user_loss_and_subclass_keep_probabilities(tmp_path):
 
     subclass, _ = make_trainer(tmp_path, trainer_class=CustomTrainer)
     assert not subclass.losses["final"].get_config().get("from_logits", False)
-    custom = keras.losses.SparseCategoricalCrossentropy()
+    # TensorFlow may recover cached logits from softmax outputs inside its CE.
+    # Inspect what the custom loss actually receives instead.
+    custom = probability_mass
     trainer, image = make_trainer(tmp_path, loss={"final": custom, "aux_0": custom})
     labels = {"final": np.zeros((1, 8, 8, 1)), "aux_0": np.zeros((1, 4, 4, 1))}
     assert trainer.losses["final"] is custom
-    assert trainer.model.test_on_batch(image, labels, return_dict=True)["loss"] < 18
+    assert trainer.model.test_on_batch(image, labels, return_dict=True)["loss"] == pytest.approx(1)
 
 
 @pytest.mark.unit
