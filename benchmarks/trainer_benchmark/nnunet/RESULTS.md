@@ -362,6 +362,58 @@ foreground, 0.569 RV). Next, inspect per-class prediction counts and recall,
 especially for RV, under the same frozen validation inputs before another long
 fit. Zero Dice alone does not distinguish no prediction from no overlap.
 
+### ACDC Per-Epoch Validation Dice
+
+The corrected native upstream log records foreground pseudo-Dice by ID
+(`1=RV`, `2=MYO`, `3=LV`). MedicAI's corrected fold and the logits-CE arm
+record only the foreground mean for their native per-epoch validation.
+Figures below are percentages on sampled validation patches, not the final
+held-out volume scores. Native validation patches were sampled independently.
+
+| Epoch | Upstream RV / MYO / LV | Upstream mean | MedicAI corrected mean | MedicAI logits-CE mean |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.00 / 0.00 / 0.09 | 0.03 | 0.00 | 0.00 |
+| 2 | 0.00 / 0.00 / 36.92 | 12.31 | 0.00 | 0.00 |
+| 3 | 2.93 / 13.27 / 62.08 | 26.09 | 15.12 | 15.00 |
+| 4 | 22.07 / 53.75 / 67.06 | 47.63 | 23.40 | 23.61 |
+| 5 | 45.05 / 63.77 / 83.35 | 64.06 | 22.52 | 22.49 |
+| 6 | 42.90 / 54.72 / 74.55 | 57.39 | 22.14 | 21.18 |
+| 7 | 48.26 / 56.78 / 82.62 | 62.55 | 22.51 | 20.89 |
+| 8 | 55.72 / 71.27 / 81.01 | 69.33 | 28.03 | 31.19 |
+
+The earlier 30-volume audit already matched per-case fingerprint geometry,
+spacing, patch size, batch size, kernels, strides, feature widths, axis order,
+and unmasked MR z-score normalization. Foreground intensity summaries were
+close, not exact, due to different sampling. Both use sparse exclusive labels
+`0/1/2/3`, not regions. The older cache comparison matched all 30 grids;
+raw cached labels were not identical, but their mean class Dice was
+0.99976/0.99929/0.99942 and median voxel intensity MAE was `7.46e-8`.
+Fixed label and deep-supervision targets matched in sampled controls; native
+random augmentation was not a matched input.
+
+The older fixed-batch replay *does* have both per-class curves. These are
+from replaying the same 64 unaugmented batches each epoch and scoring the
+same eight frozen validation batches. This is not the current native run:
+architecture revisions, start weights, precision, and applied update counts
+were not all equal between engines (507 vs. 512 applied updates at epoch 8).
+
+| Epoch | MedicAI RV / MYO / LV (%) | Upstream RV / MYO / LV (%) |
+| --- | ---: | ---: |
+| 1 | 0.00 / 0.00 / 0.12 | 0.00 / 0.00 / 0.00 |
+| 2 | 0.67 / 0.00 / 62.46 | 0.00 / 0.00 / 0.00 |
+| 3 | 14.14 / 0.00 / 72.73 | 0.00 / 0.00 / 66.98 |
+| 4 | 34.63 / 13.76 / 77.70 | 0.00 / 0.00 / 66.29 |
+| 5 | 40.42 / 54.91 / 78.35 | 0.00 / 0.00 / 63.52 |
+| 6 | 40.79 / 56.16 / 78.06 | 0.00 / 30.02 / 72.47 |
+| 7 | 31.00 / 59.77 / 80.65 | 0.01 / 40.93 / 75.85 |
+| 8 | 44.68 / 63.50 / 81.33 | 0.10 / 44.62 / 76.25 |
+
+That reversal shows neither engine has a consistent lead across the tested
+input streams. For the current models, log per-class predicted, target and
+overlap voxel counts from the same fixed validation batches each epoch,
+alongside the native metrics. Use the same initialized weights and fresh
+training batches rather than reusing only 64 batches for the entire fit.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
