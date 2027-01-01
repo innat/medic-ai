@@ -1,8 +1,9 @@
-"""Isolate segmentation-head initialization on one captured ACDC training stream."""
+"""Compare ACDC initializations on one captured training stream."""
 
 import argparse
 import json
 from collections.abc import Mapping
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,10 +54,13 @@ def group_digests(weights: Mapping[str, np.ndarray]) -> dict[str, str]:
 
 
 def capture_reference(args: argparse.Namespace) -> dict:
-    """Recreate the original untrained upstream model and verify the v5 digest."""
+    """Archive upstream starts from its native architecture and initializer."""
     cases, folds = read_fixture(args.fixture)
     work = args.work / "upstream_initializer"
     plans = prepare_upstream_replay(args, work, cases, folds, {})
+    historical = args.reference_digest is not None
+    seeds = [SEED] if historical else args.seeds
+    receipts = {}
     with patch.dict("os.environ", upstream_environment(work)):
         import torch
         from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
@@ -64,23 +68,36 @@ def capture_reference(args: argparse.Namespace) -> dict:
         dataset = json.loads((work / "raw" / DATASET / "dataset.json").read_text(encoding="utf-8"))
         plans["continue_training"] = False
         trainer = nnUNetTrainer(plans, CONFIGURATION, 0, dataset, device=torch.device("cpu"))
-        torch.manual_seed(SEED)
-        model = trainer.build_network_architecture(
-            trainer.plans_manager,
-            trainer.configuration_manager,
-            len(dataset["channel_names"]),
-            trainer.label_manager.num_segmentation_heads,
-            enable_deep_supervision=True,
-        )
-        params = parameter_map(model, reference=True)
-        arrays = {name: reference_array(var, axes) for name, (var, axes) in params.items()}
-        digest = weight_digest(arrays[name] for name in sorted(arrays))
-        if digest != args.reference_digest:
-            raise ValueError(f"The recreated upstream start did not match v5: {digest}.")
-        np.savez(args.work / "upstream_initial.npz", **arrays)
-    receipt = {"initial_digest": digest, "groups": group_digests(arrays)}
-    write_json(args.work / "upstream_initial.json", receipt)
-    return receipt
+        for seed in seeds:
+            torch.manual_seed(seed)
+            model = trainer.build_network_architecture(
+                trainer.plans_manager,
+                trainer.configuration_manager,
+                len(dataset["channel_names"]),
+                trainer.label_manager.num_segmentation_heads,
+                enable_deep_supervision=True,
+            )
+            params = parameter_map(model, reference=True)
+            arrays = {name: reference_array(var, axes) for name, (var, axes) in params.items()}
+            digest = weight_digest(arrays[name] for name in sorted(arrays))
+            if historical and digest != args.reference_digest:
+                raise ValueError(f"The recreated upstream start did not match v5: {digest}.")
+            receipt = {
+                "seed": seed,
+                "fixture_sha256": checksum(args.fixture),
+                "initial_digest": digest,
+                "groups": group_digests(arrays),
+                "versions": {
+                    name: version(name)
+                    for name in ("torch", "nnunetv2", "dynamic-network-architectures")
+                },
+            }
+            stem = "upstream_initial" if historical else f"upstream_initial_{seed}"
+            np.savez(args.work / f"{stem}.npz", **arrays)
+            write_json(args.work / f"{stem}.json", receipt)
+            receipts[str(seed)] = receipt
+            del model, params, arrays
+    return receipts[str(SEED)] if historical else {"starts": receipts}
 
 
 def capture_training(args: argparse.Namespace) -> dict:
@@ -132,8 +149,26 @@ def capture_training(args: argparse.Namespace) -> dict:
     return result
 
 
-def load_initialization(args: argparse.Namespace) -> dict[str, np.ndarray]:
-    """Verify both source archives before composing a matched arm."""
+def load_weight_archive(path: Path, expected_digest: str) -> dict[str, np.ndarray]:
+    """Load only numeric arrays and verify their semantic-key ordered digest."""
+    with np.load(path, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    if weight_digest(arrays[key] for key in sorted(arrays)) != expected_digest:
+        raise ValueError(f"The source archive changed: {path.name}.")
+    return arrays
+
+
+def load_initialization(args: argparse.Namespace) -> dict[str, np.ndarray] | None:
+    """Verify imported weights, or keep the freshly built MedicAI weights."""
+    if args.initializer == "medicai":
+        return None
+    if args.initializer == "upstream":
+        stem = args.work / f"upstream_initial_{args.seed}"
+        receipt = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
+        if (receipt["seed"], receipt["fixture_sha256"]) != (args.seed, checksum(args.fixture)):
+            raise ValueError("The upstream start has the wrong seed or fixture.")
+        return load_weight_archive(stem.with_suffix(".npz"), receipt["initial_digest"])
+
     filenames = {
         "v4": ("shared_initial.npz", "medicai_initial.json"),
         "v5": ("upstream_initial.npz", "upstream_initial.json"),
@@ -142,12 +177,7 @@ def load_initialization(args: argparse.Namespace) -> dict[str, np.ndarray]:
     for tag in {args.body, args.heads}:
         filename, receipt_filename = filenames[tag]
         receipt = json.loads((args.work / receipt_filename).read_text(encoding="utf-8"))
-        with np.load(args.work / filename, allow_pickle=False) as archive:
-            arrays = dict(archive)
-        digest = weight_digest(arrays[key] for key in sorted(arrays))
-        if digest != receipt["initial_digest"]:
-            raise ValueError(f"The source archive changed for {tag}.")
-        sources[tag] = arrays
+        sources[tag] = load_weight_archive(args.work / filename, receipt["initial_digest"])
     return mix_initial_weights(sources[args.body], sources[args.heads])
 
 
@@ -182,23 +212,25 @@ def train(args: argparse.Namespace, report: dict) -> None:
     )
 
     initial = load_initialization(args)
-    initial_digest = weight_digest(initial[key] for key in sorted(initial))
+    arm = f"{args.initializer}_{args.seed}" if args.initializer else f"{args.body}_{args.heads}"
     report.update(
         body=args.body,
         heads=args.heads,
-        initial_digest=initial_digest,
-        initial_groups=group_digests(initial),
+        seed=args.seed if args.initializer else SEED,
+        initializer=args.initializer,
+        fixture_sha256=probe["fixture_sha256"],
         training_manifest_sha256=checksum(directory / "manifest.json"),
         validation_batch_hashes=[record["sha256"] for record in probe["batches"]],
         epochs=[],
         precision=keras.mixed_precision.global_policy().name,
+        versions={"keras": version("keras"), "jax": version("jax")},
     )
 
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             params = parameter_map(self.model, reference=False)
             actual = weight_digest(keras.ops.convert_to_numpy(params[k][0]) for k in sorted(params))
-            if actual != initial_digest or int(
+            if actual != report["initial_digest"] or int(
                 keras.ops.convert_to_numpy(self.model.optimizer.iterations)
             ):
                 raise ValueError(
@@ -235,21 +267,32 @@ def train(args: argparse.Namespace, report: dict) -> None:
                 }
             )
             write_json(args.output, report)
-            print(f"{args.body}/{args.heads} epoch {epoch + 1}: {fixed['classes']}", flush=True)
+            print(f"{arm} epoch {epoch + 1}: {fixed['classes']}", flush=True)
 
     with keras.device("gpu:0" if args.device == "cuda" else "cpu"):
         pipeline = nnUNetPipeline(args.work / "medicai")
         pipeline.set_configuration(CONFIGURATION)
+        if args.initializer:
+            keras.utils.set_random_seed(args.seed)
         pipeline.compile(jit_compile=args.device == "cuda")
         trainer = pipeline._compiled_trainer
         model = trainer.model
         if not model.loss["final"].from_logits:
             raise ValueError("The experiment requires the production multiclass logits loss.")
         params = parameter_map(model, reference=False)
-        if set(params) != set(initial):
-            raise ValueError("The selected initialization doesn't describe the compiled network.")
-        for key, (variable, _) in params.items():
-            variable.assign(initial[key])
+        if initial is None:
+            initial = {key: keras.ops.convert_to_numpy(var) for key, (var, _) in params.items()}
+        else:
+            if set(params) != set(initial):
+                raise ValueError(
+                    "The selected initialization doesn't describe the compiled network."
+                )
+            for key, (variable, _) in params.items():
+                variable.assign(initial[key])
+        report.update(
+            initial_digest=weight_digest(initial[key] for key in sorted(initial)),
+            initial_groups=group_digests(initial),
+        )
         del initial
         rate = keras.callbacks.LearningRateScheduler(
             lambda epoch, _: trainer.cfg.lr * (1 - epoch / args.epochs) ** trainer.cfg.poly_exp
@@ -268,7 +311,7 @@ def train(args: argparse.Namespace, report: dict) -> None:
             model,
             cases,
             folds[0]["val"],
-            args.work / f"predictions_{args.body}_{args.heads}",
+            args.work / f"predictions_{arm}",
         )
 
 
@@ -280,6 +323,9 @@ def main() -> None:
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reference-digest")
+    parser.add_argument("--seeds", type=int, nargs="+")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--initializer", choices=("medicai", "upstream"))
     parser.add_argument("--body", choices=("v4", "v5"))
     parser.add_argument("--heads", choices=("v4", "v5"))
     parser.add_argument("--epochs", type=int, default=8)
@@ -288,10 +334,19 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.epochs, args.steps) < 1:
         parser.error("Epoch and step counts must be positive.")
-    if args.stage == "reference-start" and not args.reference_digest:
-        parser.error("reference-start requires the recorded v5 digest.")
-    if args.stage == "train" and (not args.body or not args.heads):
-        parser.error("train requires --body and --heads.")
+    if args.stage == "reference-start":
+        if bool(args.reference_digest) == bool(args.seeds):
+            parser.error("reference-start requires either --reference-digest or --seeds.")
+        if args.seeds and (min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds)):
+            parser.error("--seeds must contain distinct nonnegative integers.")
+    if args.stage == "train":
+        if args.initializer:
+            if args.seed is None or args.seed < 0 or args.body or args.heads:
+                parser.error(
+                    "Use --initializer and a nonnegative --seed without --body or --heads."
+                )
+        elif not args.body or not args.heads or args.seed is not None:
+            parser.error("Use --body and --heads together, or --initializer and --seed.")
     report = {}
     try:
         if args.stage == "reference-start":
