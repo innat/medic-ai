@@ -5,7 +5,7 @@ import keras
 import numpy as np
 import pytest
 
-from medicai.trainers.nnunet.training.trainer import nnUNetTrainer
+from medicai.trainers.nnunet.training.trainer import TrainingCSVLogger, nnUNetTrainer
 from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, nnUNetPlan
 
 
@@ -136,6 +136,70 @@ def test_training_progress_keeps_per_head_losses_in_history_and_csv(
             assert (f"{name}:" in progress) is full_progress
             assert history[name][0] == pytest.approx(observed[name])
             assert history[name][0] == pytest.approx(float(row[name]))
+
+    name = "val_dice_class_1"
+    assert history[name][0] == pytest.approx(history["val_final_foreground_dice"][0])
+    assert history[name][0] == pytest.approx(observed[name])
+    assert history[name][0] == pytest.approx(float(row[name]))
+    assert (f"{name}:" in progress) is full_progress
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("custom", [False, True], ids=["default-metric", "custom-metric"])
+def test_validation_class_logs_follow_validation_frequency(tmp_path, custom):
+    trainer = _trainer(tmp_path, 1, deep_supervision=False)
+    trainer.cfg.n_epochs = 2
+    trainer.cfg.iters_per_epoch = 1
+    image = np.ones((1, 16, 16, 1), dtype=np.float32)
+    label = np.ones_like(image, dtype=np.int32)
+
+    class SingleBatch(keras.utils.PyDataset):
+        def __init__(self, labels):
+            super().__init__()
+            self.labels = labels
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            return image, self.labels
+
+    trainer.train_dataset = SingleBatch(np.zeros_like(label))
+    trainer.val_dataset = SingleBatch(label)
+    compile_kwargs = {"metrics": [keras.metrics.SparseCategoricalAccuracy()]} if custom else {}
+    trainer.compile(jit_compile=False, **compile_kwargs)
+    history = trainer.run(fit_kwargs={"validation_freq": 2, "verbose": 0})
+    monitor = "val_sparse_categorical_accuracy" if custom else "val_foreground_dice"
+    assert trainer._metric_monitor_name() == monitor
+    assert len(history[monitor]) == 1
+    name = "val_dice_class_1"
+    with (trainer.output_dir / "training_log.csv").open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    if custom:
+        assert name not in history
+        assert all(name not in row for row in rows)
+    else:
+        assert np.isnan(history[name][0])
+        assert history[name][1] == history[monitor][0] == 0.0
+        assert rows[0][monitor] == "NA"
+        assert float(rows[1][monitor]) == 0.0
+        np.testing.assert_allclose([float(row[name]) for row in rows], history[name])
+
+
+@pytest.mark.unit
+def test_resume_preserves_existing_csv_header(tmp_path):
+    path = tmp_path / "training_log.csv"
+    path.write_text("epoch,loss,val_foreground_dice\n0,1.2,0.4\n", encoding="utf-8")
+    logger = TrainingCSVLogger(str(path), append=True)
+    logger.on_train_begin()
+    logger.on_epoch_end(1, {"loss": 0.8, "val_foreground_dice": 0.6, "val_dice_class_1": 0.6})
+    logger.on_train_end()
+    with path.open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows == [
+        {"epoch": "0", "loss": "1.2", "val_foreground_dice": "0.4"},
+        {"epoch": "1", "loss": "0.8", "val_foreground_dice": "0.6"},
+    ]
 
 
 def _write_previous_signature(trainer, *, remove_effective_weights=False):

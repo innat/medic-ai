@@ -482,9 +482,13 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
         for value, reference in zip(resumed[key], expected[key], strict=True):
             np.testing.assert_allclose(value, reference, atol=1e-6, rtol=1e-5)
     np.testing.assert_allclose(resumed_history["val_loss"], full_history["val_loss"][1:], atol=1e-6)
+    name = "val_dice_class_1"
+    np.testing.assert_allclose(resumed_history[name], full_history[name][1:], atol=1e-6)
     (log_path,) = continued.output_path.rglob("training_log.csv")
     with log_path.open(newline="", encoding="utf-8") as stream:
-        assert [int(row["epoch"]) for row in csv.DictReader(stream)] == [0, 1]
+        rows = list(csv.DictReader(stream))
+    assert [int(row["epoch"]) for row in rows] == [0, 1]
+    np.testing.assert_allclose([float(row[name]) for row in rows], full_history[name], atol=1e-6)
 
 
 @pytest.mark.integration

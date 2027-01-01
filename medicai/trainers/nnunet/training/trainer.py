@@ -1,4 +1,5 @@
 import copy
+import csv
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,11 @@ from medicai.trainers.nnunet.training.objectives import nnUNetDiceCELoss
 from medicai.trainers.nnunet.training.optimizer import nnUNetSGD
 from medicai.trainers.nnunet.training.provenance import require_same_training_inputs
 from medicai.trainers.nnunet.training.specs import OutputSpec
-from medicai.trainers.nnunet.training.validation import nnUNetForegroundDice
+from medicai.trainers.nnunet.training.validation import (
+    VALIDATION_DICE_PREFIXES,
+    ValidationDiceLogger,
+    nnUNetForegroundDice,
+)
 from medicai.trainers.nnunet.utils.config import _LEGACY_NORMALIZATION_VERSION
 
 _BUILTIN_COMPILE_TYPES = (nnUNetSGD, nnUNetDiceCELoss, nnUNetForegroundDice)
@@ -57,6 +62,10 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
 
     async_safe = True  # Uses the standard Keras progress logger with filtered copies.
 
+    def __init__(self, *, hide_class_dice: bool = False) -> None:
+        super().__init__()
+        self._hide_class_dice = hide_class_dice
+
     def on_train_batch_end(self, batch: int, logs: dict[str, Any] | None = None) -> None:
         """Print batch progress without per-head losses."""
         super().on_train_batch_end(batch, self._display_logs(logs))
@@ -65,10 +74,11 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
         """Print the compact training and validation summary."""
         super().on_epoch_end(epoch, self._display_logs(logs))
 
-    @staticmethod
-    def _display_logs(logs: dict[str, Any] | None) -> dict[str, Any]:
+    def _display_logs(self, logs: dict[str, Any] | None) -> dict[str, Any]:
         display = {}
         for name, value in (logs or {}).items():
+            if self._hide_class_dice and name.startswith(VALIDATION_DICE_PREFIXES):
+                continue
             metric = name.removeprefix("val_")
             head, _, suffix = metric.partition("_")
             if head == "aux" and suffix.partition("_")[0].isdigit():
@@ -76,6 +86,29 @@ class TrainingProgressLogger(keras.callbacks.ProgbarLogger):
             if metric != "final_loss" and name != "val_foreground_dice_ema":
                 display[name] = value
         return display
+
+
+class TrainingCSVLogger(keras.callbacks.CSVLogger):
+    """Keep CSV columns aligned across skipped validation and resumed fits."""
+
+    def on_train_begin(self, logs: dict[str, Any] | None = None) -> None:
+        """On append, reuse the existing header instead of inferring a new schema."""
+        super().on_train_begin(logs)
+        if self.append and not self.append_header:
+            with Path(self.filename).open(newline="", encoding="utf-8") as stream:
+                self.keys = next(csv.reader(stream))[1:]
+
+    def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
+        """Reserve Keras's usual validation columns despite per-class placeholders."""
+        if self.keys is None and logs:
+            validation = [name for name in logs if name.startswith("val_")]
+            if validation and all(name.startswith(VALIDATION_DICE_PREFIXES) for name in validation):
+                # Keras normally infers these columns if there are no validation keys yet.
+                logs = {
+                    **logs,
+                    **{f"val_{name}": "NA" for name in logs if not name.startswith("val_")},
+                }
+        super().on_epoch_end(epoch, logs)
 
 
 # Trainer
@@ -626,6 +659,7 @@ class nnUNetTrainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         monitor_name = self._metric_monitor_name()
+        checkpoint_metric = self._checkpoint_metric()
         backup_dir = self.output_dir / "training_backup"
         run_config_path = self.output_dir / "training_run.json"
         run_signature = self._run_signature()
@@ -690,15 +724,25 @@ class nnUNetTrainer:
             nnUNetModelCheckpoint(
                 self.output_dir,
                 monitor=monitor_name,
-                smooth=isinstance(self._checkpoint_metric(), nnUNetForegroundDice),
+                smooth=isinstance(checkpoint_metric, nnUNetForegroundDice),
                 restore=resume and has_backup,
             ),
             EpochCheckpoint(
                 filepath=self.output_dir / "checkpoint_latest.weights.h5",
                 every_n_epochs=cfg.save_every_n_epochs,
             ),
-            keras.callbacks.CSVLogger(str(self.output_dir / "training_log.csv"), append=resume),
         ]
+        log_class_dice = (
+            self.val_dataset is not None
+            and isinstance(checkpoint_metric, nnUNetForegroundDice)
+            and self.custom_metrics is None
+            and "metrics" not in self.compile_kwargs
+        )
+        if log_class_dice:
+            internal_callbacks.append(ValidationDiceLogger(checkpoint_metric, monitor_name))
+        internal_callbacks.append(
+            TrainingCSVLogger(str(self.output_dir / "training_log.csv"), append=resume)
+        )
 
         if resume:
             internal_callbacks.append(
@@ -731,7 +775,7 @@ class nnUNetTrainer:
         if verbose != 0 and not any(
             isinstance(callback, keras.callbacks.ProgbarLogger) for callback in callbacks
         ):
-            all_callbacks.append(TrainingProgressLogger())
+            all_callbacks.append(TrainingProgressLogger(hide_class_dice=log_class_dice))
 
         # Execute training
         fit_history = self.model.fit(

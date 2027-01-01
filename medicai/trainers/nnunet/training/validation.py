@@ -6,6 +6,8 @@ from typing import Any
 import keras
 from keras import ops
 
+VALIDATION_DICE_PREFIXES = ("val_dice_class_", "val_dice_region_")
+
 
 @keras.saving.register_keras_serializable(package="medicai_nnunet", name="_ForegroundDice")
 class nnUNetForegroundDice(keras.metrics.Metric):
@@ -82,12 +84,28 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         self.intersection.assign_add(ops.sum(weights * intersection, axis=axes))
         self.cardinality.assign_add(ops.sum(weights * cardinality, axis=axes))
 
-    def result(self) -> Any:
-        """Return the unweighted mean over foreground channels that are present."""
+    @property
+    def score_channels(self) -> tuple[str, ...]:
+        """Return stable class ID or zero-based region keys in score order."""
+        if self.task_type == "region_based":
+            return tuple(f"region_{index}" for index in range(self.num_classes))
+        ids = self._class_ids if self._categorical else (1,)
+        return tuple(f"class_{index}" for index in ids)
+
+    def _scores_and_presence(self) -> tuple[Any, Any]:
         cardinality = ops.convert_to_tensor(self.cardinality)
         intersection = ops.convert_to_tensor(self.intersection)
         present = cardinality > 0
-        per_class = 2.0 * intersection / ops.where(present, cardinality, 1.0)
+        return 2.0 * intersection / ops.where(present, cardinality, 1.0), present
+
+    def per_class_dice(self) -> Any:
+        """Return pooled Dice as a vector with NaN for entirely absent channels."""
+        scores, present = self._scores_and_presence()
+        return ops.where(present, scores, float("nan"))
+
+    def result(self) -> Any:
+        """Return the unweighted mean over foreground channels that are present."""
+        per_class, present = self._scores_and_presence()
         count = ops.sum(ops.cast(present, "float32"))
         mean = ops.sum(ops.where(present, per_class, 0.0)) / ops.maximum(count, 1.0)
         return ops.where(count > 0, mean, float("nan"))
@@ -101,3 +119,25 @@ class nnUNetForegroundDice(keras.metrics.Metric):
             "ignore_class_ids": list(self.ignore_class_ids),
             "target_class_ids": list(self.target_class_ids),
         }
+
+
+class ValidationDiceLogger(keras.callbacks.Callback):
+    """Log the default metric's validation breakdown without updating any state."""
+
+    def __init__(self, metric: nnUNetForegroundDice, monitor: str) -> None:
+        super().__init__()
+        self.metric = metric
+        self.monitor = monitor
+        self.keys = tuple(f"val_dice_{channel}" for channel in metric.score_channels)
+
+    def on_epoch_end(self, epoch: int, logs: dict[str, Any] | None = None) -> None:
+        """Emit one value per foreground channel, or NaN when validation did not run."""
+        if logs is None:
+            return
+        scores = (
+            ops.convert_to_numpy(self.metric.per_class_dice())
+            if self.monitor in logs
+            else (float("nan"),) * len(self.keys)
+        )
+        for name, score in zip(self.keys, scores, strict=True):
+            logs.setdefault(name, float(score))

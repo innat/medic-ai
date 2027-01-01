@@ -836,6 +836,16 @@ not an average of patch scores or a full-volume evaluation. Ignored voxels,
 background, and classes or regions absent from both predictions and targets
 are excluded. Use `pipeline.evaluate()` for full-volume evaluation.
 
+With the default metric, the history dictionary and `training_log.csv`
+also record `val_dice_class_<id>` for each scored foreground class (for
+example, `val_dice_class_1` for RV if the manifest assigns it ID 1) or
+`val_dice_region_<index>` for each region in its declared channel order,
+starting at zero. An entirely absent channel or a skipped validation epoch
+is logged as NaN. These values use the same pooled counts as the mean and
+do not require another prediction pass. The default progress bar still
+shows only the aggregate. If you resume into an older CSV, its existing
+header is preserved; the history still includes the new keys.
+
 The `best` checkpoint follows `val_foreground_dice_ema`, initialized from the
 first finite score and updated with 90% of the previous value and 10% of the
 current value. An entirely empty foreground score is undefined and leaves

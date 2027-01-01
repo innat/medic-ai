@@ -48,6 +48,10 @@ def test_multiclass_uses_argmax_and_excludes_background_and_absent_classes():
     )
     metric.update_state(target, score)
     np.testing.assert_allclose(metric.result(), (2 / 3 + 0) / 2)
+    assert metric.score_channels == ("class_1", "class_2", "class_3")
+    np.testing.assert_allclose(
+        keras.ops.convert_to_numpy(metric.per_class_dice()), [2 / 3, 0, np.nan]
+    )
 
     # A class is not absent if the network predicts it, even with no positives.
     score[..., -1, :] = [0, 0, 0, 1]
@@ -58,6 +62,7 @@ def test_multiclass_uses_argmax_and_excludes_background_and_absent_classes():
     subset = _metric("multi_class", 4, ignore=(9,), target=(1,))
     subset.update_state(target, score)
     np.testing.assert_allclose(subset.result(), 2 / 3)
+    assert subset.score_channels == ("class_1",)
 
 
 @pytest.mark.unit
@@ -67,6 +72,10 @@ def test_region_dice_keeps_overlaps_and_masks_invalid_voxels():
     score = np.array([[[[0.7, 0.51, 0.5], [0.9, 0.8, 0.1], [1, 1, 1]]]], dtype=np.float32)
     metric.update_state(target, score)
     np.testing.assert_allclose(metric.result(), (1 + 2 / 3) / 2)
+    assert metric.score_channels == ("region_0", "region_1", "region_2")
+    np.testing.assert_allclose(
+        keras.ops.convert_to_numpy(metric.per_class_dice()), [1, 2 / 3, np.nan]
+    )
 
 
 @pytest.mark.gpu
