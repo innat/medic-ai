@@ -451,6 +451,34 @@ native-stream pair does not establish quality parity or isolate the cause
 of the earlier collapse. Repeat with another shared initialization, ideally
 the earlier MedicAI initialization, and hold the validation probe fixed.
 
+### ACDC Historical-Start Control
+
+The v6 capture matched the archived v4 MedicAI model and optimizer hashes
+before the first update. Both native engines started with those exact mapped
+weights, completed all 512 updates, and used the same ten validation batch
+checksums as v5. The native training streams remained independent.
+
+| Final held-out Dice | MedicAI v5 | MedicAI v6 | Upstream v5 | Upstream v6 |
+| --- | ---: | ---: | ---: | ---: |
+| RV | 0.512 | 0.000 | 0.633 | 0.000 |
+| Myocardium | 0.626 | 0.277 | 0.429 | 0.194 |
+| LV | 0.768 | 0.720 | 0.743 | 0.696 |
+| Mean foreground | 0.635 | 0.332 | 0.601 | 0.297 |
+
+Neither engine predicted any RV on the common validation patches in any of
+the eight v6 epochs, despite 168,117 positive RV voxels in the fixed set.
+At epoch 8 MedicAI assigned 125,270 of those voxels to background, versus
+129,737 upstream. Myocardium was also absent from both predictions until
+epoch 8, when patch Dice reached 26.80% MedicAI and 19.20% upstream. LV
+started recovering in epoch 3. The MedicAI held-out result was close to
+v4 (0.332 vs. 0.322 mean), with zero RV in both.
+
+The collapse follows the tested initialization across engines, rather than
+being unique to MedicAI. This bounded comparison cannot rank initialization
+schemes or rule out interactions with native augmentation. A controlled next
+test is to hold batch order and the backbone fixed and swap only the
+segmentation head initialization between the two verified starts.
+
 ### Full BraTS Cache
 
 The CPU-only run saved all 369 labeled `3d_fullres` cases. The cache and
