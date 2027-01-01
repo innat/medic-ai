@@ -2,7 +2,14 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_epoch_probe import score_fixed_patches
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_epoch_probe import (
+    capture_medicai_initial,
+    restore_initial_weights,
+    restore_reference_initial,
+    score_fixed_patches,
+)
+from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_frozen_fit import weight_digest
+from benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc import write_json
 
 
 @pytest.mark.unit
@@ -52,3 +59,52 @@ def test_fitting_continues_after_in_epoch_prediction():
     model.fit(images, targets, epochs=2, batch_size=2, callbacks=[callback], verbose=0)
     assert callback.predictions == pytest.approx([0.6, 0.36])
     assert int(keras.ops.convert_to_numpy(model.optimizer.iterations)) == 2
+
+
+@pytest.mark.unit
+def test_capture_refuses_a_different_start_before_creating_archive(tmp_path):
+    model = keras.Sequential([keras.Input((1,)), keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+    with pytest.raises(ValueError, match="v4 initial state"):
+        capture_medicai_initial(model, tmp_path, {"updates": 0, "optimizer": [], "weights": []})
+    assert not (tmp_path / "shared_initial.npz").exists()
+
+
+@pytest.mark.unit
+def test_capture_and_restore_match_a_compiled_keras_model(tmp_path):
+    from benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume import _training_state
+    from medicai.trainers.nnunet.models.unet import UNet
+
+    model = UNet(spatial_dims=3, n_pooling=1, base_filters=2, max_filters=4, n_classes=4)
+    model(np.zeros((1, 4, 4, 4, 1), dtype=np.float32))
+    model.compile(optimizer=keras.optimizers.SGD(0.01, momentum=0.9), loss="mse")
+    model.optimizer.build(model.trainable_variables)
+    expected = _training_state(model)
+
+    receipt = capture_medicai_initial(model, tmp_path, expected)
+    write_json(tmp_path / "upstream_epochs.json", receipt)
+    model.seg_heads[-1].conv.bias.assign([1, 1, 1, 1])
+
+    assert restore_initial_weights(model, tmp_path) == receipt["initial_digest"]
+    assert _training_state(model) == expected
+
+
+@pytest.mark.unit
+def test_reverse_handoff_restores_the_exact_kernel_in_channel_first_layout(tmp_path):
+    torch = pytest.importorskip("torch")
+    kernel = np.arange(240, dtype=np.float32).reshape(2, 3, 2, 4, 5)
+    bias = np.arange(5, dtype=np.float32)
+    digest = weight_digest((bias, kernel))
+    np.savez(tmp_path / "shared_initial.npz", kernel=kernel, bias=bias)
+    write_json(
+        tmp_path / "medicai_initial.json",
+        {"initial_digest": digest, "matched_recorded_state": True},
+    )
+    reference = torch.nn.Conv3d(4, 5, (2, 3, 2))
+    params = {"kernel": (reference.weight, (2, 3, 4, 1, 0)), "bias": (reference.bias, None)}
+
+    assert restore_reference_initial(params, tmp_path) == digest
+    np.testing.assert_array_equal(
+        reference.weight.detach().numpy(), kernel.transpose(4, 3, 0, 1, 2)
+    )
+    np.testing.assert_array_equal(reference.bias.detach().numpy(), bias)

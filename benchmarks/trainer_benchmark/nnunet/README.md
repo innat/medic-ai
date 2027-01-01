@@ -98,6 +98,13 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_jax_padded_quality.py` | Screen decoder changes using held-out source-space Dice and matched consumed batches. |
 | `nnunet_jax_inference_drift.py` | Distinguish native repeat variability from decoder candidate output drift. |
 
+For the ACDC historical-start control, first run the `medicai` arm with
+`--epoch-probe` and `--capture-epoch-initial` pointing to a JSON file containing
+the `initial_state` object from the v4 logits-CE report. The run stops before
+its first update and only writes the shared archive if the state matches. Then
+run `upstream`, followed by `medicai`, with `--epoch-probe` alone. Without the
+capture step, upstream supplies the shared initialization as before.
+
 ## Loading, augmentation, and resampling
 
 | Script | Purpose |

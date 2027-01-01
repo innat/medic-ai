@@ -77,6 +77,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     uninterrupted = args.stage == "medicai"
     ce_mode = getattr(args, "ce_mode", None)
     epoch_probe = getattr(args, "epoch_probe", None)
+    expected_initial = getattr(args, "capture_epoch_initial", None)
     probe_batches = None
 
     class ClippedCETrainer(nnUNetTrainer):
@@ -88,6 +89,9 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     class InterruptedFit(RuntimeError):
         """Stop after the selected epoch has been backed up."""
 
+    class InitialWeightsCaptured(RuntimeError):
+        """Stop the capture at the fit boundary, before the first update."""
+
     class Audit(keras.callbacks.Callback):
         def on_train_begin(self, logs=None):
             if epoch_probe is not None:
@@ -96,6 +100,12 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
                     keras.ops.convert_to_numpy(self.model.optimizer.iterations)
                 ):
                     raise RuntimeError("Expected a fresh model with the built-in logits CE loss.")
+                if expected_initial is not None:
+                    expected = json.loads(expected_initial.read_text(encoding="utf-8"))
+                    report["initial_capture"] = capture_medicai_initial(
+                        self.model, epoch_probe, expected
+                    )
+                    raise InitialWeightsCaptured()
                 report["initial_digest"] = restore_initial_weights(self.model, epoch_probe)
             if ce_mode:
                 actual_logits = self.model.loss["final"].from_logits
@@ -201,6 +211,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     }
     if epoch_probe is not None:
         from .nnunet_acdc_epoch_probe import (
+            capture_medicai_initial,
             load_probe,
             restore_initial_weights,
             score_fixed_patches,
@@ -231,6 +242,8 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
         except InterruptedFit:
             if previous:
                 raise
+        except InitialWeightsCaptured:
+            return
 
     if not previous and not uninterrupted:
         (backup,) = pipeline.output_path.rglob("training_backup")
@@ -327,6 +340,11 @@ def main() -> None:
     parser.add_argument(
         "--epoch-probe", type=Path, help="Shared weights and frozen validation workspace."
     )
+    parser.add_argument(
+        "--capture-epoch-initial",
+        type=Path,
+        help="Verify against recorded state and stop before the first optimizer update.",
+    )
     args = parser.parse_args()
     if min(args.steps, args.val_steps) < 1 or args.epochs < 2:
         parser.error("Use positive step counts and at least two epochs.")
@@ -338,6 +356,8 @@ def main() -> None:
         parser.error("--ce-mode is only used for the uninterrupted MedicAI A/B.")
     if args.epoch_probe is not None and (args.stage not in {"upstream", "medicai"} or args.ce_mode):
         parser.error("--epoch-probe requires an uninterrupted default training arm.")
+    if args.capture_epoch_initial is not None and (args.stage != "medicai" or not args.epoch_probe):
+        parser.error("--capture-epoch-initial requires the MedicAI arm with --epoch-probe.")
     run(args)
 
 

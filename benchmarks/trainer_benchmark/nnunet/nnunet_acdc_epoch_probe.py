@@ -94,8 +94,53 @@ def load_probe(work: Path, plan: dict) -> tuple[dict, list]:
     return manifest, batches
 
 
+def capture_medicai_initial(model, work: Path, expected_state: dict) -> dict:
+    """Archive a freshly compiled model only if it matches the historical start."""
+    from keras import ops
+
+    from .nnunet_nifti_resume import _training_state
+
+    actual = _training_state(model)
+    mismatches = [name for name in actual if actual[name] != expected_state.get(name)]
+    if actual["updates"] or mismatches:
+        raise ValueError(
+            f"Could not reproduce the v4 initial state: {mismatches or ['updates']} differ."
+        )
+    params = parameter_map(model, reference=False)
+    arrays = {name: ops.convert_to_numpy(var) for name, (var, _) in params.items()}
+    np.savez(work / "shared_initial.npz", **arrays)
+    receipt = {
+        "initial_digest": weight_digest(arrays[name] for name in sorted(arrays)),
+        "initialization": "medicai_v4",
+        "matched_recorded_state": True,
+    }
+    write_json(work / "medicai_initial.json", receipt)
+    return receipt
+
+
+def restore_reference_initial(params: dict, work: Path) -> str:
+    """Load the verified Keras initialization into upstream's channel-first kernels."""
+    import torch
+
+    receipt = json.loads((work / "medicai_initial.json").read_text(encoding="utf-8"))
+    with np.load(work / "shared_initial.npz", allow_pickle=False) as arrays, torch.no_grad():
+        if set(params) != set(arrays.files):
+            raise ValueError("The upstream and MedicAI parameter maps differ.")
+        for name, (var, axes) in params.items():
+            array = arrays[name]
+            if axes is not None:
+                array = array.transpose(np.argsort(axes))
+            if array.shape != tuple(var.shape):
+                raise ValueError(f"Unexpected upstream weight shape for {name}.")
+            var.copy_(torch.as_tensor(np.ascontiguousarray(array), device=var.device))
+    digest = weight_digest(reference_array(*params[name]) for name in sorted(params))
+    if digest != receipt["initial_digest"] or not receipt["matched_recorded_state"]:
+        raise ValueError("The upstream layout did not reproduce the verified v4 weights.")
+    return digest
+
+
 def restore_initial_weights(model, work: Path) -> str:
-    """Load upstream weights into the built-in Keras layout and verify the digest."""
+    """Load shared weights into Keras and verify the digest observed by upstream."""
     from keras import ops
 
     params = parameter_map(model, reference=False)
@@ -142,10 +187,17 @@ class UpstreamEpochProbe:
         # The underlying module owns the same parameters when torch.compile is enabled.
         original = getattr(self.network, "_orig_mod", self.network)
         params = parameter_map(original, reference=True)
-        arrays = {name: reference_array(var, axes) for name, (var, axes) in params.items()}
-        np.savez(self.epoch_probe_path / "shared_initial.npz", **arrays)
+        if (self.epoch_probe_path / "medicai_initial.json").is_file():
+            digest = restore_reference_initial(params, self.epoch_probe_path)
+            initialization = "medicai_v4"
+        else:
+            arrays = {name: reference_array(var, axes) for name, (var, axes) in params.items()}
+            np.savez(self.epoch_probe_path / "shared_initial.npz", **arrays)
+            digest = weight_digest(arrays[name] for name in sorted(arrays))
+            initialization = "upstream"
         self.epoch_probe_report = {
-            "initial_digest": weight_digest(arrays[name] for name in sorted(arrays)),
+            "initial_digest": digest,
+            "initialization": initialization,
             "fixture_sha256": manifest["fixture_sha256"],
             "validation_batch_hashes": [row["sha256"] for row in manifest["batches"]],
             "epochs": [],
