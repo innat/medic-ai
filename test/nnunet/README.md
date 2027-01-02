@@ -10,15 +10,14 @@
 | `training/` | Compile, objectives, metrics, fit, distribution, and resume |
 | `inference/` | Sliding windows, TTA, export, evaluation, and postprocessing |
 | `workflows/` | End-to-end 2D, 3D, and cascade workflows |
-| `benchmarks/parity/` | Upstream comparisons, fixed-input replays, and parity tooling |
-| `benchmarks/performance/` | Benchmark and profiling tooling |
 
-From the repository root, run the entire suite or just the library tests:
+From the repository root, run the nnU-Net library tests:
 
 ```sh
 python -m pytest test/nnunet
-python -m pytest test/nnunet --ignore=test/nnunet/benchmarks
 ```
 
 Set `KERAS_BACKEND` before running pytest. Tests that need an optional
 dependency or multiple devices can skip when those requirements are not met.
+Benchmark scripts and their tests are maintained in the separate
+[nnU-Net benchmark suite](../../benchmarks/trainer_benchmark/nnunet/README.md).

@@ -199,9 +199,9 @@ Use a fresh work directory for each dataset or rerun.
 
 ```bash
 uv run --no-project --with-editable ./tmp/nnunet_official/nnUNet-master \
-  python -m benchmarks.trainer_benchmark.nnunet.nnunet_plan_parity upstream \
+  python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_plan_parity upstream \
   --brats-root path/to/BraTS2020 --cases 10 --work-dir path/to/audit --matched-patch 128 128 128
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_plan_parity medicai \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_plan_parity medicai \
   --brats-root path/to/BraTS2020 --cases 10 --work-dir path/to/audit --matched-patch 128 128 128
 ```
 
@@ -214,7 +214,7 @@ To reproduce the 20-case spacing audit, generate a manifest with the same
 source headers. Run the preparation in MedicAI's environment:
 
 ```bash
-python -c "from pathlib import Path; from benchmarks.trainer_benchmark.nnunet.nnunet_thick_slice import _prepare_cases; root = Path('path/to/Task05_Prostate').resolve(); out = Path('path/to/audit').resolve(); (out / 'modalities').mkdir(parents=True, exist_ok=True); manifest, _ = _prepare_cases(root, out / 'modalities', count=20); manifest.to_json(out / 'manifest.json')"
+python -c "from pathlib import Path; from benchmarks.trainer_benchmark.nnunet.workflows.nnunet_thick_slice import _prepare_cases; root = Path('path/to/Task05_Prostate').resolve(); out = Path('path/to/audit').resolve(); (out / 'modalities').mkdir(parents=True, exist_ok=True); manifest, _ = _prepare_cases(root, out / 'modalities', count=20); manifest.to_json(out / 'manifest.json')"
 ```
 
 Run the upstream and MedicAI commands above with `--manifest path/to/audit/manifest.json`,
@@ -239,9 +239,9 @@ inputs and both outputs at each endpoint. This is not exhaustive: a coarse
 interval can hide a transition if its endpoints agree.
 
 ```bash
-KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_boundaries \
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_planner_boundaries \
   --preset plain --output tmp/nnunet_planner_boundaries/plain.json
-KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_boundaries \
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_planner_boundaries \
   --preset resenc_m --output tmp/nnunet_planner_boundaries/resenc_m.json
 ```
 
@@ -325,7 +325,7 @@ targets. No raw-data I/O, augmentation or Grain prefetching is timed.
 ```bash
 for arm in 2d_current 2d_final_head 3d_current 3d_final_head; do
   KERAS_BACKEND=jax CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false \
-    python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_fit_memory "$arm" \
+    python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_planner_fit_memory "$arm" \
     --output "tmp/nnunet_planner_fit_memory/$arm.json"
 done
 ```
@@ -374,12 +374,12 @@ Each arm has a separate plan and training output directory.
 
 ```bash
 KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m \
-  benchmarks.trainer_benchmark.nnunet.nnunet_planner_full_fit prepare 3d_current \
+  benchmarks.trainer_benchmark.nnunet.planning.nnunet_planner_full_fit prepare 3d_current \
   --device cpu --work tmp/boundary-full-fit --output tmp/boundary-3d-prep.json
 for arm in 3d_current 3d_final_head; do
   for stage in loader fit; do
     KERAS_BACKEND=jax CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false \
-      python -m benchmarks.trainer_benchmark.nnunet.nnunet_planner_full_fit "$stage" "$arm" \
+      python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_planner_full_fit "$stage" "$arm" \
       --work tmp/boundary-full-fit --output "tmp/${arm}_${stage}.json"
   done
 done

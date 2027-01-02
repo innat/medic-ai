@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 from scipy.special import expit, softmax
 
-from benchmarks.trainer_benchmark.nnunet.nnunet_acdc_logit_precision import reference_resize
+from benchmarks.trainer_benchmark.nnunet.workflows.acdc.nnunet_acdc_logit_precision import (
+    reference_resize,
+)
 from medicai.trainers.nnunet import TaskSpec
 from medicai.trainers.nnunet.inference.predictor import (
     FinalOutputPredictor,
@@ -16,6 +18,7 @@ from medicai.trainers.nnunet.inference.predictor import (
 )
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.training.objectives import nnUNetDiceCELoss
+from medicai.trainers.nnunet.transforms.spatial import resampling
 
 
 @pytest.mark.parametrize("rank, activation", [(2, "softmax"), (3, "sigmoid")])
@@ -228,3 +231,26 @@ def test_source_export_probability_matches_fp64_half_pixel_grid(tmp_path, coarse
     np.testing.assert_array_equal(np.load(mask), expected.argmax(axis=-1))
     with np.load(scores) as archive:
         np.testing.assert_allclose(archive["probabilities"], expected, atol=1e-5, rtol=0)
+
+
+def test_production_export_grid_preserves_fractional_interpolation():
+    values = np.random.default_rng(3).normal(size=(4, 241, 17, 2)).astype(np.float32)
+    target = (7, 229, 23)
+    expected = reference_resize(values, target, axis=0)
+    actual = resampling.resize_export_scores(values, target, coarse_axis=0)
+    np.testing.assert_allclose(actual, expected, atol=5e-7)
+
+
+def test_production_export_grid_falls_back_before_integer_overflow(monkeypatch):
+    values = np.linspace(-2, 2, 32768, dtype=np.float32).reshape(1, 32768, 1)
+    target = (1, 32769)
+    resized = np.zeros((*target, 1), dtype=np.float32)
+
+    def legacy_resize(scores, shape, *, coarse_axis=None):
+        assert scores is values
+        assert shape == target
+        assert coarse_axis is None
+        return resized
+
+    monkeypatch.setattr(resampling, "resize_spatial", legacy_resize)
+    assert resampling.resize_export_scores(values, target) is resized

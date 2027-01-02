@@ -591,7 +591,7 @@ contains that parent):
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false \
-  python -m benchmarks.trainer_benchmark.nnunet.nnunet_cascade --dataset-root /data/brats2020 --work-dir /tmp/cascade-run
+  python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_cascade --dataset-root /data/brats2020 --work-dir /tmp/cascade-run
 ```
 
 The script runs one normal epoch for each of the three low-resolution folds,
@@ -610,10 +610,10 @@ This smoke run requires a naturally planned cascade rather than forcing one:
 
 ```bash
 export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_ct_cascade train \
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_ct_cascade train \
   --manifest path/to/lung/manifest.json --audit-dir path/to/audit/medicai \
   --work-dir path/to/empty_cascade_workspace
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_ct_cascade predict --work-dir path/to/empty_cascade_workspace
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_ct_cascade predict --work-dir path/to/empty_cascade_workspace
 ```
 
 The probe reuses the audited CT calibration and resolution grids. It trains
@@ -705,7 +705,7 @@ Install MedicAI and the upstream nnU-Net source in the same benchmark
 environment. Run deterministic NIfTI masks through both packages on CPU:
 
 ```bash
-KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_postprocessing_parity \
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.inference.nnunet_postprocessing_parity \
   --output-dir /tmp/nnunet-postprocessing-parity
 ```
 
@@ -724,7 +724,7 @@ fixtures on ordered rules, Dice, IoU, and source geometry, with zero voxel
 differences across all six fit masks and three held-out replay masks. This is
 synthetic method coverage for all three task types.
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_shared_brats_artifacts` runs one bounded upstream 3D BraTS
+`benchmarks.trainer_benchmark.nnunet.inference.nnunet_shared_brats_artifacts` runs one bounded upstream 3D BraTS
 fold on one GPU. It fits cleanup on two held-out-from-training masks and
 replays it on a third validation case reserved before rule selection. The
 output keeps the raw masks, both reference sets in separate directories,
@@ -745,7 +745,7 @@ model-quality comparison.
 To replay those artifacts through both source-space exporters:
 
 ```bash
-KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_export_parity \
+KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.inference.nnunet_export_parity \
   --artifacts /path/to/shared_artifacts --output-dir /tmp/nnunet-export-parity
 ```
 
@@ -772,7 +772,7 @@ The replay verifies the recorded checkpoint hash and uses the reserved BraTS
 case from the v1 run without retraining:
 
 ```bash
-KERAS_BACKEND=torch nnUNet_compile=false python -m benchmarks.trainer_benchmark.nnunet.nnunet_sliding_window_parity \
+KERAS_BACKEND=torch nnUNet_compile=false python -m benchmarks.trainer_benchmark.nnunet.inference.nnunet_sliding_window_parity \
   --artifacts /path/to/shared_artifacts --dataset-root /path/to/BraTS2020 \
   --output /tmp/sliding_window_parity.json --device cuda
 ```
@@ -787,7 +787,7 @@ this probe.
 
 #### Batched Window Timing
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_batched_sliding_window` times the existing one-tile path
+`benchmarks.trainer_benchmark.nnunet.inference.nnunet_batched_sliding_window` times the existing one-tile path
 and a dedicated CPU stitcher with one, two, or four tiles per JAX model call.
 All arms use the same upstream-preprocessed held-out BraTS case, tile geometry,
 Gaussian weights, and no mirroring. The JAX arms reload the same deterministic
@@ -1362,13 +1362,13 @@ scorer still checks the complete source affine. Both readers agreed on
 the staged geometry of patient 015's real ED/ES image and mask files.
 
 ```bash
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc prepare \
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_acdc prepare \
   --dataset-root /data/acdc --work tmp/acdc-shared \
   --output tmp/acdc-shared/fixture.json --verify-simpleitk
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc medicai \
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_acdc medicai \
   --fixture tmp/acdc-shared/fixture.json --work tmp/acdc-medicai \
   --output tmp/acdc-medicai/report.json
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_acdc upstream \
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_acdc upstream \
   --fixture tmp/acdc-shared/fixture.json --work tmp/acdc-upstream \
   --output tmp/acdc-upstream/report.json
 ```
@@ -1580,7 +1580,7 @@ backend-only or JIT-only comparison.
 After downloading the Kaggle outputs, compare the two backend directories:
 
 ```bash
-python benchmarks/trainer_benchmark/nnunet/nnunet_backend_comparison.py path/to/tensorflow path/to/jax
+python benchmarks/trainer_benchmark/nnunet/training/nnunet_backend_comparison.py path/to/tensorflow path/to/jax
 ```
 
 The comparison rejects mismatched plans, folds, or revisions and incomplete
@@ -1615,7 +1615,7 @@ Download and unpack [MSD Task05 Prostate](https://medicaldecathlon.com/dataaws/)
 With `medicai[nnunet]` and your Keras backend installed, run:
 
 ```bash
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_thick_slice --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_thick_slice --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
 ```
 
 The runner selects three labeled scans with a unique coarse axis and splits
@@ -1647,9 +1647,9 @@ Use the same local dataset to verify recovery and export in separate processes:
 
 ```bash
 export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume start --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume resume --work-dir path/to/empty_work_dir
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_nifti_resume export --work-dir path/to/empty_work_dir
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_nifti_resume start --dataset-root path/to/Task05_Prostate --work-dir path/to/empty_work_dir
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_nifti_resume resume --work-dir path/to/empty_work_dir
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_nifti_resume export --work-dir path/to/empty_work_dir
 ```
 
 This probe retains the planner's spacing and axis order, but reduces patch
@@ -1723,7 +1723,7 @@ To compare each plane and the whole volume with upstream-style scikit-image
 resize, install `scikit-image` in the benchmark environment and run:
 
 ```bash
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_spline_reference path/to/image.nii.gz --target-shape 21 256 288 --device cpu
+python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_spline_reference path/to/image.nii.gz --target-shape 21 256 288 --device cpu
 ```
 
 The report includes maximum error and RMSE in normalized units, plus warm
@@ -1761,7 +1761,7 @@ With JAX, `psutil`, `scikit-image`, and `medicai[nnunet]` installed, run each
 recipe in a fresh process on the same NIfTI image and grid:
 
 ```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_resampling_profile \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.planning.nnunet_resampling_profile \
   /data/BraTS20_Training_001_t1.nii --target-shape 128 192 256 \
   --device cpu --mode volume --recipe cubic_spline --output spline_cpu_volume.json
 ```
@@ -1812,11 +1812,11 @@ and run each loader in a fresh process:
 
 ```bash
 export KERAS_BACKEND=jax JAX_PLATFORMS=cpu
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
   --dataset-root /data/brats2020 --force-masks
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
   --recipe spatial --output spatial.json
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
+python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_profile --work-dir /tmp/brats-profile \
   --recipe intensity --output intensity.json
 ```
 
@@ -1846,17 +1846,8 @@ until training quality and production loader throughput are evaluated.
 
 ### Matched BraTS Fit Smoke Test
 
-Prepare the same BraTS cache with `nnunet_augmentation_profile` as above. In
-fresh JAX processes on one GPU, run each recipe against that cache:
-
-```bash
-KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_fit \
-  --work-dir /tmp/brats-profile --recipe spatial --output-dir /tmp/brats-spatial \
-  --report spatial_fit.json
-KERAS_BACKEND=jax XLA_PYTHON_CLIENT_PREALLOCATE=false python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_fit \
-  --work-dir /tmp/brats-profile --recipe intensity --output-dir /tmp/brats-intensity \
-  --report intensity_fit.json
-```
+This historical smoke test ran each recipe in a fresh JAX process on one GPU
+against the same BraTS cache. The temporary fit scripts are no longer maintained.
 
 Both runs retain the saved 3D patch and batch sizes, use the same holdout and
 seed, and start with a fresh optimizer. The comparison matches the initial
@@ -1873,8 +1864,8 @@ change exercises interpolation on BraTS even when the raw spacing already
 matches the unmodified plan. Fit the linear cache with `--recipe spatial`
 and the cubic cache with `--recipe intensity`, using `--pipeline-recipe`
 on both runs to bypass the timing probe's matched-transform overrides.
-Use `python -m benchmarks.trainer_benchmark.nnunet.nnunet_recipe_comparison --help` to compare cached
-labels and normalization masks and check the fit controls in a fresh process.
+The comparison was performed in a fresh process against the cached labels,
+normalization masks, and fit controls.
 This compares the two configurations as a whole; it is not
 an ablation or a quality benchmark, and it does not change library defaults.
 
@@ -1908,7 +1899,7 @@ With JAX and `medicai[nnunet]`, profile the seven intensity operations and the
 composed image-only recipe on one centered four-modality BraTS patch:
 
 ```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_stages \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_stages \
   --dataset-root /data/brats2020 --output intensity_stages.json
 ```
 
@@ -1944,14 +1935,14 @@ end-to-end speedup to an intensity change.
 
 ### Matched JAX Augmentation Benchmark
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_jit` compares eager and `Compose(jit_compile=True)`
+`benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_jit` compares eager and `Compose(jit_compile=True)`
 on JAX CPU, where the nnU-Net loader runs augmentation. It needs no dataset:
 
 ```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_jit \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_jit \
   --patch-size 128 128 128 --channels 4 --suite intensity --iterations 50 \
   --output nnunet-intensity-jit.json
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_jit \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_jit \
   --patch-size 64 64 --channels 3 --output nnunet-2d-jit.json
 ```
 
@@ -1987,7 +1978,7 @@ path, or omit `--suite` to run both.
 For the effect of **JIT boundaries on a chain**, run the separate ablation:
 
 ```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_jit \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_jit \
   --suite boundaries --patch-size 64 64 64 --channels 4 --iterations 50 \
   --output nnunet-jit-boundaries.json
 ```
@@ -2126,13 +2117,10 @@ any earlier adapter reads, before changing augmentation or sampler behavior.
 
 #### Grain Read-Order Probe
 
-On a preprocessed BraTS workspace, compare seeded batches with and without
-an extra two-batch probe and with a different Grain reader thread count:
-
-```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_sampling_probe \
-  --work-dir /tmp/brats-profile --report sampling_probe.json
-```
+This historical probe compared seeded batches with and without an extra
+two-batch read and with different Grain reader thread counts. The
+[sampler regression tests](../../../test/nnunet/sampling/test_nnunet_sampling_seed.py)
+now cover read-order invariance.
 
 The crop-only run disables spatial and intensity transforms; the augmented run
 uses the opt-in intensity recipe with its normal spatial transforms. In the local
@@ -2591,7 +2579,7 @@ geometry, and reject configuration comparisons with different recorded images.
 
 #### Paired Upstream And MedicAI BraTS Pilot
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats` runs upstream nnU-Net v2.8.1 and MedicAI
+`benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_brats` runs upstream nnU-Net v2.8.1 and MedicAI
 in separate processes on the same single GPU, then scores both against the
 original NIfTI masks with one scorer. The default pilot uses BraTS20 training
 cases 001-012 with cases 001, 005, and 009 held out. It matches fold, batch
@@ -2609,7 +2597,7 @@ Output includes fit wall time and per-case source-space Dice and IoU by
 region. A two-epoch, single-fold pilot is not a quality or memory parity study.
 
 Run `upstream`, `medicai`, then `compare` as separate invocations of
-`python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats`, using the same `--dataset-root`
+`python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_brats`, using the same `--dataset-root`
 and fresh `--work-dir` each time. Select one CUDA device; the MedicAI arm
 requires `KERAS_BACKEND=jax` and `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
 
@@ -2741,7 +2729,7 @@ deselected per backend.
 On one visible GPU with the paired benchmark dependencies installed, run:
 
 ```bash
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_jax_compile_comparison \
+python -m benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_compile_comparison \
   --dataset-root /data/brats2020 --work-dir /scratch/brats-compile \
   --output-dir /scratch/brats-compile-results
 ```
@@ -2915,7 +2903,7 @@ before optimizing either or changing prefetch defaults.
 #### Spatial Warp Kernels
 
 ```bash
-KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.nnunet_spatial_warp \
+KERAS_BACKEND=jax JAX_PLATFORMS=cpu python -m benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_spatial_warp \
   --dataset-root /data/brats2020 --work-dir /scratch/brats-warp \
   --report /scratch/brats-warp.json
 ```
@@ -3054,7 +3042,7 @@ gap instead of tuning loader threads.
 #### Paired BraTS Quality Study
 
 ```bash
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_paired_brats study \
+python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_paired_brats study \
   --dataset-root /data/brats2020 --work-dir /scratch/brats-study \
   --patch-size 128 128 128 --study-folds 0 1 --epochs 6 --train-steps 32
 ```
@@ -3127,7 +3115,7 @@ without changing the training objective based on these short fits.
 
 #### Paired Device-Resident Steps
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_resident_step` runs four stages: `prepare` on JAX CPU,
+`benchmarks.trainer_benchmark.nnunet.training.nnunet_resident_step` runs four stages: `prepare` on JAX CPU,
 then `upstream` and `medicai` in separate single-GPU processes, then
 `compare`. Pass the same `--dataset-root` and fresh `--work-dir` to all
 four. Defaults match the v89 fold 3 plans: 24 cases, 128-cubed patches,
@@ -3197,9 +3185,9 @@ training objective or metrics.
 
 #### Same-Network Backend Control
 
-Prepare resident BraTS batches with `benchmarks.trainer_benchmark.nnunet.nnunet_resident_step
+Prepare resident BraTS batches with `benchmarks.trainer_benchmark.nnunet.training.nnunet_resident_step
 prepare` on JAX CPU. In the same work directory, run
-`benchmarks.trainer_benchmark.nnunet.nnunet_matched_backend freeze` on CPU, then its `jax` and
+`benchmarks.trainer_benchmark.nnunet.training.nnunet_matched_backend freeze` on CPU, then its `jax` and
 `torch` stages in separate GPU processes with the matching
 `KERAS_BACKEND`, then `compare`. The defaults use two resident batches,
 four warmup calls and 16 timed calls per measurement.
@@ -3238,7 +3226,7 @@ convolution, and normalization backward paths before changing the model.
 
 #### Matched 3D Operator Profile
 
-Run `python -m benchmarks.trainer_benchmark.nnunet.nnunet_operator_profile jax --work-dir <work>`
+Run `python -m benchmarks.trainer_benchmark.nnunet.training.nnunet_operator_profile jax --work-dir <work>`
 with `KERAS_BACKEND=jax`, then `torch` with `KERAS_BACKEND=torch` on the
 same single GPU, then `compare` in either environment. It does not need
 BraTS volumes. The defaults profile representative channel-last
@@ -3305,7 +3293,7 @@ Use a separate environment with a pinned
 persists without changing the backend runtime.
 
 For the diagnostic sweep, add `--decoder-sweep` to each timing arm of
-`benchmarks.trainer_benchmark.nnunet.nnunet_operator_profile`, then run `compare --include-tensorflow`.
+`benchmarks.trainer_benchmark.nnunet.training.nnunet_operator_profile`, then run `compare --include-tensorflow`.
 It profiles three decoder resolutions and reports cached backward times
 for the input, kernel and bias gradients separately, verifying each against
 the full VJP. JAX is JIT-compiled; Torch and TensorFlow run eager. Separate
@@ -3342,7 +3330,7 @@ between samples; rerun the GPU timings before drawing conclusions there.
 With `KERAS_BACKEND=jax` and one visible GPU, run:
 
 ```sh
-python -m benchmarks.trainer_benchmark.nnunet.nnunet_jax_transpose_control --output-dir <output>
+python -m benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_transpose_control --output-dir <output>
 ```
 
 The control uses the same v95 middle decoder shape and shared weights and
@@ -3414,8 +3402,8 @@ keep the highest-resolution and inference paths native in that first trial.
 
 #### Matched Full-Model Decoder Trial
 
-Prepare resident 3D BraTS batches using `benchmarks.trainer_benchmark.nnunet.nnunet_resident_step
-prepare`, then run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_fit` with the `freeze`,
+Prepare resident 3D BraTS batches using `benchmarks.trainer_benchmark.nnunet.training.nnunet_resident_step
+prepare`, then run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_padded_fit` with the `freeze`,
 `native`, `padded`, and `compare` stages in separate processes sharing the
 same `--work-dir`. Use `KERAS_BACKEND=jax`, with GPU disabled for `freeze`.
 
@@ -3471,7 +3459,7 @@ by default.
 #### JAX Inference Drift Controls
 
 Prepare the same resident patches and frozen weights as the full-model
-trial. Run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_inference_drift capture` in a fresh process
+trial. Run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_inference_drift capture` in a fresh process
 for each `--phase cold|post_train` and `--arm native_a|native_b|padded`, using
 the same `--work-dir` and `--output-dir`, then run `compare --output-dir ...`.
 The cold processes run no training. The post-training processes run the
@@ -3504,7 +3492,7 @@ symbolic `training=True` shape probe. Compare a separate inference-only
 rebuild from the same weights before drawing conclusions about deployment
 or changing the tolerance.
 
-For the build-path control, run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_inference_drift
+For the build-path control, run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_inference_drift
 freeze --work-dir ...` after preparing the resident patches. It exports the
 same frozen weights as both the original benchmark artifact and a Keras
 weights file. Capture `--phase cold` and `--phase inference_only` in fresh
@@ -3536,10 +3524,10 @@ to put any differences in context.
 
 #### JAX Decoder Source-Space Quality Screen
 
-Run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_quality fit --work-dir ... --dataset-root ...
+Run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_padded_quality fit --work-dir ... --dataset-root ...
 --fold 0 --arm native_a` in a fresh single-GPU process. Run the same command
 with each arm (`native_a`, `native_b`, `padded`) on each of folds 0 and 1,
-then run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_padded_quality compare --work-dir ...`.
+then run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_padded_quality compare --work-dir ...`.
 Each fold uses a fixed seed (19 or 31) shared by its three arms, six epochs
 of 32 training batches, `128 x 128 x 128` patches and batch size two.
 The folds give six distinct BraTS holdouts from 12 cases. Each arm scores
@@ -3598,7 +3586,7 @@ diagnostics, not a direct measurement of the remaining speed gap.
 Run the matched protocol in a fresh working directory with:
 
 ```bash
-KERAS_BACKEND=jax python -m benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing \
+KERAS_BACKEND=jax python -m benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing \
   --dataset-root /data/brats --work-dir /tmp/brats_timing --output-dir /tmp/brats_results
 ```
 
@@ -3710,7 +3698,7 @@ as the faster measured MedicAI training path for this BraTS recipe.
 
 #### Nightly Torch And TensorFlow Training Screen
 
-`benchmarks.trainer_benchmark.nnunet.nnunet_backend_training study` compares stable and nightly Keras
+`benchmarks.trainer_benchmark.nnunet.training.nnunet_backend_training study` compares stable and nightly Keras
 Torch, stable Keras TensorFlow, and native JAX on the same BraTS fold. The
 nightly install is isolated with `--nightly-path`; each child prints its
 actual Keras version and import path. Each arm uses the same geometry,
@@ -3792,7 +3780,7 @@ run. Verify the candidate in a matched live, cached JAX fit before changing
 any production path. No inference was run.
 
 To check whether the resident result carries over to live training, run
-`benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-decoder-live` with a fresh work
+`benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-decoder-live` with a fresh work
 directory. Native, padded, and shuffle each seed a separate compilation
 cache on fold 0, then fit fold 1 in a fresh process with normal Grain
 sampling and augmentation. Each fit schedules four epochs of 32 training
@@ -3869,7 +3857,7 @@ shuffle yet. Separate cold and warm device-memory measurements before
 considering a live fit or a rollout.
 
 To separate first-call memory from steady memory, prepare and freeze the
-same resident batches, then run `benchmarks.trainer_benchmark.nnunet.nnunet_jax_decoder_memory study
+same resident batches, then run `benchmarks.trainer_benchmark.nnunet.training.nnunet_jax_decoder_memory study
 --work-dir ... --output-dir ...`. The lower-stage and all-stage shuffle
 variants each use a fresh cache and then a separate process that must load
 the same training executable. Each process follows one training trajectory:
@@ -3905,7 +3893,7 @@ not a default change. A cache miss still has the higher measured device
 requirement for this workload, and the measurements do not identify which
 internal compiler or runtime allocation caused it.
 
-For the next live check, run `benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing
+For the next live check, run `benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing
 --jax-highest-live` on the same 12-case BraTS fixture. Lower- and all-stage
 shuffle each seed their own cache on fold 0 and fit fold 1 in a fresh
 process. Require cache hits for the first training and patch-validation
@@ -3943,7 +3931,7 @@ path unchanged. Time consumed-batch input waits and synchronized training
 work in later epochs before attributing the missing live gain to the loader
 or model. The table excludes the seed fits, preparation, and inference.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-profile-live` to compare two
+Use `benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-profile-live` to compare two
 unfenced and two sampled target-fold fits after seeding the lower- and
 all-stage caches. Each sampled run fences every fourth batch in epochs
 2-4, for 24 matched observations. It first waits for the previous step's
@@ -3979,7 +3967,7 @@ Next, match the slow reads to their sampler and augmentation work and test
 whether a bounded loader change reduces the stalls without raising peak
 memory or changing batch order.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-trace-live-loader` to run the
+Use `benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-trace-live-loader` to run the
 two cached control fits alongside their loader-traced counterparts. It
 counts the 96 consumed training batches in epochs 2-4 separately from new
 fetches. Each fetch is matched to its Grain producer and device-transfer
@@ -4039,7 +4027,7 @@ threads for the same all-stage decoder, leaving prefetch depth fixed.
 Check warm throughput in untraced fits, tail waits in traced fits, sampled
 batch order, and host and GPU memory before changing a default.
 
-Run `benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-compare-reader-threads` for
+Run `benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-compare-reader-threads` for
 the reader study. One fit seeds the training and patch-validation caches;
 four target fits reuse them (two/four readers, traced/untraced). Only
 training reader concurrency varies. The report verifies identical Grain
@@ -4062,7 +4050,7 @@ cached decoder, validation settings and 500-batch prefetch depth.
 | Untraced sampled GPU peak | 9.58 GiB | 9.58 GiB |
 
 Keep four readers for this workload. Run
-`benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-compare-prefetch-buffer` to check
+`benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-compare-prefetch-buffer` to check
 whether a limit of 16 queued training batches preserves the throughput of
 the 500-batch control while reducing host memory. Both arms retain four
 training readers and unchanged validation settings. The report applies the
@@ -4086,7 +4074,7 @@ peak host RSS. All 41 slow fetches still waited for producers to finish.
 Do not lower the default based on this workload; another queue-depth
 comparison is lower priority than isolating the producer's CPU work.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_workflow_timing --jax-profile-producer` to revisit
+Use `benchmarks.trainer_benchmark.nnunet.workflows.nnunet_workflow_timing --jax-profile-producer` to revisit
 the v83 readiness attribution on the current center-output warp. The
 protocol uses one cache seed and four target fits: an untraced control,
 normal asynchronous tracing, a CPU wait at augmentation exit, and waits
@@ -4120,7 +4108,7 @@ copying. Spatial work is still the larger of the two chain waits, but the
 intensity and flip chain is also substantial. Profile the current
 128-cubed patch kernels on matched inputs before changing either chain.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_kernels` with `KERAS_BACKEND=jax` and
+Use `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_kernels` with `KERAS_BACKEND=jax` and
 `JAX_PLATFORMS=cpu` to profile those kernels in isolation. It prepares the
 same BraTS fold and captures eight real oversized crops from v118's slow
 sampler keys. The center-output image warp, categorical vote, optional
@@ -4160,7 +4148,7 @@ neighbor labels and interpolation weights across class votes. Require
 exact output IDs at boundaries, on ties, and on these keyed real crops
 before any live-fit comparison. Do not substitute nearest-neighbor labels.
 
-Add `--compare-vote` to `benchmarks.trainer_benchmark.nnunet.nnunet_augmentation_kernels` to test
+Add `--compare-vote` to `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_augmentation_kernels` to test
 the benchmark-only shared-neighbor implementation. Both kernels receive the
 same eight keyed BraTS crops, center output window, and affine matrices.
 The prototype gathers each corner once but retains the original padding
@@ -4188,7 +4176,7 @@ four readers. Verify seeded targets and output parity, warm throughput,
 loader stalls, and peak host/GPU memory before enabling the new vote in
 production.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_vote_live fit` for a training-only comparison on a
+Use `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_vote_live fit` for a training-only comparison on a
 single GPU. The reference and candidate use the same cached native JAX
 decoder, four Grain readers, and default prefetch buffer. Use
 `--decoder shuffle_all` to reproduce the experimental v122 decoder. The
@@ -4197,7 +4185,7 @@ first consumed batch including every target head, the ordered warm
 sampler keys in the traces, and matching optimizer updates. Compare the
 untraced warm epoch times and sampled host and GPU memory.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_vote_live loader` when only CPU is available. Fresh
+Use `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_vote_live loader` when only CPU is available. Fresh
 processes consume matched production Grain streams for four epochs, both
 as fast as possible and with a fixed 750 ms pause per batch. Both variants
 use one preprocessed cache and must match the sampler order and complete
@@ -4268,7 +4256,7 @@ The reference loader was already keeping up on this workload. Leave the
 shared vote benchmark-only rather than enabling it by default; revisit it
 when the production decoder changes or a workload is demonstrably input-bound.
 
-Use `benchmarks.trainer_benchmark.nnunet.nnunet_vote_live matrix` to compare both votes with both
+Use `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_vote_live matrix` to compare both votes with both
 decoders on the same T4, plus compiled upstream nnU-Net as a training-speed
 reference. Seed the native and all-stage JAX caches on fold 0, then run
 four untraced MedicAI target fits and one upstream fit on fold 1. All fits
@@ -4289,7 +4277,7 @@ the opt-in.
 
 ### Native 2D Batch Augmentation
 
-Run `benchmarks.trainer_benchmark.nnunet.nnunet_native_2d_batch_augmentation` with `KERAS_BACKEND=jax`
+Run `benchmarks.trainer_benchmark.nnunet.augmentation.nnunet_native_2d_batch_augmentation` with `KERAS_BACKEND=jax`
 in a fresh process for each `--mode patch` and `--mode batch`, with optional
 `--intensity`. Both paths augment on the CPU. The batch path uses a compiled
 loop with per-patch random seeds, not a vectorized warp. It is the pipeline

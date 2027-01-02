@@ -7,7 +7,7 @@ import keras
 import numpy as np
 import pytest
 
-from benchmarks.trainer_benchmark.nnunet.recipes import SpatialOnlyPipeline, comparison_plan
+from benchmarks.trainer_benchmark.nnunet.common.recipes import SpatialOnlyPipeline, comparison_plan
 from medicai.trainers.nnunet import (
     CaseRecord,
     CrossValidationConfig,
