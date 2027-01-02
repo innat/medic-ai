@@ -81,7 +81,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
-- [ ] Run a fresh Spleen fold and refit with the two-channel categorical head. Compare held-out Dice and source-space export against upstream before drawing conclusions from older one-channel benchmarks.
+- [ ] Run a fresh Spleen fold and refit with the two-channel categorical head. The paired runner passed local preparation; compare held-out Dice and source-space exports on the same real cases, and verify the refit exports a separate reserved image.
 
 ### Evaluation, Cascade And Export
 

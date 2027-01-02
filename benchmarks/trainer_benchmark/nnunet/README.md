@@ -29,7 +29,7 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `nnunet_training_math.py` | Compare upstream and MedicAI loss, gradients, deep-supervision weighting, pooled Dice, and one SGD update on deterministic inputs. |
 | `nnunet_update_parity.py` | Replay shared batches and initial projection weights for multiple epochs through the production MedicAI trainer and upstream loss/SGD. Record every update, momentum, running loss, pooled Dice, LR, and reference clipping events. This does not compare full-network training quality. |
 | `nnunet_heart_forward_parity.py` | Compare shared-weight plain U-Net features and every head on an MSD Heart patch, with optional frozen FP32 SGD updates. The shared-state and shared-gradient controls separate numerical accumulation from optimizer behavior. Both arms use matched two-channel heads. |
-| `nnunet_paired_heart.py` | Stage shared source files, generate the same fold, and require matching native plans before separate upstream and MedicAI GPU fits. Score held-out NIfTI exports on the source grid and report warm epoch time. This uses each implementation's native binary head and random augmentation. |
+| `nnunet_paired_heart.py` | Stage matching MSD Heart or Spleen splits for separate upstream and MedicAI GPU fits. Compare native plans, score held-out NIfTI on the source grid, and report warm epoch time. The Spleen refit can export a reserved case without including it in the training pool. |
 | `nnunet_heart_fit_profile.py` | Optional `--profile-fit` instruments the paired Heart runners instead of exporting predictions. It records actual iterator waits, train and validation walls, and epoch-end/checkpoint overhead. A separate MedicAI synchronized arm reads one loss scalar per step; the unfenced arm reports host dispatch rather than GPU kernel time. |
 | Heart decoder control | In the MedicAI arm of `nnunet_paired_heart.py`, `--decoder shuffle_eligible` changes only compatible 3D decoder stages. Add `--profile-fit synchronized` for timing, or omit profiling to test held-out Dice and source-space exports. The same cases, sampler, weight layout, and native inference path are retained. |
 | `nnunet_plan_parity.py` | Compare configurations and optional preprocessing on the same manifest; see the [planning audit](nnunet_plan_parity.md). |
@@ -47,6 +47,16 @@ KERAS_BACKEND=torch python -m benchmarks.trainer_benchmark.nnunet.nnunet_trainin
 | `kaggle_ct_cascade.py` | Runner wrapper for the staged CT memory checks; use `nnunet_ct_cascade.py` for the direct CLI. |
 | `nnunet_thick_slice.py` | Run an anisotropic prostate MRI workflow and verify coarse-axis resampling and export. |
 | `nnunet_nifti_resume.py` | Interrupt and resume a real 3D fit, then reload weights and verify NIfTI export. |
+
+For a bounded Spleen comparison, run `nnunet_paired_heart` with
+`--cohort spleen --cases 10 --folds 5 --epochs 3 --steps 24 --val-steps 6`.
+Run the `prepare` stage against the MSD source (or let it fetch the pinned
+archive when the input directory has no labeled cohort). Then run
+`upstream`, `medicai`, and optionally `refit` in separate processes with the
+same work directory. Both numbered-fold fits score the same held-out cases.
+The MedicAI refit instead validates checkpoint loading, source geometry, and
+label IDs on a reserved eleventh image. Differences in native plans remain
+visible in the preparation report; such runs do not establish matched speed.
 
 ## Training and inference performance
 
