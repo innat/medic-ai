@@ -94,7 +94,8 @@ def test_center_output_preserves_full_grid_votes_and_image_coordinates(matrix_ty
 
     source, target = (9, 10, 11), (6, 7, 8)
     window = center_window(source, target)
-    assert [(axis.start, axis.stop) for axis in window] == [(1, 7), (1, 8), (1, 9)]
+    # nnU-Net subtracts the integer half-width from the integer source center.
+    assert [(axis.start, axis.stop) for axis in window] == [(1, 7), (2, 9), (1, 9)]
     with keras.device("cpu"), jax.default_device(jax.devices("cpu")[0]):
         augmentor = AugmentationPipeline(
             AugmentationConfig(intensity_augmentation=True, label_fill_value=-1),
