@@ -514,7 +514,6 @@ def _prepare_medicai(args, work: Path, cases: dict, report: dict, *, trainer=Non
     pipeline = nnUNetPipeline(work, **trainer_options)
     DatasetManifest(
         TaskSpec(
-            "region_based",
             list(_MODALITIES),
             {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
             regions=_REGIONS,

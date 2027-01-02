@@ -23,7 +23,7 @@ def test_full_volume_metrics_mask_ignore_and_keep_false_positives(task_type):
         if task_type == "region_based"
         else {}
     )
-    task = TaskSpec(task_type, ["T1"], labels, ignore_class_ids=[9], **region_args)
+    task = TaskSpec(["T1"], labels, ignore_class_ids=[9], **region_args)
     ref = np.array([1, 1, 0, 9, 0]).reshape(1, 1, -1)
     pred = np.array([1, 0, 1, 1, 2 if task_type != "binary" else 0]).reshape(1, 1, -1)
     scores = score_volume(ref, pred, task)
@@ -54,7 +54,6 @@ class _ConstantRegionModel:
 @pytest.fixture
 def evaluation_pipeline(tmp_path, monkeypatch):
     task = TaskSpec(
-        "region_based",
         ["T1"],
         {"background": 0, "edema": 1, "core": 2},
         regions={"whole": [1, 2], "core": [2]},

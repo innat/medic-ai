@@ -73,7 +73,7 @@ def make_cohort(root: Path, configuration: str, *, smoke: bool) -> tuple[Dataset
     return (
         DatasetManifest(
             name="PlannerBoundaryFullFit",
-            task=TaskSpec("multi_class", ["MRI"], LABELS),
+            task=TaskSpec(["MRI"], LABELS),
             cases=cases,
         ),
         digest.hexdigest(),

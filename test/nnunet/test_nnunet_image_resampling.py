@@ -65,7 +65,7 @@ def test_default_spline_updates_cache_and_prediction_input(tmp_path):
     image_path, label_path = tmp_path / "image.npy", tmp_path / "label.npy"
     np.save(image_path, raw_image)
     np.save(label_path, raw_label)
-    task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
+    task = TaskSpec(["T1"], {"background": 0, "lesion": 1})
     manifest = DatasetManifest(
         task, [CaseRecord("case", image_path, label_path, input_layout="HW")]
     )

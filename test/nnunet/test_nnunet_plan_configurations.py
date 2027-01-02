@@ -146,9 +146,8 @@ def test_variable_spacing_ct_plans_same_cascade_as_upstream():
         spacings=[[depth_step, in_plane, in_plane] for _, depth_step, in_plane in scans],
         median_size=[127, 512, 512],
         median_spacing=[2.5, 0.78125, 0.78125],
-        task_type="binary",
         modalities=["CT"],
-        output_channels=1,
+        output_channels=2,
     )
 
     plan = planners.nnUNetPlanner(fingerprint).plan()
@@ -210,7 +209,7 @@ def test_planner_serializes_spacing_aware_topology(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "task_type,channels,activation",
-    [("binary", 1, "sigmoid"), ("multi_class", 3, "softmax"), ("region_based", 3, "sigmoid")],
+    [("multi_class", 2, "softmax"), ("multi_class", 3, "softmax"), ("region_based", 3, "sigmoid")],
 )
 def test_planner_uses_task_activation_at_both_resolutions(
     monkeypatch, task_type, channels, activation
@@ -227,6 +226,11 @@ def test_planner_uses_task_activation_at_both_resolutions(
 
     assert set(plan.configurations) == {"2d", "3d_fullres", "3d_lowres"}
     assert all(config.output_activation == activation for config in plan.configurations.values())
+
+
+def test_legacy_one_channel_plan_requires_a_new_run():
+    with pytest.raises(ValueError, match=r"One-channel binary.*rerun plan\(\)"):
+        nnUNetPlan(task_type="binary")
 
 
 @pytest.mark.parametrize("thick_axis_size, expected", [(18, 2.0), (50, 6.0)])

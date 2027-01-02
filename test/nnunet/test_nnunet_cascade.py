@@ -31,7 +31,6 @@ from medicai.trainers.nnunet.utils.config import (
 @pytest.fixture
 def cascade_source(tmp_path, monkeypatch):
     task = TaskSpec(
-        "region_based",
         ["T1"],
         {"background": 0, "outer": 1, "core": 4},
         regions={"whole": [1, 4], "core": [4]},
@@ -183,7 +182,7 @@ def test_cascade_trains_evaluates_and_predicts_from_saved_models(tmp_path, monke
     monkeypatch.setattr(planners, "MAX_VOXELS_3D", 8**3)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_STEPS_PER_EPOCH", 2)
     monkeypatch.setattr(pipeline_module, "_DEFAULT_VALIDATION_STEPS", 1)
-    task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
+    task = TaskSpec(["T1"], {"background": 0, "lesion": 1})
     rng = np.random.default_rng(8)
     cases = []
     affine = np.eye(4)

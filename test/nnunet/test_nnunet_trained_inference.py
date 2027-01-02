@@ -70,8 +70,9 @@ def test_export_profile_times_both_policies_and_keeps_mask_identical(tmp_path):
         affine=affine,
         reference=reference,
     )
-    logits = np.arange(120, dtype=np.float32).reshape(4, 5, 6, 1) - 40
-    task = TaskSpec("binary", ["MRI"], {"background": 0, "target": 1})
+    foreground = np.arange(120, dtype=np.float32).reshape(4, 5, 6, 1) - 40
+    logits = np.concatenate((np.zeros_like(foreground), foreground), axis=-1)
+    task = TaskSpec(["MRI"], {"background": 0, "target": 1})
     report = profile_source_export(
         volume, VolumePrediction(logits, from_logits=True), task, tmp_path, repeats=2
     )

@@ -181,7 +181,6 @@ def stage_cohort(
     if name == "brats":
         dims = 3
         task = TaskSpec(
-            "region_based",
             list(_MODALITIES),
             {"background": 0, "edema": 1, "core": 2, "enhancing": 3},
             regions={"whole_tumor": [1, 2, 3], "tumor_core": [2, 3], "enhancing_tumor": [3]},
@@ -204,7 +203,7 @@ def stage_cohort(
         cases = [
             CaseRecord(key, row["image"], row["label"]) for key, row in sorted(normalized.items())
         ]
-        task = TaskSpec("multi_class", ["cineMRI"], LABELS)
+        task = TaskSpec(["cineMRI"], LABELS)
         provenance = {
             "adapter": "shared reconciled NIfTI headers",
             "patients_per_group": count // ACDC_FRAME_INCREMENT,
@@ -222,7 +221,6 @@ def stage_cohort(
             else {"background": 0, ("left_atrium" if name == "heart" else "spleen"): 1}
         )
         task = TaskSpec(
-            "multi_class" if name == "btcv" else "binary",
             ["MRI" if name == "heart" else "CT"],
             labels,
         )
@@ -238,7 +236,6 @@ def stage_cohort(
         ]
         channels = ["CT"] if dims == 3 else ["US"] if name == "busi" else ["R", "G", "B"]
         task = TaskSpec(
-            "binary",
             channels,
             {"background": 0, foreground: 1},
             ignore_class_ids=[2] if dims == 3 else [],

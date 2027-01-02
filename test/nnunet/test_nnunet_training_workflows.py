@@ -115,7 +115,7 @@ def _fixture_pipeline(
     labels = {"background": 0, "object": 1}
     if task_type == "multi_class":
         labels["another_object"] = 2
-    task = TaskSpec(task_type=task_type, channel_names=["T1"], class_names=labels)
+    task = TaskSpec(channel_names=["T1"], class_names=labels)
     rng = np.random.default_rng(13)
     cases = []
     for case_index in range(3):
@@ -218,7 +218,7 @@ def test_jax_fullres_loader_enables_center_output_and_matches_reference(tmp_path
 @pytest.mark.integration
 @pytest.mark.filterwarnings("error:.*shuffle=True.*grain dataset:UserWarning")
 @pytest.mark.parametrize("configuration", ["2d", "3d_fullres"])
-@pytest.mark.parametrize("task_type, channels", [("binary", 1), ("multi_class", 3)])
+@pytest.mark.parametrize("task_type, channels", [("binary", 2), ("multi_class", 3)])
 def test_categorical_training_from_saved_cache(
     tmp_path, monkeypatch, configuration, task_type, channels
 ):
@@ -234,7 +234,7 @@ def test_categorical_training_from_saved_cache(
     final_target = targets["final"]
     assert final_target.shape == (config.batch_size, *config.patch_size, 1)
     assert final_target.dtype == np.int32
-    np.testing.assert_array_equal(np.unique(final_target), np.arange(2 if channels == 1 else 3))
+    np.testing.assert_array_equal(np.unique(final_target), np.arange(channels))
     original_call = UNet.__call__
 
     def reject_eager_probe(self, inputs, *args, **kwargs):
@@ -250,13 +250,16 @@ def test_categorical_training_from_saved_cache(
     assert prediction.shape == (1, *config.patch_size, channels)
     assert np.isfinite(prediction).all()
     (provenance_path,) = pipeline.output_path.rglob("training_run.json")
-    metadata = json.loads(provenance_path.read_text())["run_metadata"]
+    provenance = json.loads(provenance_path.read_text())
+    metadata = provenance["run_metadata"]
     assert "training_data" not in metadata  # No full cache scan for ordinary training.
     assert metadata["inference_mirror_axes"] == list(range(config.spatial_dims))
-    assert metadata["ensemble_contract"]["task"]["task_type"] == task_type
+    assert "task_type" not in metadata["ensemble_contract"]["task"]
+    assert provenance["task_type"] == "multi_class"
     assert "intensity_augmentation" not in metadata
-    if channels > 1:
-        np.testing.assert_allclose(prediction.sum(axis=-1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(prediction.sum(axis=-1), 1.0, atol=1e-5)
+    losses = pipeline._compiled_trainer.losses
+    assert all(loss.from_logits for loss in losses.values())
 
 
 @pytest.mark.integration
@@ -310,7 +313,8 @@ def test_default_intensity_recipe_trains_and_records_provenance(
         (case,) = result["metric_per_case"]
         assert np.load(case["prediction_file"]).shape == (16, 16, 16)
         with np.load(case["probabilities_file"]) as archive:
-            assert archive["probabilities"].shape == (16, 16, 16, 1)
+            assert archive["probabilities"].shape == (16, 16, 16, 2)
+            assert archive["channel_names"].tolist() == ["background", "object"]
             assert np.isfinite(archive["probabilities"]).all()
     spatial_only = open_pipeline(output_path=pipeline.output_path)
     spatial_only.compile(jit_compile=False)
@@ -441,7 +445,7 @@ def test_resume_restores_epoch_optimizer_and_schedule(tmp_path, monkeypatch, wid
             model = snapshot.load_model(checkpoint=name)
             assert model.max_filters == width
             prediction = keras.ops.convert_to_numpy(model(sample, training=False)["final"])
-            assert prediction.shape == (*sample.shape[:-1], 1)
+            assert prediction.shape == (*sample.shape[:-1], 2)
             assert np.isfinite(prediction).all()
         expected = pipeline._compiled_trainer.model(sample, training=False)["final"]
         np.testing.assert_allclose(prediction, keras.ops.convert_to_numpy(expected), atol=1e-6)

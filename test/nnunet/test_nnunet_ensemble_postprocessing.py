@@ -12,7 +12,7 @@ from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 @pytest.fixture
 def ensemble_inputs(tmp_path):
-    task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
+    task = TaskSpec(["T1"], {"background": 0, "lesion": 1})
     affine = np.diag([-1.5, 2, 3, 1])
     truth = np.zeros((7, 7, 7), dtype=np.int16)
     truth[1:3, 1:3, 1:3] = 1
@@ -41,7 +41,10 @@ def ensemble_inputs(tmp_path):
             probability_file = folder / f"{case.id}.npz"
             prediction_file = folder / f"{case.id}.nii.gz"
             np.savez(
-                probability_file, probabilities=probability, affine=affine, channel_names=["lesion"]
+                probability_file,
+                probabilities=np.concatenate((1 - probability, probability), axis=-1),
+                affine=affine,
+                channel_names=["background", "lesion"],
             )
             nib.save(nib.Nifti1Image(predicted, affine), prediction_file)
             report = {
@@ -96,7 +99,12 @@ def test_rejects_cross_configuration_probabilities_with_wrong_geometry(ensemble_
     pipeline, root, affine, truth = ensemble_inputs
     path = root / "3d_fullres" / "fold_0" / "validation" / "a.npz"
     affine[0, 3] += 5
-    np.savez(path, probabilities=truth[..., None], affine=affine, channel_names=["lesion"])
+    np.savez(
+        path,
+        probabilities=np.stack((1 - truth, truth), axis=-1),
+        affine=affine,
+        channel_names=["background", "lesion"],
+    )
     with pytest.raises(ValueError, match="geometry"):
         pipeline.select_best_configuration(ensembles=True)
 

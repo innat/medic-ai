@@ -8,7 +8,7 @@ from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, 
 
 def _trainer(tmp_path, **config):
     model = keras.Sequential([keras.Input((2, 2, 1)), keras.layers.Conv2D(1, 1)])
-    plan = nnUNetPlan(task_type="binary", plan_2d=NetworkConfig(n_classes=1))
+    plan = nnUNetPlan(plan_2d=NetworkConfig(n_classes=2))
     return nnUNetTrainer(
         model=model,
         plan=plan,

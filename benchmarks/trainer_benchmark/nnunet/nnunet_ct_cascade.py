@@ -136,7 +136,8 @@ def _prepare(
         or fingerprint.n_cases != len(case_ids)
         or plan.dataset_name != source.name
         or source.channel_names != ["CT"]
-        or source.task.task_type != "binary"
+        or source.task.regions
+        or set(source.class_names.values()) != {0, 1}
         or not {_LOWRES, _FULLRES, _CASCADE} <= plan.configurations.keys()
     ):
         raise ValueError("Provide a matching audited binary CT manifest with a planned cascade.")

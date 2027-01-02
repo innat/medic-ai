@@ -44,7 +44,7 @@ class nnUNetDataset:
         train_cfg: Training configuration containing ``iters_per_epoch`` and
             optionally ``use_fg_oversampling`` and ``deep_supervision``.
         net_cfg: Selected network configuration, including pooling kernels.
-        task_type: ``"binary"``, ``"multi_class"``, or ``"region_based"``.
+        task_type: Derived ``"multi_class"`` or ``"region_based"`` mode.
         augment: Whether to apply the supplied augmentor.
         final_patch_size: Network input patch size. Defaults to ``patch_size``.
         oversample_foreground_percent: Fraction of batch slots reserved for
@@ -67,7 +67,7 @@ class nnUNetDataset:
     Returns:
         Batches are ``(image_batch, label_batch)`` pairs. With deep supervision
         enabled, targets are a mapping keyed like the model outputs.
-        Binary and sparse multiclass targets have a trailing singleton channel.
+        Sparse categorical targets have a trailing singleton channel.
     """
 
     def __init__(

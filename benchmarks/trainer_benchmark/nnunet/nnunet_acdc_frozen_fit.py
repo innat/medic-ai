@@ -173,7 +173,7 @@ def medicai_streams(
 
     pipeline = nnUNetPipeline(args.work / "medicai")
     DatasetManifest(
-        task=TaskSpec("multi_class", ["cineMRI"], LABELS),
+        task=TaskSpec(["cineMRI"], LABELS),
         cases=[CaseRecord(key, c["image"], c["label"]) for key, c in cases.items()],
         name=dataset_name,
     ).to_json(pipeline.manifest_file)

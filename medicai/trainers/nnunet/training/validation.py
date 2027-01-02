@@ -8,14 +8,14 @@ from typing import Any
 import keras
 from keras import ops
 
-from medicai.trainers.nnunet.metadata.manifest import TaskSpec
+from medicai.trainers.nnunet.metadata.manifest import TaskSpec, canonical_task_type
 
 
 @keras.saving.register_keras_serializable(package="medicai_nnunet", name="_ForegroundDice")
 class nnUNetForegroundDice(keras.metrics.Metric):
     """Pool hard counts across channel-last 2D or 3D batches before scoring.
 
-    Binary and multiclass labels contain sparse IDs. Region targets contain
+    Categorical labels contain sparse IDs. Region targets contain
     overlapping binary channels, followed by validity if ignore IDs are set.
     The result excludes background and channels with no predicted or true
     positives. An entirely empty foreground score is undefined (NaN).
@@ -31,7 +31,7 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         dtype: str = "float32",
     ) -> None:
         super().__init__(name=name, dtype=dtype)
-        self.task_type = task_type
+        self.task_type = canonical_task_type(task_type)
         self.num_classes = num_classes
         self.ignore_class_ids = tuple(ignore_class_ids)
         self.target_class_ids = tuple(target_class_ids)
@@ -48,7 +48,7 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         # Convert both inputs on the active device before combining their masks.
         y_true = ops.convert_to_tensor(y_true)
         y_pred = ops.convert_to_tensor(y_pred)
-        if self.task_type in {"binary", "multi_class"}:
+        if self._categorical:
             ids = ops.cast(y_true, "int32")
             if len(ids.shape) == len(y_pred.shape):
                 ids = ops.squeeze(ids, axis=-1)
@@ -56,16 +56,12 @@ class nnUNetForegroundDice(keras.metrics.Metric):
             valid = ops.ones_like(ids, dtype="bool")
             for ignored_id in self.ignore_class_ids:
                 valid = valid & (ids != ignored_id)
-            if self._categorical:
-                classes = ops.convert_to_tensor(self._class_ids, dtype="int32")
-                targets = ids == classes
-                predictions = ops.cast(ops.argmax(y_pred, axis=-1), "int32")[..., None] == classes
-            else:
-                targets = ids == 1
-                predictions = y_pred > 0.5
+            classes = ops.convert_to_tensor(self._class_ids, dtype="int32")
+            targets = ids == classes
+            predictions = ops.cast(ops.argmax(y_pred, axis=-1), "int32")[..., None] == classes
         else:
             predictions = y_pred > 0.5
-            if self.task_type == "region_based" and self.ignore_class_ids:
+            if self.ignore_class_ids:
                 if y_true.shape[-1] != self.num_classes + 1:
                     raise ValueError("Region targets with ignore IDs require a validity channel.")
                 valid = y_true[..., -1:] > 0
@@ -91,8 +87,7 @@ class nnUNetForegroundDice(keras.metrics.Metric):
         """Return stable class ID or zero-based region keys in score order."""
         if self.task_type == "region_based":
             return tuple(f"region_{index}" for index in range(self.num_classes))
-        ids = self._class_ids if self._categorical else (1,)
-        return tuple(f"class_{index}" for index in ids)
+        return tuple(f"class_{index}" for index in self._class_ids)
 
     def score_names(self, task: TaskSpec | None = None) -> tuple[str, ...]:
         """Resolve readable score names in metric order, falling back to unique channel IDs."""
@@ -105,8 +100,7 @@ class nnUNetForegroundDice(keras.metrics.Metric):
                 return channels
         else:
             by_id = {index: name for name, index in task.class_names.items()}
-            ids = self._class_ids if self._categorical else (1,)
-            names = tuple(by_id.get(index, "") for index in ids)
+            names = tuple(by_id.get(index, "") for index in self._class_ids)
         slugs = [re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") for name in names]
         counts = Counter(slugs)
         reserved = set(channels)

@@ -330,7 +330,7 @@ def run(
         "audit_patch": shape,
         "lower": location,
         "foreground_voxels": int(np.count_nonzero(mask == 1)),
-        "head_contract": "Matched two-channel softmax; not the native MedicAI binary head.",
+        "head_contract": "Matched two-channel categorical head.",
         "update_mode": update_mode,
         **compare_plain_forward(
             model,

@@ -30,7 +30,7 @@ def _prepare_cases(
     metadata = json.loads((root / "dataset.json").read_text(encoding="utf-8"))
     modalities = [metadata["modality"][key] for key in sorted(metadata["modality"], key=int)]
     labels = {name: int(class_id) for class_id, name in metadata["labels"].items()}
-    task = TaskSpec("multi_class", modalities, labels)
+    task = TaskSpec(modalities, labels)
     cases, references = [], []
     for pair in sorted(metadata["training"], key=lambda item: item["image"]):
         image_path, label_path = root / pair["image"], root / pair["label"]

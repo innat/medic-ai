@@ -73,7 +73,7 @@ def make_pipeline(root, monkeypatch, spatial_dims):
         )
     pipeline = nnUNetPipeline(root)
     DatasetManifest(
-        TaskSpec("binary", ["MRI"], {"background": 0, "object": 1}, ignore_class_ids=[2]),
+        TaskSpec(["MRI"], {"background": 0, "object": 1}, ignore_class_ids=[2]),
         cases,
         spatial_dims=spatial_dims,
         input_layout=layout,
@@ -184,4 +184,4 @@ def test_single_host_data_parallel_fit_and_resume(tmp_path, monkeypatch, spatial
     images, _ = next(iter(reopened.dataset(split="validation", cross_validation=cv)))
     assert len(images) == 2
     selected = reopened.load_model(checkpoint="final")
-    assert selected(images[:1], training=False)["final"].shape == images[:1].shape
+    assert selected(images[:1], training=False)["final"].shape == (*images[:1].shape[:-1], 2)

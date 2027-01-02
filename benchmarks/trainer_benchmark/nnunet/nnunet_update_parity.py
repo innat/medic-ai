@@ -120,7 +120,7 @@ def run_medicai(
     jit_compile: bool,
 ) -> list[dict]:
     """Use the production trainer's compile, SGD, loss weights, and epoch scheduler."""
-    activation = "softmax" if task == "multi_class" else "sigmoid"
+    activation = "sigmoid" if task == "region_based" else "softmax"
     channels = TASK_CHANNELS[task]
     shape = (8,) * rank
     inputs = keras.Input((*shape, FEATURES))
@@ -146,7 +146,7 @@ def run_medicai(
         val_dataset=FrozenBatches(batches[:1]),
         plan=nnUNetPlan(
             dataset_name=f"frozen_{task}_{rank}",
-            task_type=task,
+            task_type="region_based" if task == "region_based" else "multi_class",
             ignore_class_ids=[] if ignore is None else [ignore],
             plan_2d=network if rank == 2 else None,
             plan_3d_fullres=network if rank == 3 else None,
@@ -221,8 +221,6 @@ def run_upstream(
             opt.zero_grad(set_to_none=True)
             logits = torch.from_numpy(features) @ parameters[0] + parameters[1]
             heads = [head_view(logits, rank, 2**i).movedim(-1, 1) for i in range(len(HEADS))]
-            if task == "binary":
-                heads = [torch.cat((torch.zeros_like(value), value), dim=1) for value in heads]
             labels = [torch.from_numpy(value) for value in targets]
             loss = loss_fn(heads, labels)
             loss.backward()

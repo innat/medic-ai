@@ -39,9 +39,7 @@ def test_thick_slice_preprocessing_does_not_choose_an_arbitrary_tied_axis():
     image = np.arange(12, dtype=np.float32).reshape(3, 2, 2)
     source, target = (4, 4, 1), (2, 2, 1)
     (ordinary,) = resample_channels([image], source, target, "3d_fullres")
-    (tied,) = resample_channels(
-        [image], source, target, "3d_fullres", separate_coarse_axis=True
-    )
+    (tied,) = resample_channels([image], source, target, "3d_fullres", separate_coarse_axis=True)
     np.testing.assert_array_equal(tied, ordinary)
 
 
@@ -55,9 +53,18 @@ def test_normalization_mask_uses_source_modalities_and_the_planned_grid(tmp_path
         np.save(path, array)
     output = tmp_path / "case.npz"
     preprocessing.preprocess_case(
-        paths, None, (2, 0.5, 1), ["z_score", "none"], {}, ["T1", "T2"], output,
-        do_crop=False, original_spacing_override=(1, 4, 1), image_layout="DHW",
-        transpose_forward=(1, 0, 2), separate_coarse_axis=True,
+        paths,
+        None,
+        (2, 0.5, 1),
+        ["z_score", "none"],
+        {},
+        ["T1", "T2"],
+        output,
+        do_crop=False,
+        original_spacing_override=(1, 4, 1),
+        image_layout="DHW",
+        transpose_forward=(1, 0, 2),
+        separate_coarse_axis=True,
         use_mask_for_norm={"T1": True, "T2": False},
     )
     expected = ((first != 0) | (second != 0)).transpose(1, 0, 2).repeat(2, axis=0).repeat(2, axis=1)
@@ -83,9 +90,7 @@ def test_image_modalities_must_have_matching_spatial_shapes(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not match the other modalities"):
-        preprocessing.load_image_channels(
-            list(arrays), expected_spatial_dims=3, image_layout="DHW"
-        )
+        preprocessing.load_image_channels(list(arrays), expected_spatial_dims=3, image_layout="DHW")
 
 
 def test_nifti_modalities_must_have_matching_affines(monkeypatch):
@@ -100,9 +105,7 @@ def test_nifti_modalities_must_have_matching_affines(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not match"):
-        preprocessing.load_image_channels(
-            list(arrays), expected_spatial_dims=3, image_layout="DHW"
-        )
+        preprocessing.load_image_channels(list(arrays), expected_spatial_dims=3, image_layout="DHW")
 
 
 def test_modalities_must_have_matching_spacing(monkeypatch):
@@ -115,9 +118,7 @@ def test_modalities_must_have_matching_spacing(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="spacing .* expected .* other modalities"):
-        preprocessing.load_image_channels(
-            list(arrays), expected_spatial_dims=3, image_layout="DHW"
-        )
+        preprocessing.load_image_channels(list(arrays), expected_spatial_dims=3, image_layout="DHW")
 
 
 def test_channel_free_image_layout_gets_channel_axis_when_stacked(monkeypatch):
@@ -153,14 +154,7 @@ def test_image_loader_returns_source_nifti_affine(monkeypatch):
     np.testing.assert_array_equal(source_affine, affine)
 
 
-@pytest.mark.parametrize(
-    ("task_type", "expected"),
-    [
-        ("multi_class", np.asarray([0, 1, 2, 0, 1, 2, 0, 1], dtype=np.int64)),
-        ("binary", np.asarray([0, 1, 2, 0, 1, 2, 0, 1], dtype=np.int64)),
-    ],
-)
-def test_preprocessing_preserves_configured_ignore_label_id(monkeypatch, task_type, expected):
+def test_loading_categorical_masks_preserves_all_raw_ids(monkeypatch):
     labels = np.asarray([0, 1, 2, 0, 1, 2, 0, 1], dtype=np.int16).reshape(2, 2, 2)
     monkeypatch.setattr(
         "medicai.trainers.nnunet.preprocessing.load_medical_image",
@@ -170,13 +164,11 @@ def test_preprocessing_preserves_configured_ignore_label_id(monkeypatch, task_ty
     result = load_labels(
         "label.npy",
         spatial_dims=3,
-        task_type=task_type,
-        ignore_class_ids=[2],
-        target_class_ids=[1],
         label_layout="DHW",
     )
 
-    np.testing.assert_array_equal(result.reshape(-1), expected)
+    assert result.dtype == np.int64
+    np.testing.assert_array_equal(result, labels)
 
 
 def test_foreground_locations_exclude_configured_ignore_label_id():

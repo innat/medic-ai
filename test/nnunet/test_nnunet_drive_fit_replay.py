@@ -47,7 +47,7 @@ def test_frozen_fit_replays_the_live_grain_epoch_sequence(tmp_path, monkeypatch)
         np.save(mask, label)
         cases.append(CaseRecord(f"case_{index}", path, mask))
     manifest = DatasetManifest(
-        TaskSpec("binary", ["MRI"], {"background": 0, "object": 1}),
+        TaskSpec(["MRI"], {"background": 0, "object": 1}),
         cases,
         spatial_dims=2,
         input_layout="HW",

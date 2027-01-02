@@ -19,7 +19,6 @@ def test_native_2d_estimate_comparison_keeps_production_activation_count():
         sizes=[shape] * 20,
         median_size=shape,
         median_spacing=spacing,
-        task_type="binary",
         spatial_dims=2,
     )
     count = planners.patch_activation_count

@@ -27,8 +27,12 @@ def test_registered_optimizer_is_cloned_for_a_new_fold():
     ("factory", "class_name", "saved_name"),
     [
         (nnUNetSGD, "nnUNetSGD", "_NNUNetSGD"),
-        (lambda: nnUNetDiceCELoss("binary", 1, False), "nnUNetDiceCELoss", "_NNUNetDiceCELoss"),
-        (lambda: nnUNetForegroundDice("binary", 1), "nnUNetForegroundDice", "_ForegroundDice"),
+        (
+            lambda: nnUNetDiceCELoss("multi_class", 2, False),
+            "nnUNetDiceCELoss",
+            "_NNUNetDiceCELoss",
+        ),
+        (lambda: nnUNetForegroundDice("multi_class", 2), "nnUNetForegroundDice", "_ForegroundDice"),
     ],
 )
 def test_builtin_compile_objects_keep_saved_identifiers(factory, class_name, saved_name):

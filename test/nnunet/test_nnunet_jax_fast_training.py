@@ -51,7 +51,7 @@ def test_fast_training_records_recipe_and_checkpoint_keeps_native_inference(tmp_
         cases.append(CaseRecord(f"case_{i}", image_path, label_path, "DHW", (1, 1, 1)))
 
     pipe = nnUNetPipeline(tmp_path, jax_fast_training=True)
-    task = TaskSpec("binary", ["MR"], {"background": 0, "object": 1})
+    task = TaskSpec(["MR"], {"background": 0, "object": 1})
     DatasetManifest(task, cases, name="Fast3D").to_json(pipe.manifest_file)
     plan = pipe.plan()
     cfg = plan.get_configuration("3d_fullres")

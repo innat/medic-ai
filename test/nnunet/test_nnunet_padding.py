@@ -41,7 +41,6 @@ def test_padding_becomes_background_without_removing_annotated_ignore_ids(
     if task_type == "region_based":
         labels["core"] = 4
     task = TaskSpec(
-        task_type,
         ["image"],
         labels,
         ignore_class_ids=[ignore_id],

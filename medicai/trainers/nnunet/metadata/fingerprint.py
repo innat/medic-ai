@@ -68,12 +68,7 @@ def fingerprint_dataset(
 
     dataset_name = dataset_name or manifest.dataset_name
     n_classes = len(classes_by_id)
-    if task_type == "region_based":
-        output_channels = len(manifest.regions)
-    elif task_type == "binary":
-        output_channels = 1
-    else:
-        output_channels = n_classes
+    output_channels = len(manifest.regions) if task_type == "region_based" else n_classes
 
     spacings = []
     sizes = []

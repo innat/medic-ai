@@ -108,7 +108,6 @@ def _prepare_brats(dataset_root: Path) -> tuple[DatasetManifest, list[Path]]:
         spacing = nib.load(reference).header.get_zooms()[:3]
         np.testing.assert_allclose(spacing, spacing[0], rtol=1e-4)
     task = TaskSpec(
-        "region_based",
         list(_MODALITIES),
         {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
         regions=_REGIONS,

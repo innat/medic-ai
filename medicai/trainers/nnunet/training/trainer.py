@@ -380,11 +380,7 @@ class nnUNetTrainer:
             )
             channels[name] = shape[-1]
 
-        target_encoding = (
-            "region"
-            if self.task_type == "region_based"
-            else "binary" if self.task_type == "binary" else "categorical"
-        )
+        target_encoding = "region" if self.task_type == "region_based" else "categorical"
         return OutputSpec(
             names=tuple(output_map),
             scales=scales,
@@ -453,9 +449,7 @@ class nnUNetTrainer:
         # Custom loss
         if self.custom_loss_fn is not None:
             base_loss = self.custom_loss_fn
-        elif task_type in {"binary", "region_based"} or (
-            task_type == "multi_class" and not self.plan.target_class_ids
-        ):
+        elif task_type == "region_based" or not self.plan.target_class_ids:
             batch_dice = self.configuration in {"2d", "3d_cascade_fullres"} or (
                 self.configuration == "3d_fullres" and self.plan.plan_3d_lowres is not None
             )

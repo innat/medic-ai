@@ -6,7 +6,7 @@ coverage does not constitute full upstream parity or release sign-off.
 ### Inputs And Planning
 
 - [x] Rename the pre-release manifest fields to ordered `channel_names` and an explicit `class_names` name-to-raw-ID mapping.
-- [ ] Derive categorical or region-based training from `regions`, without public `task_type`. Use two softmax channels for binary masks; preserve explicit ignore IDs, reject unknown IDs, and document old binary checkpoint incompatibility.
+- [x] Infer categorical or region-based training from `regions`, without a `task_type` manifest argument. Two-class masks use two softmax channels, preserve raw IDs, and reject old one-channel binary plans. Verified synthetic 2D and 3D fits and shared-logit replay against upstream.
 - [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts. Reject malformed image and label values with case context.
 - [x] Reuse validated fingerprints and invalidate them when the manifest, raw inputs, or fingerprint rules change.
 - [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
@@ -81,6 +81,7 @@ coverage does not constitute full upstream parity or release sign-off.
 - [ ] Extend fixed-input checks to matched model fits and mixed-precision recovery separately from RNG parity.
 - [ ] Record software versions with run artifacts. Built-in epoch-boundary resume is verified; arbitrary callback and custom RNG state are not covered by that guarantee.
 - [ ] Extend representative native 2D, 3D, and cascade training coverage beyond smoke runs and verify the supported backend matrix before release.
+- [ ] Run a fresh Spleen fold and refit with the two-channel categorical head. Compare held-out Dice and source-space export against upstream before drawing conclusions from older one-channel benchmarks.
 
 ### Evaluation, Cascade And Export
 

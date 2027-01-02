@@ -11,18 +11,17 @@ from numbers import Integral
 from pathlib import Path
 from typing import Any
 
-_TASK_TYPES = ("binary", "multi_class", "region_based")
+_TASK_TYPES = ("multi_class", "region_based")
 _SPATIAL_AXES = {"HW", "DHW"}
 _LAYOUT_KEYS = {"image", "label"}
 _ARRAY_SUFFIXES = (".npy", ".tif", ".tiff")
 
 
 def canonical_task_type(value: str) -> str:
-    """Validate and return the declared segmentation task type."""
+    """Validate the segmentation mode recorded in internal artifacts."""
     if not isinstance(value, str) or value not in _TASK_TYPES:
         raise ValueError(
-            f"Unsupported task_type {value!r}; choose from "
-            "'binary', 'multi_class', or 'region_based'."
+            f"Unsupported task_type {value!r}; expected 'multi_class' or 'region_based'."
         )
     return value
 
@@ -98,8 +97,11 @@ def resolve_case_layouts(
 class TaskSpec:
     """Describe a segmentation task and its categorical/region label contract.
 
+    Without named regions, targets are categorical, including masks with
+    only background and one foreground class. Named regions instead use
+    independent, potentially overlapping binary targets.
+
     Args:
-        task_type: ``binary``, ``multi_class``, or ``region_based``.
         channel_names: Ordered image channel names, matching the paths in each
             case or the last axis of a packed 2D image.
         class_names: Mapping from class names to raw integer mask IDs. Include
@@ -112,7 +114,6 @@ class TaskSpec:
         target_class_ids: Optional declared foreground labels included in targets.
     """
 
-    task_type: str
     channel_names: Sequence[str]
     class_names: Mapping[str, int]
     regions: dict[str, list[int]] = field(default_factory=dict)
@@ -121,7 +122,6 @@ class TaskSpec:
     target_class_ids: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.task_type = canonical_task_type(self.task_type)
         self.regions = {
             str(name): [int(label_id) for label_id in label_ids]
             for name, label_ids in self.regions.items()
@@ -133,6 +133,11 @@ class TaskSpec:
         self.validate()
         self.channel_names = list(self.channel_names)
         self.class_names = {name: int(value) for name, value in self.class_names.items()}
+
+    @property
+    def task_type(self) -> str:
+        """Return the mode for planning and training; it is not a manifest field."""
+        return "region_based" if self.regions else "multi_class"
 
     def validate(self) -> None:
         """Check the channel order, raw class IDs, and target declarations."""
@@ -163,14 +168,12 @@ class TaskSpec:
             raise ValueError("Categorical/region labels must define 'background' as ID 0.")
         if any(label_id < 0 for label_id in ids):
             raise ValueError("TaskSpec label IDs must be non-negative integers.")
-        if self.task_type == "multi_class" and ids != list(range(len(ids))):
+        if len(ids) < 2:
+            raise ValueError("TaskSpec.class_names must declare at least one foreground class.")
+        if not self.regions and ids != list(range(len(ids))):
             raise ValueError("Multi-class label IDs must be consecutive integers beginning at 0.")
 
-        if self.task_type == "binary" and ids != [0, 1]:
-            raise ValueError("Binary tasks require exactly background=0 and foreground=1.")
-        if self.task_type == "region_based":
-            if not self.regions:
-                raise ValueError("Region-based tasks require at least one named region.")
+        if self.regions:
             valid_ids = set(ids) - {0}
             if any(not values or not set(values) <= valid_ids for values in self.regions.values()):
                 raise ValueError("Regions must contain declared, non-background label IDs.")
@@ -182,8 +185,8 @@ class TaskSpec:
                 raise ValueError(
                     "regions_class_order entries must be declared foreground label IDs."
                 )
-        elif self.regions:
-            raise ValueError("Declare regions only for region_based tasks.")
+        elif self.regions_class_order is not None:
+            raise ValueError("regions_class_order requires named regions.")
         if len(set(self.ignore_class_ids)) != len(self.ignore_class_ids):
             raise ValueError("TaskSpec.ignore_class_ids must be unique.")
         if len(set(self.target_class_ids)) != len(self.target_class_ids):

@@ -27,7 +27,6 @@ def _write_brats_manifest(root: Path, count: int, path: Path) -> None:
         {
             "name": "BraTSPlannerParity",
             "task": {
-                "task_type": "region_based",
                 "channel_names": _MODALITIES,
                 "class_names": {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
                 "regions": _REGIONS,
@@ -42,7 +41,7 @@ def _upstream_dataset(manifest: dict, raw_dir: Path) -> dict:
     task = manifest["task"]
     labels = task["class_names"]
     remap = None
-    if task["task_type"] == "region_based":
+    if task.get("regions"):
         # Preserve the manifest's region definitions while following the upstream
         # BraTS converter's raw-to-contiguous label convention.
         remap = {0: 0, 1: 2, 2: 1, 4: 3}

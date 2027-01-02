@@ -28,7 +28,7 @@ def test_normalization_recipe_preserves_legacy_and_shares_training_prediction(tm
     np.save(image_path, images)
     np.save(label_path, label)
     manifest = DatasetManifest(
-        TaskSpec("binary", ["T1", "T2"], {"background": 0, "foreground": 1}),
+        TaskSpec(["T1", "T2"], {"background": 0, "foreground": 1}),
         [CaseRecord("case", image_path, label_path, input_layout={"image": "HWC", "label": "HW"})],
     )
     pipeline = nnUNetPipeline(tmp_path / "work")

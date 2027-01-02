@@ -53,7 +53,6 @@ def _prepare(
     root = _case_root(dataset_root)
     pipeline = nnUNetPipeline(work_dir)
     task = TaskSpec(
-        task_type,
         [m.upper() for m in _MODALITIES],
         _LABELS if task_type == "region_based" else {"background": 0, "tumor": 1},
         regions=_REGIONS if task_type == "region_based" else {},

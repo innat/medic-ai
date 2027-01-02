@@ -440,7 +440,7 @@ def prepare_medicai(args, cases, folds, report):
     pipeline = nnUNetPipeline(input_path=args.work)
     DatasetManifest(
         name="ACDCSmoke",
-        task=TaskSpec("multi_class", ["cineMRI"], LABELS),
+        task=TaskSpec(["cineMRI"], LABELS),
         cases=[CaseRecord(id=k, image=c["image"], label=c["label"]) for k, c in cases.items()],
     ).to_json(pipeline.manifest_file)
     start = perf_counter()

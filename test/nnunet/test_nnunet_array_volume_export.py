@@ -37,9 +37,9 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
         cases.append(CaseRecord(case, image_path, target_path, layout, source_spacing))
 
     pipeline = nnUNetPipeline(tmp_path / "work")
-    DatasetManifest(
-        task=TaskSpec("binary", ["MR"], {"background": 0, "object": 1}), cases=cases
-    ).to_json(pipeline.manifest_file)
+    DatasetManifest(task=TaskSpec(["MR"], {"background": 0, "object": 1}), cases=cases).to_json(
+        pipeline.manifest_file
+    )
     if file_format == "tiff":
         # Keep this manifest sidecar-backed instead of freezing the spacing in it.
         original_manifest = pipeline.manifest_file.read_text(encoding="utf-8")
@@ -74,7 +74,7 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     class ConstantModel:
         def __call__(self, image, training=False):
             assert image.ndim == network.spatial_dims + 2 and image.shape[-1] == 1
-            return np.full(image.shape, 0.75, dtype=np.float32)
+            return np.broadcast_to(np.array([0.25, 0.75], dtype=np.float32), (*image.shape[:-1], 2))
 
     provenance = {
         "run_metadata": {"fold_train_cases": ["train"], "fold_validation_cases": ["holdout"]}
@@ -109,7 +109,7 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
         assert archive["spatial_layout"].item() == layout["image"].replace("C", "")
         np.testing.assert_array_equal(archive["spacing"], source_spacing or spacing)
         np.testing.assert_allclose(
-            archive["probabilities"][..., 0], 0.75 * ordered_target, atol=1e-6
+            archive["probabilities"][..., 1], 0.75 * ordered_target, atol=1e-6
         )
 
     result = pipeline.evaluate(save_probabilities=True)

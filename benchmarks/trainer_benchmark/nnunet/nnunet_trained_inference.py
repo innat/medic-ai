@@ -79,7 +79,6 @@ def prepare(args):
     evaluation = {case: cases[case] for case in list(cases)[8:10]}
     manifest = DatasetManifest(
         task=TaskSpec(
-            "region_based",
             list(_MODALITIES),
             {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
             regions=_REGIONS,

@@ -173,7 +173,7 @@ def patch_activation_count(
 
 
 def resolve_output_activation(task_type: str) -> str:
-    if task_type in {"binary", "region_based"}:
+    if task_type == "region_based":
         return "sigmoid"
     return "softmax"
 
@@ -221,9 +221,7 @@ def plan_unet(
             patch_limit *= 0.5
         batch_budget = patch_limit * (12 if spatial_dims == 2 else 2)
     # Upstream sizes the network with a background head even for sigmoid targets.
-    reference_channels = fingerprint.output_channels + int(
-        fingerprint.task_type in {"binary", "region_based"}
-    )
+    reference_channels = fingerprint.output_channels + int(fingerprint.task_type == "region_based")
     patch_size, pool_kernels, conv_kernels = plan_patch_topology(
         median_shape,
         patch_spacing,

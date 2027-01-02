@@ -118,7 +118,6 @@ def _run(dataset_root, work_dir, device, smoke):
         raise ValueError(f"Use an empty work directory for this verification: {work_dir}.")
     train_ids = _CASE_IDS[:3]
     task = TaskSpec(
-        "region_based",
         ["T1", "T1ce", "T2", "FLAIR"],
         _LABELS,
         regions=_REGIONS,

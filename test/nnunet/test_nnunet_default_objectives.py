@@ -8,10 +8,10 @@ from medicai.trainers.nnunet.utils.config import NetworkConfig, TrainingConfig, 
 
 
 def _trainer(tmp_path, task, configuration, ignore=(), has_lowres=False, subset=()):
-    classes = {"binary": 1, "multi_class": 3, "region_based": 2}[task]
+    classes = {"binary": 2, "multi_class": 3, "region_based": 2}[task]
     network = NetworkConfig(n_classes=classes, deep_supervision=False)
     plan = nnUNetPlan(
-        task_type=task,
+        task_type="region_based" if task == "region_based" else "multi_class",
         ignore_class_ids=list(ignore),
         target_class_ids=list(subset),
         plan_2d=network,
@@ -36,7 +36,7 @@ def _reference(target, pred, valid, task_type, batch, masked):
     size = ((target + pred) * valid).sum(axis=axes)
     dice = (2 * intersection + 1e-5) / (size + 1e-5)
     ce = -target * np.log(pred)
-    if task_type == "multi_class":
+    if task_type != "region_based":
         dice = dice[..., 1:]
         divisor = valid.sum()
     else:
@@ -54,18 +54,17 @@ def test_default_compound_loss_matches_configuration_reductions(tmp_path, task, 
     if masked:
         valid[0, 1, :, 0] = False
         valid[1, 0, 0, 0] = False
-    if task == "multi_class":
-        target = np.eye(3, dtype=np.float32)[ids]
+    if task != "region_based":
+        if task == "binary":
+            ids = (ids > 0).astype(np.int32)
+        target = np.eye(2 if task == "binary" else 3, dtype=np.float32)[ids]
         inputs = np.where(valid, ids[..., None], 9)
-    elif task == "binary":
-        target = (ids[..., None] > 0).astype(np.float32)
-        inputs = np.where(valid, target, 9)
     else:
         target = np.stack((ids > 0, ids == 2), axis=-1).astype(np.float32)
         inputs = np.concatenate((target, valid), axis=-1) if masked else target
 
     pred = np.random.default_rng(42).uniform(0.08, 0.92, size=target.shape).astype(np.float32)
-    if task == "multi_class":
+    if task != "region_based":
         pred /= pred.sum(axis=-1, keepdims=True)
     trainer = _trainer(tmp_path, task, "2d" if batch else "3d_fullres", (9,) if masked else ())
     loss, _ = trainer.create_loss()
@@ -105,15 +104,19 @@ def test_explicit_class_subset_keeps_the_configured_loss_contract(tmp_path):
     assert loss.target_class_ids == [2]
 
 
-def test_binary_foreground_id_keeps_the_default_objective(tmp_path):
-    loss, _ = _trainer(tmp_path, "binary", "2d", subset=(1,)).create_loss()
+def test_two_class_task_uses_the_categorical_objective(tmp_path):
+    loss, _ = _trainer(tmp_path, "binary", "2d").create_loss()
     assert loss.get_config()["batch_dice"] is True
+    assert loss.get_config()["task_type"] == "multi_class"
+    assert loss.get_config()["num_classes"] == 2
 
 
 def test_compound_loss_accumulates_large_float16_targets_in_float32(tmp_path):
     loss, _ = _trainer(tmp_path, "binary", "2d").create_loss()
     target = keras.ops.ones((2, 256, 256, 1), dtype="float16")
-    predictions = keras.ops.full(target.shape, 0.25, dtype="float16")
+    predictions = keras.ops.broadcast_to(
+        keras.ops.convert_to_tensor([0.75, 0.25], dtype="float16"), (*target.shape[:-1], 2)
+    )
     result = loss.call(target, predictions)
     assert keras.backend.standardize_dtype(result.dtype) == "float32"
     np.testing.assert_allclose(keras.ops.convert_to_numpy(result), 0.6 - np.log(0.25), rtol=2e-6)

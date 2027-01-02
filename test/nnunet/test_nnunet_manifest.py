@@ -11,9 +11,8 @@ from medicai.trainers.nnunet.metadata.manifest import (
 from medicai.trainers.nnunet.utils.io import normalize_layout_and_spacing
 
 
-def _task(task_type="multi_class"):
+def _task():
     return TaskSpec(
-        task_type=task_type,
         channel_names=["image"],
         class_names={"background": 0, "foreground": 1},
     )
@@ -64,7 +63,6 @@ def test_case_record_uses_single_image_field_for_one_modality():
 
 def test_case_record_image_list_follows_task_modality_order():
     task = TaskSpec(
-        task_type="multi_class",
         channel_names=["FLAIR", "T1", "T1CE"],
         class_names={"background": 0, "tumor": 1},
     )
@@ -116,7 +114,7 @@ def test_legacy_label_layout_argument_is_not_supported():
 
 
 def test_typed_manifest_json_roundtrip(tmp_path):
-    manifest = DatasetManifest(task=_task("binary"), cases=[_case()])
+    manifest = DatasetManifest(task=_task(), cases=[_case()])
     path = tmp_path / "manifest.json"
 
     manifest.to_json(path)
@@ -131,7 +129,6 @@ def test_manifest_serializes_channel_order_and_explicit_class_ids(tmp_path):
     classes = {"background": 0, "core": 1, "enhancing": 4}
     manifest = DatasetManifest(
         task=TaskSpec(
-            task_type="region_based",
             channel_names=channels,
             class_names=classes,
             regions={"whole_tumor": [1, 4], "enhancing": [4]},
@@ -162,18 +159,18 @@ def test_manifest_serializes_channel_order_and_explicit_class_ids(tmp_path):
 @pytest.mark.parametrize("class_id", [1.5, "1", True])
 def test_class_names_require_integer_ids(class_id):
     with pytest.raises(ValueError, match="integer IDs"):
-        TaskSpec("binary", ["image"], {"background": 0, "foreground": class_id})
+        TaskSpec(["image"], {"background": 0, "foreground": class_id})
 
 
 def test_class_names_require_an_explicit_mapping():
     with pytest.raises(TypeError, match="class_names.*mapping"):
-        TaskSpec("binary", ["image"], ["background", "foreground"])
+        TaskSpec(["image"], ["background", "foreground"])
 
 
 @pytest.mark.parametrize("channels", ["CT", {"0": "CT"}, {"CT", "T1"}])
 def test_channel_names_require_an_ordered_sequence(channels):
     with pytest.raises(TypeError, match="channel_names.*ordered sequence"):
-        TaskSpec("binary", channels, {"background": 0, "foreground": 1})
+        TaskSpec(channels, {"background": 0, "foreground": 1})
 
 
 @pytest.mark.parametrize(
@@ -303,24 +300,37 @@ def test_manifest_requires_labels_for_all_cases():
         )
 
 
-def test_binary_task_requires_two_categorical_labels():
-    with pytest.raises(ValueError, match="exactly background=0 and foreground=1"):
-        TaskSpec("binary", ["image"], {"background": 0, "a": 1, "b": 2})
+def test_two_class_task_is_categorical_without_a_task_type_field(tmp_path):
+    task = TaskSpec(channel_names=["image"], class_names={"background": 0, "organ": 1})
+    manifest = DatasetManifest(task=task, cases=[_case()])
+    path = tmp_path / "manifest.json"
+    manifest.to_json(path)
+
+    assert "task_type" not in json.loads(path.read_text(encoding="utf-8"))["task"]
+    assert DatasetManifest.from_json(path).task_type == "multi_class"
+
+
+@pytest.mark.parametrize("task_type", ["binary", "multi_class", "region_based", "multi_label"])
+def test_manifest_rejects_an_explicit_task_type(task_type):
+    with pytest.raises(TypeError, match="task_type"):
+        TaskSpec(
+            task_type=task_type,
+            channel_names=["image"],
+            class_names={"background": 0, "organ": 1},
+        )
 
 
 def test_region_task_requires_complete_ordered_regions():
     with pytest.raises(ValueError, match="regions_class_order"):
         TaskSpec(
-            "region_based",
             ["image"],
             {"background": 0, "outer": 1, "inner": 2},
             regions={"whole": [1, 2], "inner": [2]},
         )
 
 
-def test_region_based_remains_the_public_task_type():
+def test_named_regions_choose_region_based_mode():
     task = TaskSpec(
-        "region_based",
         ["image"],
         {"background": 0, "outer": 1, "inner": 2},
         regions={"outer_region": [1, 2], "inner_region": [2]},
@@ -334,7 +344,6 @@ def test_region_based_remains_the_public_task_type():
 
 def test_region_based_task_accepts_sparse_categorical_label_ids():
     task = TaskSpec(
-        "region_based",
         ["T1", "T1ce", "T2", "FLAIR"],
         {"background": 0, "necrotic_core": 1, "edema": 2, "enhancing_tumor": 4},
         regions={"whole_tumor": [1, 2, 4], "tumor_core": [1, 4], "enhancing": [4]},
@@ -348,16 +357,14 @@ def test_region_based_task_accepts_sparse_categorical_label_ids():
 def test_multi_class_task_still_requires_consecutive_label_ids():
     with pytest.raises(ValueError, match="Multi-class label IDs must be consecutive"):
         TaskSpec(
-            "multi_class",
             ["image"],
             {"background": 0, "class_a": 1, "class_b": 4},
         )
 
 
-@pytest.mark.parametrize("task_type", ["multi_label", "multi-label"])
-def test_multilabel_task_type_is_not_supported(task_type):
-    with pytest.raises(ValueError, match="Unsupported task_type"):
-        TaskSpec(task_type, ["image"], {"background": 0, "organ": 1})
+def test_region_export_order_cannot_be_declared_without_regions():
+    with pytest.raises(ValueError, match="regions_class_order requires named regions"):
+        TaskSpec(["image"], {"background": 0, "organ": 1}, regions_class_order=[1])
 
 
 def test_named_independent_masks_are_not_supported():

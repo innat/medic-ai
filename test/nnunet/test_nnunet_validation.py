@@ -24,16 +24,17 @@ def _metric(task_type, channels, *, ignore=(), target=()):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("spatial", [(2, 4), (1, 2, 4)], ids=["2d", "3d"])
-def test_binary_dice_pools_hard_counts_across_batches(spatial):
-    metric = _metric("binary", 1, ignore=(9,), target=(1,))
+def test_two_class_dice_pools_hard_counts_across_batches(spatial):
+    metric = _metric("multi_class", 2, ignore=(9,), target=(1,))
     shape = (1, *spatial, 1)
     target = np.array([1, 0, 9, 0, 0, 0, 0, 0], dtype=np.int32).reshape(shape)
-    score = np.array([0.51, 0.5, 0.9, 0, 0, 0, 0, 0], dtype=np.float16).reshape(shape)
+    foreground = np.array([0.51, 0.5, 0.9, 0, 0, 0, 0, 0], dtype=np.float16).reshape(shape)
+    score = np.concatenate((1 - foreground, foreground), axis=-1)
     metric.update_state(target, score)
     np.testing.assert_allclose(metric.result(), 1.0)
 
     target = np.ones(shape, dtype=np.int32)
-    score = np.full(shape, 0.49, dtype=np.float16)
+    score = np.broadcast_to(np.array([0.51, 0.49], dtype=np.float16), (*shape[:-1], 2))
     metric.update_state(target, score)
     np.testing.assert_allclose(metric.result(), 2 / 10)
     metric.reset_state()
@@ -84,7 +85,7 @@ def test_region_dice_keeps_overlaps_and_masks_invalid_voxels(dtype):
 @pytest.mark.unit
 def test_validation_dice_uses_manifest_names_in_selected_id_order():
     metric = _metric("multi_class", 4, target=(3, 1))
-    task = TaskSpec("multi_class", ["MRI"], {"background": 0, "LV": 3, "RV": 1, "Myocardium": 2})
+    task = TaskSpec(["MRI"], {"background": 0, "LV": 3, "RV": 1, "Myocardium": 2})
     logger = PatchDiceLogger(metric, "val_foreground_dice", task=task)
     target = np.array([[[[3], [1]]]], dtype=np.int32)
     score = np.array([[[[0, 0, 0, 1], [1, 0, 0, 0]]]], dtype=np.float32)
@@ -101,8 +102,8 @@ def test_categorical_progress_shows_only_named_foreground_classes(task_type, cap
     classes = (
         {"organ": 1, "background": 0} if binary else {"lesion": 2, "background": 0, "organ": 1}
     )
-    task = TaskSpec(task_type, ["MRI"], classes)
-    metric = _metric(task_type, 1 if binary else 3)
+    task = TaskSpec(["MRI"], classes)
+    metric = _metric("multi_class", len(classes))
     dice = PatchDiceLogger(metric, "val_foreground_dice", task=task)
     logs = {"foreground_dice": 1.0, "val_foreground_dice": 1.0}
     dice.on_epoch_end(0, logs)
@@ -123,7 +124,6 @@ def test_categorical_progress_shows_only_named_foreground_classes(task_type, cap
 def test_validation_dice_uses_declared_region_names_and_order():
     metric = _metric("region_based", 2)
     task = TaskSpec(
-        "region_based",
         ["MRI"],
         {"background": 0, "core": 1, "enhancing": 4},
         regions={"Whole Tumor": [1, 4], "Enhancing-Tumor": [4]},
@@ -146,7 +146,6 @@ def test_validation_dice_uses_declared_region_names_and_order():
 def test_validation_dice_falls_back_when_names_normalize_to_collisions():
     metric = _metric("multi_class", 5)
     task = TaskSpec(
-        "multi_class",
         ["MRI"],
         {"background": 0, "Left Atrium": 1, "LEFT-atrium": 2, "---": 3, "class_1": 4},
     )
@@ -168,7 +167,7 @@ def test_torch_foreground_dice_accepts_host_targets_on_cuda(task_type, host_form
     if not torch.cuda.is_available():
         pytest.skip("Requires a Torch CUDA device.")
     if task_type == "binary":
-        target, scores = [[1], [1], [9]], [[0.9], [0.2], [0.8]]
+        target, scores = [[1], [1], [9]], [[0.1, 0.9], [0.8, 0.2], [0.2, 0.8]]
     elif task_type == "multi_class":
         target, scores = [[1], [2], [9]], [[0, 1, 0], [1, 0, 0], [0, 0, 1]]
     else:
@@ -183,7 +182,11 @@ def test_torch_foreground_dice_accepts_host_targets_on_cuda(task_type, host_form
     scores = torch.tensor(scores, dtype=torch.float16, device="cuda:0").reshape(1, 1, 1, 3, -1)
 
     with keras.device("gpu:0"):
-        metric = _metric(task_type, scores.shape[-1], ignore=(9,))
+        metric = _metric(
+            "region_based" if task_type == "region_based" else "multi_class",
+            scores.shape[-1],
+            ignore=(9,),
+        )
         metric.update_state(target, scores, sample_weight=weights)
         result = metric.result()
         assert result.device.type == "cuda"

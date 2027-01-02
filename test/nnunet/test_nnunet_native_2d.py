@@ -23,10 +23,9 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
     shape = (20, 26)
     packed = task_type == "region_based"
     layout = {"binary": "HW", "multi_class": "HWC", "region_based": "WHC"}[task_type]
-    output_channels = {"binary": 1, "multi_class": 3, "region_based": 2}[task_type]
+    output_channels = {"binary": 2, "multi_class": 3, "region_based": 2}[task_type]
     task = (
         TaskSpec(
-            "region_based",
             [f"band_{i}" for i in range(5)],
             {"background": 0, "outer": 1, "core": 4},
             regions={"whole": [1, 4], "core": [4]},
@@ -35,7 +34,6 @@ def test_native_2d_from_raw_dataset_to_source_prediction(tmp_path, monkeypatch, 
         )
         if packed
         else TaskSpec(
-            task_type,
             ["image"],
             {"background": 0, "object": 1, **({"center": 2} if task_type == "multi_class" else {})},
         )
@@ -158,7 +156,7 @@ def test_native_2d_analysis_rejects_mismatched_channels(tmp_path, invalid):
     np.save(label_path, np.ones((12, 16, 2 if invalid == "label-channels" else 1), dtype=np.int16))
     pipeline = nnUNetPipeline(tmp_path)
     DatasetManifest(
-        task=TaskSpec("binary", ["image"], {"background": 0, "lesion": 1}),
+        task=TaskSpec(["image"], {"background": 0, "lesion": 1}),
         cases=[CaseRecord("a", image_path, label_path, {"image": "HWC", "label": "HWC"})],
     ).to_json(pipeline.manifest_file)
     errors = pipeline.analyze().errors

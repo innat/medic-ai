@@ -132,7 +132,7 @@ def prepare(args: argparse.Namespace, report: dict) -> None:
         fingerprints=geometry,
         plan=config,
         features={"medicai": features, "upstream": up_arch["features_per_stage"]},
-        head_contract={"medicai": "binary sigmoid", "upstream": "two-class softmax"},
+        head_contract={"medicai": "two-class softmax", "upstream": "two-class softmax"},
         source_sha256={
             case.id: {
                 "image": checksum(Path(case.image_paths[0])),
@@ -248,7 +248,7 @@ def fit_upstream(args: argparse.Namespace, report: dict) -> None:
 
 
 def fit_medicai(args: argparse.Namespace, report: dict) -> None:
-    """Train the native binary head on JAX and score the same source-space cases."""
+    """Train the native two-class head on JAX and score the same source-space cases."""
     import keras
 
     from medicai.trainers.nnunet import CrossValidationConfig, PerFoldFactory, nnUNetPipeline

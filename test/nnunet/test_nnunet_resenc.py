@@ -144,7 +144,7 @@ def test_pipeline_trains_and_reopens_resenc_checkpoint(tmp_path, monkeypatch, pl
         np.save(image_path, image + index)
         np.save(label_path, label)
         cases.append(CaseRecord(case_id, image_path, label_path, "HW"))
-    task = TaskSpec("binary", ["MR"], {"background": 0, "foreground": 1})
+    task = TaskSpec(["MR"], {"background": 0, "foreground": 1})
     pipeline = nnUNetPipeline(tmp_path / "run")
     DatasetManifest(task=task, cases=cases).to_json(pipeline.manifest_file)
     plan = pipeline.plan(planner=planner_name)

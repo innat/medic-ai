@@ -10,7 +10,7 @@ from medicai.trainers.nnunet.utils.config import NetworkConfig, nnUNetPlan
 
 @pytest.fixture
 def selection_inputs(tmp_path):
-    task = TaskSpec("binary", ["T1"], {"background": 0, "lesion": 1})
+    task = TaskSpec(["T1"], {"background": 0, "lesion": 1})
     cases = [
         CaseRecord(case_id, image=f"{case_id}_image.nii.gz", label=f"{case_id}_label.nii.gz")
         for case_id in ("a", "b", "c")

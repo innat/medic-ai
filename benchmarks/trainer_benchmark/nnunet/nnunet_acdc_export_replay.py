@@ -130,7 +130,7 @@ def replay_class_rules(held_out: Path, cases: list[CaseRecord], plans: dict, dat
         remove_all_but_largest_component_from_segmentation,
     )
 
-    task = TaskSpec("multi_class", ["cineMRI"], LABELS)
+    task = TaskSpec(["cineMRI"], LABELS)
     manifest = DatasetManifest(task, cases, name="ACDCClasswiseReplay")
     rules = [{"target": name, "labels": [label]} for name, label in LABELS.items() if label]
     recipe = {"dataset": manifest.name, "task": task.to_dict(), "rules": rules}

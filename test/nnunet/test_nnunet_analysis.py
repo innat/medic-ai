@@ -18,7 +18,6 @@ def _write_dataset(root, label_values):
 
     manifest = DatasetManifest(
         task=TaskSpec(
-            "binary",
             ["CT"],
             {"background": 0, "foreground": 1},
         ),
@@ -77,7 +76,6 @@ def test_fingerprint_counts_sparse_classes_by_raw_id_not_mapping_order(tmp_path)
     pipeline = _write_dataset(tmp_path, labels)
     manifest = DatasetManifest.from_json(pipeline.manifest_file)
     manifest.task = TaskSpec(
-        task_type="region_based",
         channel_names=["CT"],
         class_names={"enhancing": 4, "background": 0, "core": 1},
         regions={"whole_tumor": [1, 4], "enhancing": [4]},
@@ -186,15 +184,21 @@ def test_plan_revalidates_a_fingerprint_with_an_obsolete_task_type(tmp_path):
 
     plan = nnUNetPipeline(tmp_path).plan()
 
-    assert plan.task_type == "binary"
-    assert DatasetFingerprint.from_json(pipeline.fingerprint_path).task_type == "binary"
+    assert plan.task_type == "multi_class"
+    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
+    assert fingerprint.task_type == "multi_class"
+    assert fingerprint.output_channels == 2
+    assert all(
+        config.n_classes == 2 and config.output_activation == "softmax"
+        for config in plan.configurations.values()
+    )
 
 
 def _modalities_dataset(root, mri, ct, label, modalities=("T1", "CT")):
     paths = [root / f"{key}.npy" for key in ("mri", "ct", "label")]
     for path, value in zip(paths, (mri, ct, label), strict=True):
         np.save(path, value)
-    task = TaskSpec("binary", list(modalities), {"background": 0, "foreground": 1})
+    task = TaskSpec(list(modalities), {"background": 0, "foreground": 1})
     case = CaseRecord("case_001", paths[:2], paths[2], "DHW", (1.0, 1.0, 1.0))
     pipeline = nnUNetPipeline(root)
     DatasetManifest(task, [case]).to_json(pipeline.manifest_file)
@@ -271,9 +275,7 @@ def test_ct_fingerprint_draws_equal_seeded_samples_from_all_positive_ids(tmp_pat
         reference.append(rng.choice(ct[label > 0], 10_000, replace=True))
 
     pipeline = nnUNetPipeline(tmp_path)
-    task = TaskSpec(
-        "binary", ["T1", "CT"], {"background": 0, "foreground": 1}, ignore_class_ids=[2]
-    )
+    task = TaskSpec(["T1", "CT"], {"background": 0, "foreground": 1}, ignore_class_ids=[2])
     DatasetManifest(task, cases).to_json(pipeline.manifest_file)
     report = pipeline.analyze()
     report.raise_if_errors()
@@ -403,7 +405,6 @@ def test_analyze_reports_multiclass_prevalence_and_missing_classes(tmp_path):
     np.save(label_path, labels)
     manifest = DatasetManifest(
         task=TaskSpec(
-            "multi_class",
             ["MR"],
             {"background": 0, "organ": 1, "lesion": 2},
         ),
@@ -435,7 +436,6 @@ def test_region_analysis_preserves_public_task_type_and_overlap_prevalence(tmp_p
     np.save(label_path, labels)
     manifest = DatasetManifest(
         task=TaskSpec(
-            "region_based",
             ["MR"],
             {"background": 0, "core": 1, "enhancing": 4},
             regions={"whole": [1, 4], "core": [1]},
@@ -479,7 +479,6 @@ def test_analyze_excludes_ignore_id_from_prevalence_denominator(tmp_path):
             )
         ],
         task=TaskSpec(
-            "binary",
             ["CT"],
             {"background": 0, "foreground": 1},
             ignore_class_ids=[2],

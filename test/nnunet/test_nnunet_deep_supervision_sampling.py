@@ -24,13 +24,13 @@ def _loader(tmp_path, patch, strides, task_type="multi_class", ignore_class_ids=
     )
 
 
-@pytest.mark.parametrize("task_type", ["binary", "multi_class"])
-def test_categorical_targets_sample_voxel_centers_directly_from_final(tmp_path, task_type):
+@pytest.mark.parametrize("two_classes", [True, False], ids=["two-class", "multiclass"])
+def test_categorical_targets_sample_voxel_centers_directly_from_final(tmp_path, two_classes):
     strides = [(2, 2)] * 3
-    loader = _loader(tmp_path, (8, 8), strides, task_type, ignore_class_ids=(9,))
+    loader = _loader(tmp_path, (8, 8), strides, ignore_class_ids=(9,))
     rows, columns = np.indices((8, 8))
     foreground = (rows + columns) % 3 == 0
-    if task_type == "multi_class":
+    if not two_classes:
         mapped = np.where(foreground, 4, rows % 2)
     else:
         mapped = foreground.astype(np.int32)

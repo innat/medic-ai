@@ -133,7 +133,7 @@ def drive_manifest(dataset_root: Path, destination: Path) -> DatasetManifest:
         cases.append(CaseRecord(f"drive_{case_id}", str(image_path), str(label_path)))
     return DatasetManifest(
         name="DRIVEPlannerMemory",
-        task=TaskSpec("binary", ["R", "G", "B"], {"background": 0, "vessel": 1}),
+        task=TaskSpec(["R", "G", "B"], {"background": 0, "vessel": 1}),
         cases=cases,
         input_layout={"image": "HWC", "label": "HW"},
         spatial_dims=2,
@@ -153,7 +153,7 @@ def prepare_real_data(
         cases = stage_cases(cases, base.input_path / "raw")
         manifest = DatasetManifest(
             name="ACDCPlannerMemory",
-            task=TaskSpec("multi_class", ["cineMRI"], LABELS),
+            task=TaskSpec(["cineMRI"], LABELS),
             cases=[CaseRecord(key, case["image"], case["label"]) for key, case in cases.items()],
         )
         split = {"splits": folds, "groups": {key: case["patient"] for key, case in cases.items()}}

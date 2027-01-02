@@ -119,8 +119,6 @@ class DatasetFingerprint:
         self.source_signature = source_signature
 
     def _default_output_channels(self):
-        if self.task_type == "binary":
-            return 1
         return self.n_classes
 
     def to_dict(self):
@@ -373,6 +371,11 @@ class nnUNetPlan:
         )
         self.splits_file = splits_file
         self.preprocessed_properties_dirname = preprocessed_properties_dirname
+        if task_type == "binary":
+            raise ValueError(
+                "One-channel binary nnU-Net plans are no longer supported. Remove task_type "
+                "from the manifest, rerun plan() and preprocess(), and train a new model."
+            )
         self.task_type = task_type
         self.ignore_class_ids = ignore_class_ids if ignore_class_ids is not None else []
         self.target_class_ids = target_class_ids if target_class_ids is not None else []

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-TASK_CHANNELS = {"binary": 1, "multi_class": 3, "region_based": 2}
+TASK_CHANNELS = {"binary": 2, "multi_class": 3, "region_based": 2}
 IGNORE = 9
 ATOL = 2e-6
 
@@ -49,13 +49,14 @@ def compare_case(task: str, rank: int, ignored: bool) -> dict:
         raise ValueError("Run the fixed-logit audit with KERAS_BACKEND=torch.")
     logits, targets, upstream_targets = make_fixture(task, rank, ignored)
     configuration = "2d" if rank == 2 else "3d_fullres"
+    region = task == "region_based"
     channels = TASK_CHANNELS[task]
     ignore = (IGNORE,) if ignored else ()
     network = NetworkConfig(spatial_dims=rank, n_pooling=3, n_classes=channels)
     trainer = nnUNetTrainer(
         model=keras.Sequential(),
         plan=nnUNetPlan(
-            task_type=task,
+            task_type="region_based" if region else "multi_class",
             ignore_class_ids=list(ignore),
             plan_2d=network if rank == 2 else None,
             plan_3d_fullres=network if rank == 3 else None,
@@ -65,10 +66,14 @@ def compare_case(task: str, rank: int, ignored: bool) -> dict:
         auto_compile=False,
     )
     medicai_losses, weights = trainer.create_loss()
+    if not region:
+        medicai_losses = {
+            name: loss.from_config({**loss.get_config(), "from_logits": True})
+            for name, loss in medicai_losses.items()
+        }
     reference_weights = (2 / 3, 1 / 3, 0.0)
     np.testing.assert_allclose(list(weights.values()), reference_weights, rtol=0, atol=ATOL)
 
-    region = task == "region_based"
     dice_args = dict(batch_dice=rank == 2, do_bg=region, smooth=1e-5, ddp=False)
     if region:
         reference_loss = DC_and_BCE_loss({}, dice_args, use_ignore_label=ignored)
@@ -83,15 +88,13 @@ def compare_case(task: str, rank: int, ignored: bool) -> dict:
     medicai_variables = [keras.Variable(x) for x in logits]
     reference_variables = [torch.tensor(x, requires_grad=True) for x in logits]
     predictions = [
-        keras.ops.softmax(v.value, axis=-1) if task == "multi_class" else keras.ops.sigmoid(v.value)
+        keras.ops.sigmoid(v.value) if region else keras.ops.softmax(v.value, axis=-1)
         for v in medicai_variables
     ]
     reference_logits = [v.movedim(-1, 1) for v in reference_variables]
-    if task == "binary":
-        # sigmoid(z) equals the foreground softmax of two logits (0, z).
-        reference_logits = [torch.cat((torch.zeros_like(z), z), dim=1) for z in reference_logits]
     reference_labels = [torch.from_numpy(y) for y in upstream_targets]
-    losses = [loss(y, pred) for loss, y, pred in zip(medicai_losses.values(), targets, predictions)]
+    loss_inputs = predictions if region else [v.value for v in medicai_variables]
+    losses = [loss(y, pred) for loss, y, pred in zip(medicai_losses.values(), targets, loss_inputs)]
     reference_losses = [reference_loss(x, y) for x, y in zip(reference_logits, reference_labels)]
     # MedicAI reports 1 - Dice; upstream reports -Dice. The offset has zero gradient.
     actual_values = [float(value.detach()) for value in losses]
@@ -125,7 +128,7 @@ def compare_case(task: str, rank: int, ignored: bool) -> dict:
         if ignored:
             reference_label = reference_label[:, :-1]
     else:
-        hard = F.one_hot(reference_logits[0].detach().argmax(1), channels + (task == "binary"))
+        hard = F.one_hot(reference_logits[0].detach().argmax(1), channels)
         hard = hard.movedim(-1, 1)
         mask = reference_label != IGNORE if ignored else None
         if ignored:

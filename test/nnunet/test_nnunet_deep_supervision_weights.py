@@ -155,7 +155,6 @@ def test_region_progress_uses_manifest_names_without_changing_saved_scores(tmp_p
     trainer = _trainer(tmp_path, 2, task_type="region_based")
     trainer.cfg.n_epochs = trainer.cfg.iters_per_epoch = 1
     trainer._validation_task = TaskSpec(
-        "region_based",
         ["MRI"],
         {"background": 0, "edema": 2, "core": 1, "enhancing": 4},
         regions={"whole_tumor": [1, 2, 4], "tumor_core": [1, 4], "enhancing_tumor": [4]},
@@ -223,7 +222,7 @@ def test_validation_class_logs_follow_validation_frequency(tmp_path, custom):
 
     trainer.train_dataset = SingleBatch(np.zeros_like(label))
     trainer.val_dataset = SingleBatch(label)
-    trainer._validation_task = TaskSpec("multi_class", ["MRI"], {"background": 0, "RV": 1})
+    trainer._validation_task = TaskSpec(["MRI"], {"background": 0, "RV": 1})
     compile_kwargs = {"metrics": [keras.metrics.SparseCategoricalAccuracy()]} if custom else {}
     trainer.compile(jit_compile=False, **compile_kwargs)
     history = trainer.run(fit_kwargs={"validation_freq": 2, "verbose": 0})

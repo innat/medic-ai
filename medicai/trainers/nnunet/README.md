@@ -64,13 +64,16 @@ and `DatasetManifest` below.
 
 ### Choose The Task
 
-`TaskSpec` describes the target semantics:
+`TaskSpec` infers the target semantics from `regions`; there is no
+`task_type` argument or manifest key.
 
-| `task_type` | Label contract |
+| Declaration | Label contract |
 | --- | --- |
-| `"binary"` | One categorical map with background ID `0` and foreground ID `1`. |
-| `"multi_class"` | One categorical map with consecutive IDs starting at background `0`. |
-| `"region_based"` | One fine-grained categorical map plus named regions, which may overlap; declared label IDs may be sparse. |
+| No named regions | One categorical map with consecutive IDs starting at background `0`. A `0/1` mask uses two softmax channels, like any other categorical task. |
+| Named `regions` | One fine-grained categorical map plus named regions that may overlap. Declared label IDs may be sparse. |
+
+Categorical predictions use `argmax` over the class channels. For a
+`0/1` mask, the foreground probability is `probabilities[..., 1]`.
 
 Region-based plans use an independent sigmoid for each region, so multiple
 regions can be active at a voxel. If an older saved region plan lists
@@ -81,21 +84,20 @@ for sigmoid outputs. Existing plans and checkpoints are not rewritten.
 
 | Argument | Required? | Meaning |
 | --- | --- | --- |
-| `task_type` | Yes | `"binary"`, `"multi_class"`, or `"region_based"`. |
 | `channel_names` | Yes | Ordered names for image channels/modalities; a list of paths in each case follows this order. |
 | `class_names` | Yes | Mapping from class names to raw integer mask IDs, including `{"background": 0}`. IDs are not inferred from names or mask values. |
 | `regions` | Optional; required for region-based tasks | Mapping from region name to the categorical label IDs in that region. |
 | `regions_class_order` | Optional; required for region-based tasks | One foreground class ID per region, in the same order as `regions`, for hard-map decoding. |
-| `ignore_class_ids` | Optional | Label IDs excluded from loss/metrics. |
+| `ignore_class_ids` | Optional | Raw IDs excluded from loss and metrics. IDs declared only here do not create output channels. |
 | `target_class_ids` | Optional | Foreground label IDs included in the target/loss/metric contract. |
 
-MedicAI manifests use these same keys under `task`. If you have an earlier
-MedicAI manifest, rename `task.modalities` to `task.channel_names` and
-`task.labels` to `task.class_names`. Convert any old list of label names to a
-mapping using the actual mask IDs, then rerun analysis to refresh the
-fingerprint. Regenerate any saved postprocessing or configuration-selection
-recipes that refer to the old task. This does not change network output shapes.
-An upstream `dataset.json` still uses its official keys and format.
+MedicAI manifests use these same keys under `task`. Remove `task_type` from
+older manifests and regenerate any postprocessing or configuration-selection
+recipes that refer to the old task. If you used a one-channel binary plan,
+rerun `plan()` and `preprocess()`, then train in a fresh output directory.
+Old binary weights and optimizer checkpoints are incompatible with the
+two-channel head. The raw `0/1` masks do not need to change. An upstream
+`dataset.json` still uses its official keys and format.
 
 For region-based tasks with `ignore_class_ids`, cached targets append a
 valid-voxel channel after the region channels. A value of 1 marks a voxel
@@ -108,7 +110,6 @@ Binary example:
 
 ```python
 task = TaskSpec(
-    task_type="binary",
     channel_names=["CT"],
     class_names={"background": 0, "lesion": 1},
 )
@@ -118,7 +119,6 @@ For a region-based task, overlapping memberships are allowed:
 
 ```python
 task = TaskSpec(
-    task_type="region_based",
     channel_names=["T1", "T1ce", "T2", "FLAIR"],
     class_names={"background": 0, "edema": 1, "core": 2, "enhancing": 3},
     regions={"whole_tumor": [1, 2, 3], "tumor_core": [2, 3]},
@@ -186,7 +186,6 @@ from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec
 root = Path("/data/my_dataset").resolve()
 
 task = TaskSpec(
-    task_type="multi_class",
     channel_names=["CT"],
     class_names={"background": 0, "organ": 1, "lesion": 2},
 )
@@ -827,7 +826,7 @@ dummy-2D, cascades, and spatial-only recipes still warp the full sampled
 patch before cropping. The active output path is tracked in run metadata; resume an
 interrupted run with the same augmentation recipe.
 
-Binary and sparse multiclass targets are `int32` batches with one trailing
+Categorical targets, including `0/1` masks, are `int32` batches with one trailing
 channel: `(B, H, W, 1)` or `(B, D, H, W, 1)`. Multiclass predictions still
 have one channel per class. Region targets have one channel per region, plus
 a validity channel when ignore IDs are configured. With deep supervision,
@@ -980,11 +979,11 @@ valid background. Region Dice includes every named region. Region BCE averages
 over entries when there are no ignore IDs, and sums channel contributions per
 valid voxel when a validity channel is present, as upstream does.
 
-For the built-in multiclass U-Net and default loss, training and validation
+For the built-in categorical U-Net and default loss, training and validation
 compute cross-entropy directly from FP32 logits, so very small true-class
 probabilities still contribute a gradient. Dice, metrics, and predictions
-continue to use probabilities. Binary and region-based training, explicit
-multiclass `target_class_ids`, custom models or loss hooks, and
+continue to use probabilities. Region-based training, explicit categorical
+`target_class_ids`, custom models or loss hooks, and
 `compile(loss=...)` retain their probability-based contracts. A run interrupted
 under a different objective requires a fresh output directory; existing caches
 and inference weights remain reusable.

@@ -152,7 +152,6 @@ def test_new_label_policy_resamples_region_ids_and_rebuilds_old_cache(tmp_path):
     np.save(image_path, np.ones((2, 2), dtype=np.float32))
     np.save(label_path, np.array([[1, 2], [4, 9]], dtype=np.int32))
     task = TaskSpec(
-        "region_based",
         ["T1"],
         {"background": 0, "core": 1, "edema": 2, "enhancing": 4},
         regions={"whole": [1, 2, 4], "core": [1, 4]},
@@ -197,7 +196,7 @@ def test_preprocessing_keeps_synthetic_padding_separate_until_after_label_resamp
     image, label = tmp_path / "image.npy", tmp_path / "label.npy"
     np.save(image, np.array([[9, 0], [9, 9]], dtype=np.float32))
     np.save(label, np.array([[0, 0], [1, 2]], dtype=np.int32))
-    task = TaskSpec("binary", ["CT"], {"background": 0, "surface": 1}, ignore_class_ids=[2])
+    task = TaskSpec(["CT"], {"background": 0, "surface": 1}, ignore_class_ids=[2])
     manifest = DatasetManifest(task, [CaseRecord("case", image, label, "HW", (1, 1))])
     pipeline = nnUNetPipeline(tmp_path / "work")
     manifest.to_json(pipeline.manifest_file)

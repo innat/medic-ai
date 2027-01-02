@@ -20,7 +20,7 @@ def _array_reports(tmp_path, rank, file_format="npy"):
     target = np.zeros(shape, dtype=np.int16)
     target[(slice(1, 3),) * rank] = 1
     false_positive = (4,) * rank
-    task = TaskSpec("binary", ["MR"], {"background": 0, "object": 1})
+    task = TaskSpec(["MR"], {"background": 0, "object": 1})
     cases = []
     for case_id in ("a", "b"):
         image, label = (tmp_path / f"{case_id}_{key}.{file_format}" for key in ("image", "label"))
@@ -66,8 +66,8 @@ def _array_reports(tmp_path, rank, file_format="npy"):
             np.save(folder / f"{case.id}.npy", prediction)
             np.savez(
                 folder / f"{case.id}.npz",
-                probabilities=scores,
-                channel_names=["object"],
+                probabilities=np.concatenate((1 - scores, scores), axis=-1),
+                channel_names=["background", "object"],
                 **geometry,
             )
             report = {
@@ -134,7 +134,10 @@ def test_array_ensemble_rejects_incompatible_archive_geometry(tmp_path, mismatch
         "affine": {"affine": np.eye(4)},
     }[mismatch]
     np.savez(
-        folder / "a.npz", probabilities=target[..., None], channel_names=["object"], **geometry
+        folder / "a.npz",
+        probabilities=np.stack((1 - target, target), axis=-1),
+        channel_names=["background", "object"],
+        **geometry,
     )
 
     with pytest.raises(ValueError, match="geometry"):

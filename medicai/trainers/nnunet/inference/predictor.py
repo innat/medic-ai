@@ -15,7 +15,11 @@ from scipy.special import expit, softmax
 
 from medicai.trainers.nnunet.inference.sliding_window import gaussian_tile_weights, window_starts
 from medicai.trainers.nnunet.inference.tta import NO_TTA, TTAConfig
-from medicai.trainers.nnunet.metadata.manifest import _ARRAY_SUFFIXES, load_sidecar_spacing
+from medicai.trainers.nnunet.metadata.manifest import (
+    _ARRAY_SUFFIXES,
+    TaskSpec,
+    load_sidecar_spacing,
+)
 from medicai.trainers.nnunet.models.unet import UNet
 from medicai.trainers.nnunet.preprocessing import (
     load_image_channels,
@@ -429,25 +433,28 @@ def restore_probabilities(
     return softmax(scores, axis=-1) if task_type == "multi_class" else expit(scores)
 
 
-def channel_names(task) -> list[str]:
+def channel_names(task: TaskSpec) -> list[str]:
+    """Return the exported channel names in class-ID or declared region order."""
     if task.task_type == "region_based":
         return list(task.regions)
     label_names = {number: name for name, number in task.class_names.items()}
-    if task.task_type == "binary":
-        return [label_names[(task.target_class_ids or [1])[0]]]
     return [label_names[index] for index in sorted(label_names)]
 
 
-def decode(probabilities, task) -> tuple[np.ndarray, list[str]]:
+def decode(probabilities: np.ndarray, task: TaskSpec) -> tuple[np.ndarray, list[str]]:
+    """Decode channel-last probabilities to a categorical mask and channel names."""
+    names = channel_names(task)
+    if probabilities.shape[-1] != len(names):
+        raise ValueError(
+            f"Expected {len(names)} prediction channels for {names}, "
+            f"got {probabilities.shape[-1]}."
+        )
     if task.task_type == "region_based":
         segmentation = np.zeros(probabilities.shape[:-1], dtype=np.int32)
         for index, label_id in enumerate(task.regions_class_order):
             segmentation[probabilities[..., index] > 0.5] = label_id
-        return segmentation, channel_names(task)
-    if task.task_type == "binary":
-        foreground = (task.target_class_ids or [1])[0]
-        return (probabilities[..., 0] > 0.5).astype(np.int32) * foreground, channel_names(task)
-    return np.argmax(probabilities, axis=-1).astype(np.int32), channel_names(task)
+        return segmentation, names
+    return np.argmax(probabilities, axis=-1).astype(np.int32), names
 
 
 def export_prediction(

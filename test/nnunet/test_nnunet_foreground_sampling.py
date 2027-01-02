@@ -45,7 +45,6 @@ def test_incremental_preprocessing_refreshes_sampling_without_rewriting_case(tmp
     np.save(label_path, label)
     regions = {"whole": [1, 2], "core": [2]} if task_type == "region_based" else {}
     task = TaskSpec(
-        task_type,
         ["image"],
         {"background": 0, "outer": 1, "core": 2},
         regions=regions,

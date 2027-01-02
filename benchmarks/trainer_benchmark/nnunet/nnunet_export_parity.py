@@ -89,13 +89,11 @@ def compare_export(
     export_prediction_from_logits(
         logits, properties, config, manager, dataset, str(upstream), save_probabilities=True
     )
-    # Upstream's two-class softmax foreground equals sigmoid(foreground - background).
-    values = (logits[1:2] - logits[:1]) if task.task_type == "binary" else logits
     medicai_mask = output / "medicai.nii.gz"
     medicai_probs = output / "medicai.npz"
     export_prediction(
         volume,
-        VolumePrediction(np.moveaxis(values, 0, -1), True),
+        VolumePrediction(np.moveaxis(logits, 0, -1), True),
         task,
         medicai_mask,
         medicai_probs,
@@ -103,8 +101,6 @@ def compare_export(
 
     with np.load(upstream.with_suffix(".npz"), allow_pickle=False) as archive:
         upstream_probs = archive["probabilities"].transpose(3, 2, 1, 0)
-    if task.task_type == "binary":
-        upstream_probs = upstream_probs[..., 1:2]
     with np.load(medicai_probs, allow_pickle=False) as archive:
         candidate_probs = archive["probabilities"]
     delta = (

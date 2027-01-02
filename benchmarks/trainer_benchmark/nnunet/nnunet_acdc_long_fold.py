@@ -180,7 +180,7 @@ def medicai_fit(args: argparse.Namespace, cases: dict, folds: list, report: dict
     report.update(runtime=keras.__version__, epochs=[], memory={})
     if not previous:
         DatasetManifest(
-            task=TaskSpec("multi_class", ["cineMRI"], LABELS),
+            task=TaskSpec(["cineMRI"], LABELS),
             cases=[CaseRecord(id=k, image=c["image"], label=c["label"]) for k, c in cases.items()],
             name="ACDCLongFold",
         ).to_json(pipeline.manifest_file)

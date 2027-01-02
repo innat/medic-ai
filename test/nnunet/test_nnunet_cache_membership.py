@@ -20,9 +20,7 @@ from medicai.trainers.nnunet.utils.config import (
 def cached_pipeline(tmp_path):
     pipeline = nnUNetPipeline(tmp_path)
     manifest = DatasetManifest(
-        task=TaskSpec(
-            task_type="binary", channel_names=["T1"], class_names={"background": 0, "tumor": 1}
-        ),
+        task=TaskSpec(channel_names=["T1"], class_names={"background": 0, "tumor": 1}),
         cases=[
             CaseRecord(id=name, image=f"{name}_image.nii.gz", label=f"{name}_label.nii.gz")
             for name in ("case_a", "case_b")

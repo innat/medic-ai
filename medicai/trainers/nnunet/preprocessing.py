@@ -291,37 +291,15 @@ def require_categorical_label(
 
 
 def load_labels(
-    label_path,
-    spatial_dims,
-    task_type,
-    ignore_class_ids,
-    target_class_ids,
-    label_layout=None,
-    *,
-    encode_targets: bool = True,
-):
+    label_path: str | Path | None, spatial_dims: int, label_layout: str | None = None
+) -> np.ndarray | None:
+    """Read a categorical source mask without remapping class or ignore IDs."""
     if label_path is None:
         return None
 
     label_data, _, _, _ = load_medical_image(label_path)
     label_data = normalize_layout(label_data, spatial_dims, layout=label_layout)
-    label_data = require_categorical_label(label_data, spatial_dims, label_path).astype(np.int64)
-    if not encode_targets:
-        return label_data
-    return encode_label_targets(label_data, task_type, ignore_class_ids or [], target_class_ids)
-
-
-def encode_label_targets(label_data, task_type, ignore_class_ids, target_class_ids):
-    if task_type == "binary":
-        positive_ids = target_class_ids if target_class_ids else [1]
-        binary_mask = np.zeros_like(label_data, dtype=np.int64)
-        for class_id in positive_ids:
-            binary_mask[label_data == class_id] = 1
-        for ignored_id in ignore_class_ids:
-            binary_mask[label_data == ignored_id] = ignored_id
-        return binary_mask
-
-    return label_data
+    return require_categorical_label(label_data, spatial_dims, label_path).astype(np.int64)
 
 
 def preprocess_case(
@@ -336,7 +314,6 @@ def preprocess_case(
     do_crop=True,
     properties_output_path=None,
     ignore_class_ids=None,
-    target_class_ids=None,
     task_type="multi_class",
     original_spacing_override=None,
     image_layout=None,
@@ -381,11 +358,7 @@ def preprocess_case(
     label = load_labels(
         label_path=label_path,
         spatial_dims=spatial_dims,
-        task_type=task_type,
-        ignore_class_ids=ignore_class_ids,
-        target_class_ids=target_class_ids,
         label_layout=label_layout,
-        encode_targets=label_class_ids is None,
     )
     # Official nnU-Net order: crop → normalize → resample
     # "normalization MUST happen before resampling or we get huge problems
@@ -455,10 +428,8 @@ def preprocess_case(
             separate_coarse_axis=separate_coarse_axis,
             class_ids=memberships,
         )
-        if label_class_ids is not None:
-            if has_padding:
-                label[label == -1] = 0
-            label = encode_label_targets(label, task_type, ignore_class_ids or [], target_class_ids)
+        if has_padding:
+            label[label == -1] = 0
 
     class_locations = collect_class_locations(
         label,
@@ -655,7 +626,6 @@ def process_item_helper(
         do_crop=True,
         properties_output_path=properties_output_path,
         ignore_class_ids=manifest.ignore_class_ids,
-        target_class_ids=manifest.target_class_ids,
         task_type=task_type,
         original_spacing_override=item.spacing,
         image_layout=image_layout,

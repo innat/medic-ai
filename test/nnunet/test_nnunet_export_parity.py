@@ -9,7 +9,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_exp
 @pytest.mark.parametrize(
     ("labels", "order", "task", "head_count", "depth_spacing"),
     [
-        ({"background": 0, "foreground": 1}, None, "binary", 2, 2.0),
+        ({"background": 0, "foreground": 1}, None, "multi_class", 2, 2.0),
         ({"background": 0, "first": 1, "second": 2}, None, "multi_class", 3, 2.0),
         (
             {"background": 0, "whole": [1, 2, 4], "core": [2, 4], "enhancing": 4},
@@ -18,7 +18,7 @@ from benchmarks.trainer_benchmark.nnunet.nnunet_export_parity import compare_exp
             3,
             2.0,
         ),
-        ({"background": 0, "foreground": 1}, None, "binary", 2, 4.0),
+        ({"background": 0, "foreground": 1}, None, "multi_class", 2, 4.0),
     ],
     ids=["binary", "multiclass", "regions", "anisotropic-binary"],
 )

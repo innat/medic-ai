@@ -774,10 +774,7 @@ class nnUNetPipeline:
                 for index, modality in enumerate(fingerprint.modalities)
                 if fingerprint.use_mask_for_norm.get(modality, False)
             )
-        if plan.task_type == "binary":
-            label_ids = (0, 1, *plan.ignore_class_ids)
-        else:
-            label_ids = (*manifest.task.class_names.values(), *plan.ignore_class_ids)
+        label_ids = (*manifest.task.class_names.values(), *plan.ignore_class_ids)
         with host_sampling_scope():
             augmentor = AugmentationPipeline(
                 augmentation_config,

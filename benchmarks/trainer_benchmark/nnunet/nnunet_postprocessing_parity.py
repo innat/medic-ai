@@ -62,11 +62,6 @@ def _task_from_upstream(dataset: dict, label_manager):
             if name not in {"background", "ignore"}
         }
     return TaskSpec(
-        (
-            "region_based"
-            if regions
-            else "binary" if list(labels.values()) == [0, 1] else "multi_class"
-        ),
         ["segmentation"],
         labels,
         regions=regions,
