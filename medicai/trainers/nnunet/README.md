@@ -76,9 +76,7 @@ Categorical predictions use `argmax` over the class channels. For a
 `0/1` mask, the foreground probability is `probabilities[..., 1]`.
 
 Region-based plans use an independent sigmoid for each region, so multiple
-regions can be active at a voxel. If an older saved region plan lists
-`output_activation: "softmax"`, regenerate the plan and train a new model
-for sigmoid outputs. Existing plans and checkpoints are not rewritten.
+regions can be active at a voxel.
 
 ### `TaskSpec` Arguments
 
@@ -91,13 +89,8 @@ for sigmoid outputs. Existing plans and checkpoints are not rewritten.
 | `ignore_class_ids` | Optional | Raw IDs excluded from loss and metrics. IDs declared only here do not create output channels. |
 | `target_class_ids` | Optional | Foreground label IDs included in the target/loss/metric contract. |
 
-MedicAI manifests use these same keys under `task`. Remove `task_type` from
-older manifests and regenerate any postprocessing or configuration-selection
-recipes that refer to the old task. If you used a one-channel binary plan,
-rerun `plan()` and `preprocess()`, then train in a fresh output directory.
-Old binary weights and optimizer checkpoints are incompatible with the
-two-channel head. The raw `0/1` masks do not need to change. An upstream
-`dataset.json` still uses its official keys and format.
+MedicAI manifests use these keys under `task`. An upstream `dataset.json`
+uses its own keys and format.
 
 For region-based tasks with `ignore_class_ids`, cached targets append a
 valid-voxel channel after the region channels. A value of 1 marks a voxel

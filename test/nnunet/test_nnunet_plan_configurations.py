@@ -226,11 +226,7 @@ def test_planner_uses_task_activation_at_both_resolutions(
 
     assert set(plan.configurations) == {"2d", "3d_fullres", "3d_lowres"}
     assert all(config.output_activation == activation for config in plan.configurations.values())
-
-
-def test_legacy_one_channel_plan_requires_a_new_run():
-    with pytest.raises(ValueError, match=r"One-channel binary.*rerun plan\(\)"):
-        nnUNetPlan(task_type="binary")
+    assert all(config.n_classes == channels for config in plan.configurations.values())
 
 
 @pytest.mark.parametrize("thick_axis_size, expected", [(18, 2.0), (50, 6.0)])

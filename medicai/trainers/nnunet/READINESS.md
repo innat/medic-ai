@@ -6,7 +6,7 @@ coverage does not constitute full upstream parity or release sign-off.
 ### Inputs And Planning
 
 - [x] Rename the pre-release manifest fields to ordered `channel_names` and an explicit `class_names` name-to-raw-ID mapping.
-- [x] Infer categorical or region-based training from `regions`, without a `task_type` manifest argument. Two-class masks use two softmax channels, preserve raw IDs, and reject old one-channel binary plans. Verified synthetic 2D and 3D fits and shared-logit replay against upstream.
+- [x] Infer categorical or region-based training from `regions`, without a `task_type` manifest argument. Two-class masks use two softmax channels and preserve raw IDs. Verified synthetic 2D and 3D fits and shared-logit replay against upstream.
 - [x] Validate manifest-based binary, multiclass, and overlapping region tasks, with NIfTI geometry and explicit NumPy or 3D TIFF layout/spacing contracts. Reject malformed image and label values with case context.
 - [x] Reuse validated fingerprints and invalidate them when the manifest, raw inputs, or fingerprint rules change.
 - [x] Plan `2d`, `3d_fullres`, and eligible `3d_lowres` / cascade configurations. Verify representative patch sizes, spacing, and topology on BraTS, prostate MRI, and Lung CT.
