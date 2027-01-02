@@ -56,10 +56,10 @@ def test_predict_and_evaluate_array_volume(tmp_path, monkeypatch, file_format, c
     plan.to_json(pipeline.plan_path)
     pipeline.set_configuration(configuration)
     if configuration == "3d_fullres" and file_format == "npy":
-        # Reopening a saved plan without the new policy still uses its old cache recipe.
-        old_plan = plan.to_dict()
-        old_plan.pop("separate_coarse_axis")
-        pipeline.plan_path.write_text(json.dumps(old_plan), encoding="utf-8")
+        # A cache built with a different resampling policy must be rebuilt.
+        alternate_plan = plan.to_dict()
+        alternate_plan["separate_coarse_axis"] = False
+        pipeline.plan_path.write_text(json.dumps(alternate_plan), encoding="utf-8")
         pipeline.preprocess(configurations=configuration, num_workers=1)
         plan.to_json(pipeline.plan_path)
         with pytest.raises(ValueError, match="different resampling policy"):

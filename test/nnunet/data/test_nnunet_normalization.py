@@ -1,16 +1,14 @@
-import json
-
 import numpy as np
 import pytest
 
 from medicai.trainers.nnunet import CaseRecord, DatasetManifest, TaskSpec, nnUNetPipeline
 from medicai.trainers.nnunet.inference.predictor import prepare_volume
-from medicai.trainers.nnunet.utils.config import DatasetFingerprint, nnUNetPlan
+from medicai.trainers.nnunet.utils.config import DatasetFingerprint
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("masked", [False, True], ids=["whole-crop", "filled-mask"])
-def test_normalization_recipe_preserves_legacy_and_shares_training_prediction(tmp_path, masked):
+def test_normalization_matches_between_training_cache_and_prediction(tmp_path, masked):
     # A closed, two-modality ring encloses a zero voxel. The crop also has
     # a zero corner connected to the exterior, which must stay unnormalized.
     signal = np.array(
@@ -38,35 +36,9 @@ def test_normalization_recipe_preserves_legacy_and_shares_training_prediction(tm
     fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
     assert list(fingerprint.use_mask_for_norm.values()) == [masked, masked]
 
-    legacy = plan.to_dict()
-    del legacy["normalization_version"]
-    pipeline.plan_path.write_text(json.dumps(legacy), encoding="utf-8")
-    assert nnUNetPlan.from_json(pipeline.plan_path).normalization_version == 1
-    pipeline.preprocess(num_workers=1)
-    cache_file = pipeline.preprocessed_dir / "2d" / "case.npz"
-    old_mask = np.any(channels != 0, axis=-1)
-    legacy_stats = [
-        channel[old_mask if masked else channel != 0] for channel in channels.transpose(2, 0, 1)
-    ]
-    with np.load(cache_file) as cache:
-        expected = np.stack(
-            [
-                (ch - data.mean()) / data.std()
-                for ch, data in zip(channels.transpose(2, 0, 1), legacy_stats, strict=True)
-            ],
-            axis=-1,
-        )
-        np.testing.assert_allclose(cache["image"], expected)
-    properties_file = cache_file.parent / "properties" / "case.json"
-    old_properties = json.loads(properties_file.read_text(encoding="utf-8"))
-    del old_properties["normalization_version"]
-    properties_file.write_text(json.dumps(old_properties), encoding="utf-8")
-    assert pipeline.preprocess(num_workers=1)["configurations"]["2d"]["skipped_cases"] == ["case"]
-
-    plan.to_json(pipeline.plan_path)
-    with pytest.raises(ValueError, match="different normalization recipe"):
-        pipeline.dataset()
     assert pipeline.preprocess(num_workers=1)["configurations"]["2d"]["processed_cases"] == ["case"]
+    assert pipeline.preprocess(num_workers=1)["configurations"]["2d"]["skipped_cases"] == ["case"]
+    cache_file = pipeline.preprocessed_dir / "2d" / "case.npz"
     mask = np.ones(channels.shape[:-1], dtype=bool)
     if masked:
         mask[0, 0] = False

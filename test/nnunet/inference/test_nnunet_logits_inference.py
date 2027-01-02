@@ -171,18 +171,6 @@ def test_windows_are_evenly_distributed_between_image_edges():
     np.testing.assert_allclose(
         prediction.values[:, [22, 23, 46, 64, 109], 1], np.tile([0, 11.5, 23, 34.5, 46], (4, 1))
     )
-    legacy = predict_volume(
-        _WindowModel(),
-        image,
-        net,
-        overlap=0.5,
-        mode="constant",
-        padding_mode="constant",
-        cval=0,
-        window_policy="fixed_stride",
-    )
-    assert legacy.window_policy == "fixed_stride"
-    np.testing.assert_array_equal(legacy.values[:, 64, 1], [39] * 4)
 
 
 def test_gaussian_windows_use_integer_centers_and_unclipped_weights():

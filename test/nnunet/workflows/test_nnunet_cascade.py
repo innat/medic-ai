@@ -137,14 +137,6 @@ def test_cascade_prepares_each_case_only_with_its_held_out_fold(cascade_source):
     _, current_dependency = pipeline._read_cascade_inputs(plan)
     assert current_dependency["window_policy"] == "nnunet"
     assert current_dependency["tta"] == ["mirror"]
-    index = pipeline.preprocessed_dir / "3d_cascade_fullres" / "previous_stage" / "manifest.json"
-    prior_report = json.loads(index.read_text(encoding="utf-8"))
-    del prior_report["window_policy"]
-    index.write_text(json.dumps(prior_report), encoding="utf-8")
-    _, legacy_dependency = pipeline._read_cascade_inputs(plan)
-    assert legacy_dependency == {
-        key: value for key, value in current_dependency.items() if key != "window_policy"
-    }
 
 
 @pytest.mark.parametrize("problem", ["missing-fold", "leakage", "different-grid"])

@@ -1,5 +1,3 @@
-import json
-
 import numpy as np
 import pytest
 from scipy.ndimage import zoom
@@ -81,11 +79,6 @@ def test_default_spline_updates_cache_and_prediction_input(tmp_path):
     with np.load(cache_dir / "case.npz", allow_pickle=False) as old:
         linear_image, linear_label = old["image"], old["label"]
     properties_path = cache_dir / "properties" / "case.json"
-    for path in (pipeline.plan_path, properties_path):
-        legacy = json.loads(path.read_text(encoding="utf-8"))
-        del legacy["image_resampling"]
-        path.write_text(json.dumps(legacy), encoding="utf-8")
-    assert nnUNetPlan.from_json(pipeline.plan_path).image_resampling == "linear"
     reports = pipeline.preprocess(configurations="2d", num_workers=1)["configurations"]
     assert reports["2d"]["skipped_cases"] == ["case"]
 

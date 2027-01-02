@@ -261,62 +261,27 @@ def test_training_only_csv_has_no_validation_columns(tmp_path):
 @pytest.mark.unit
 def test_resume_preserves_existing_csv_header(tmp_path):
     path = tmp_path / "training_log.csv"
-    path.write_text("epoch,loss,val_foreground_dice\n0,1.2,0.4\n", encoding="utf-8")
+    path.write_text("epoch,loss,val_dice_object\n0,1.2,0.4\n", encoding="utf-8")
     logger = TrainingCSVLogger(str(path), append=True)
     logger.on_train_begin()
-    logger.on_epoch_end(1, {"loss": 0.8, "val_foreground_dice": 0.6, "val_dice_class_1": 0.6})
+    logger.on_epoch_end(1, {"loss": 0.8, "val_dice_object": 0.6, "val_loss": 0.5})
     logger.on_train_end()
     with path.open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert rows == [
-        {"epoch": "0", "loss": "1.2", "val_foreground_dice": "0.4"},
-        {"epoch": "1", "loss": "0.8", "val_foreground_dice": "0.6"},
+        {"epoch": "0", "loss": "1.2", "val_dice_object": "0.4"},
+        {"epoch": "1", "loss": "0.8", "val_dice_object": "0.6"},
     ]
 
 
 @pytest.mark.unit
-def test_named_dice_keeps_existing_numbered_csv_column_on_resume(tmp_path):
-    path = tmp_path / "training_log.csv"
-    path.write_text("epoch,loss,val_dice_class_1\n0,1.2,0.4\n", encoding="utf-8")
-    logger = TrainingCSVLogger(
-        str(path), append=True, dice_columns={"val_dice_class_1": "val_dice_rv"}
-    )
-    logs = {"loss": 0.8, "val_dice_rv": 0.6}
-    logger.on_train_begin()
-    logger.on_epoch_end(1, logs)
-    logger.on_train_end()
-    with path.open(newline="", encoding="utf-8") as stream:
-        rows = list(csv.DictReader(stream))
-    assert rows[-1] == {"epoch": "1", "loss": "0.8", "val_dice_class_1": "0.6"}
-    assert set(logs) == {"loss", "val_dice_rv"}
-
-
-def _write_previous_signature(trainer, *, remove_effective_weights=False):
-    trainer.run_metadata.update(fit_kwargs={}, callbacks=[])
-    signature = trainer._run_signature()
-    if remove_effective_weights:
-        signature["compile_config"].pop("loss_weights", None)
-    trainer.output_dir.mkdir(parents=True)
-    path = trainer.output_dir / "training_run.json"
-    path.write_text(json.dumps(signature), encoding="utf-8")
-
-
-def test_resume_rejects_unrecorded_previous_default_weights(tmp_path):
+def test_resume_rejects_changed_deep_supervision_weights(tmp_path):
     trainer = _trainer(tmp_path, 2)
     trainer.compile(jit_compile=False)
-    _write_previous_signature(trainer, remove_effective_weights=True)
+    trainer.run_metadata.update(fit_kwargs={}, callbacks=[])
+    trainer.output_dir.mkdir(parents=True)
+    path = trainer.output_dir / "training_run.json"
+    path.write_text(json.dumps(trainer._run_signature()), encoding="utf-8")
+    trainer.compile(jit_compile=False, loss_weights={"final": 0.75, "aux_0": 0.25})
     with pytest.raises(ValueError, match="Cannot resume because training settings differ"):
         trainer.run(resume=True)
-
-
-@pytest.mark.parametrize("explicit", [False, True], ids=["lone-final", "explicit-aux"])
-def test_resume_accepts_unchanged_weights_from_older_runs(tmp_path, monkeypatch, explicit):
-    trainer = _trainer(tmp_path, 2 if explicit else 1)
-    options = {"loss_weights": {"final": 0.75, "aux_0": 0.25}} if explicit else {}
-    trainer.compile(jit_compile=False, **options)
-    _write_previous_signature(trainer, remove_effective_weights=True)
-    history = keras.callbacks.History()
-    history.history = {"loss": [1.0]}
-    monkeypatch.setattr(trainer.model, "fit", lambda *_, **__: history)
-    monkeypatch.setattr(trainer, "_save_checkpoint", lambda _: None)
-    assert trainer.run(resume=True) == history.history

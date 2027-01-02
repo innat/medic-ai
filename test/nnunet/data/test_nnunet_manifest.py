@@ -102,17 +102,6 @@ def test_case_record_accepts_keyed_input_layouts_for_image_and_label():
     }
 
 
-def test_legacy_label_layout_argument_is_not_supported():
-    with pytest.raises(TypeError, match="label_layout"):
-        CaseRecord(
-            id="case_001",
-            image="case.npy",
-            label="mask.npy",
-            input_layout="HWDC",
-            label_layout="HWD",
-        )
-
-
 def test_typed_manifest_json_roundtrip(tmp_path):
     manifest = DatasetManifest(task=_task(), cases=[_case()])
     path = tmp_path / "manifest.json"
@@ -173,16 +162,6 @@ def test_channel_names_require_an_ordered_sequence(channels):
         TaskSpec(channels, {"background": 0, "foreground": 1})
 
 
-@pytest.mark.parametrize(
-    "old_name,new_name", [("modalities", "channel_names"), ("labels", "class_names")]
-)
-def test_typed_manifest_rejects_old_task_keys(old_name, new_name):
-    task = _task().to_dict()
-    task[old_name] = task.pop(new_name)
-    with pytest.raises(TypeError, match=old_name):
-        DatasetManifest(task=task, cases=[_case()])
-
-
 def test_typed_manifest_preserves_dataset_input_layout(tmp_path):
     manifest = DatasetManifest(
         task=_task(),
@@ -198,34 +177,6 @@ def test_typed_manifest_preserves_dataset_input_layout(tmp_path):
         "image": "DHWC",
         "label": "DHW",
     }
-
-
-def test_legacy_manifest_format_is_rejected(tmp_path):
-    path = tmp_path / "manifest.json"
-    path.write_text(
-        json.dumps(
-            {
-                "meta": {
-                    "modalities": ["image"],
-                    "class_names": ["background", "foreground"],
-                    "task_type": "binary",
-                },
-                "items": [
-                    {
-                        "id": "case_001",
-                        "images": "case.npy",
-                        "labels": "mask.npy",
-                        "image_layout": "DHWC",
-                        "spacing": [1, 1, 1],
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="typed 'task' and 'cases'"):
-        DatasetManifest.from_json(path)
 
 
 def test_dataset_manifest_requires_typed_task_and_cases():

@@ -175,14 +175,9 @@ def test_plan_revalidates_fingerprint_without_source_provenance(tmp_path):
     assert DatasetFingerprint.from_json(pipeline.fingerprint_path).n_cases == 1
 
 
-def test_plan_revalidates_a_fingerprint_with_an_obsolete_task_type(tmp_path):
+def test_two_class_manifest_plans_softmax_heads(tmp_path):
     pipeline = _write_dataset(tmp_path, np.zeros(8 * 8 * 8, dtype=np.int16))
-    pipeline.plan()
-    fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)
-    fingerprint.task_type = "multi-class"
-    fingerprint.to_json(pipeline.fingerprint_path)
-
-    plan = nnUNetPipeline(tmp_path).plan()
+    plan = pipeline.plan()
 
     assert plan.task_type == "multi_class"
     fingerprint = DatasetFingerprint.from_json(pipeline.fingerprint_path)

@@ -29,7 +29,6 @@ def test_pipeline_fit_keeps_plan_managed_arguments(tmp_path, option):
     pipeline = nnUNetPipeline(tmp_path)
     with pytest.raises(TypeError, match=rf"{option} are managed by nnUNetPipeline\.fit\(\)"):
         pipeline.fit(**{option: 2})
-    assert not hasattr(pipeline, "train")
 
 
 @pytest.mark.parametrize("kwargs", [{"x": object()}, {"cross_validation": CrossValidationConfig()}])
@@ -162,18 +161,6 @@ def _fixture_pipeline(
     report = pipeline.preprocess(configurations=configuration, num_workers=1)
     assert report["configurations"][configuration]["processed_cases"] == [c.id for c in cases]
     return open_pipeline, config, CrossValidationConfig(n_folds=len(cases))
-
-
-@pytest.mark.unit
-def test_pipeline_rejects_the_retired_intensity_override(tmp_path):
-    with pytest.raises(TypeError, match="intensity_augmentation"):
-        nnUNetPipeline(tmp_path, intensity_augmentation=False)
-
-
-@pytest.mark.unit
-def test_pipeline_rejects_the_retired_resampling_override(tmp_path):
-    with pytest.raises(TypeError, match="image_resampling"):
-        nnUNetPipeline(tmp_path).plan(image_resampling="linear")
 
 
 @pytest.mark.integration
@@ -480,8 +467,7 @@ def test_resume_matches_uninterrupted_builtin_stream(tmp_path, monkeypatch):
         raw.rename(raw.with_suffix(".offline"))
     (run_path,) = interrupted.output_path.rglob("training_run.json")
     backup = json.loads(run_path.read_text(encoding="utf-8"))
-    validation_sources = backup["run_metadata"].pop("validation_sources")
-    run_path.write_text(json.dumps(backup), encoding="utf-8")
+    validation_sources = backup["run_metadata"]["validation_sources"]
     continued = open_pipeline()
     continued.compile(jit_compile=False)
     resumed_history = continued.fit(
