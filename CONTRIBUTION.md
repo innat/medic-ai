@@ -32,7 +32,11 @@ python -m pip install -e .[dev]
 
 - `.[test]`: install the package plus `pytest`
 - `.[docs]`: install the documentation toolchain
-- `.[dev]`: install docs, tests, and formatting tools
+- `.[dev]`: install docs, tests, formatting tools, and the pinned upstream
+  nnU-Net v2 baseline. Use Python 3.11+ for the current upstream release;
+  Python 3.10 gets the last compatible release.
+- `.[nnunet]`: install Grain for MedicAI nnU-Net training; use
+  `.[dev,nnunet]` to run both implementations.
 
 If you want to run backend-specific tests or examples, install the corresponding
 runtime(s) separately:
@@ -40,15 +44,23 @@ runtime(s) separately:
 - Torch backend: `pip install torch`
 - JAX backend: `pip install jax`
 
-The package includes `keras`, but it intentionally does not force a specific
-version of TensorFlow, PyTorch, or JAX.
+The base package includes `keras`, but does not install its backend runtimes.
+The development extra installs PyTorch as a dependency of upstream nnU-Net.
 
 ## 2. Run tests
 
-Run all tests:
+Run the library tests:
 
 ```bash
 python -m pytest test/
+```
+
+Run the nnU-Net benchmark harness tests separately; see the
+[benchmark guide](benchmarks/trainer_benchmark/nnunet/README.md) for the actual
+parity and performance runs.
+
+```bash
+python -m pytest benchmarks/trainer_benchmark/nnunet/tests
 ```
 
 Or, if you prefer the helper target:

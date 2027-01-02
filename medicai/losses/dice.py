@@ -38,7 +38,8 @@ class SparseDiceLoss(BaseDiceLoss, DescribeMixin):
         if y_true.shape[-1] == 1:
             y_true = ops.squeeze(y_true, axis=-1)
 
-        y_true = ops.one_hot(y_true, num_classes=self.num_classes)
+        # Keras Loss may cast the targets to its floating-point compute dtype.
+        y_true = ops.one_hot(ops.cast(y_true, "int32"), num_classes=self.num_classes)
         return y_true
 
 

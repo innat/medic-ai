@@ -1,3 +1,5 @@
+from typing import Any
+
 import keras
 from keras import ops
 
@@ -76,20 +78,14 @@ class BaseLoss(keras.losses.Loss):
                 prediction tensors with only the desired class channels.
         """
 
+        return self._select_class_channels(y_true), self._select_class_channels(y_pred)
+
+    def _select_class_channels(self, tensor: Any) -> Any:
         if self.num_classes == 1:
-            return y_true, y_pred
-
-        selected_y_true = []
-        selected_y_pred = []
-
-        for class_index in self.target_class_ids:
-            selected_y_true.append(y_true[..., class_index : class_index + 1])
-            selected_y_pred.append(y_pred[..., class_index : class_index + 1])
-
-        y_true = ops.concatenate(selected_y_true, axis=-1)
-        y_pred = ops.concatenate(selected_y_pred, axis=-1)
-
-        return y_true, y_pred
+            return tensor
+        return ops.concatenate(
+            [tensor[..., index : index + 1] for index in self.target_class_ids], axis=-1
+        )
 
     def _process_predictions(self, y_pred):
         return y_pred

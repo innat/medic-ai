@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
+from keras import config
 from keras import ops
 
 from medicai.transforms import (
+    Compose,
     Resize,
     TensorBundle,
 )
@@ -10,6 +12,49 @@ from medicai.transforms import (
 
 def as_tensor(array, dtype=None):
     return ops.convert_to_tensor(np.asarray(array), dtype=dtype)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("layout", "method"),
+    [("HWC", "bicubic"), ("DHWC", "tricubic"), ("BHWC", "bicubic"), ("BDHWC", "tricubic")],
+)
+def test_cubic_resize_with_discrete_labels(layout, method):
+    rank = len(layout) - 1 - layout.startswith("B")
+    shape = (1,) * (len(layout) - 2) + (3, 1)
+    image = as_tensor(np.array([0, 1, 0], dtype=np.float32).reshape(shape))
+    label = as_tensor(np.array([0, 4, 0], dtype=np.int32).reshape(shape))
+    resize = Resize(
+        keys=["image", "label"],
+        interpolation=[method, "nearest"],
+        target_shape=(1,) * (rank - 1) + (5,),
+        input_layout=layout,
+    )
+    result = resize({"image": image, "label": label})
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(result["image"]).reshape(-1),
+        [-0.064, 0.424, 1.0, 0.424, -0.064],
+        atol=1e-6,
+    )
+    assert result["label"].shape == result["image"].shape
+    assert set(np.unique(ops.convert_to_numpy(result["label"]))) == {0, 4}
+    assert resize.inverse(result)["image"].shape == image.shape
+
+
+@pytest.mark.unit
+def test_tricubic_resize_jax_jit_matches_eager():
+    if config.backend() != "jax":
+        pytest.skip("This test verifies JAX compilation.")
+    resize = Resize(["image"], "tricubic", (4, 3, 7), input_layout="DHWC")
+    inputs = {"image": as_tensor(np.arange(30, dtype=np.float32).reshape(2, 3, 5, 1))}
+    result = Compose([resize], jit_compile=True)(inputs)
+    eager = resize(inputs)
+    np.testing.assert_allclose(
+        ops.convert_to_numpy(result["image"]),
+        ops.convert_to_numpy(eager["image"]),
+        rtol=1e-6,
+        atol=1e-5,
+    )
 
 
 @pytest.mark.unit

@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from math import isfinite
+from numbers import Real
 from typing import Any, Mapping, Sequence
 
 from keras import ops
@@ -61,6 +63,27 @@ _INPUT_LAYOUT_TO_INFO: Mapping[str, dict[str, int | bool | tuple[int, ...] | Non
     },
 }
 _SUPPORTED_INPUT_LAYOUTS: tuple[str, ...] = tuple(_INPUT_LAYOUT_TO_INFO)
+
+
+def _validate_nonnegative_range(
+    value: float | tuple[float, float], name: str, *, positive: bool = False
+) -> tuple[float, float]:
+    bounds = value if isinstance(value, (tuple, list)) else (value, value)
+    if len(bounds) != 2 or any(
+        isinstance(bound, bool) or not isinstance(bound, Real) or not isfinite(bound)
+        for bound in bounds
+    ):
+        raise ValueError(f"`{name}` must be a finite number or a pair of finite bounds.")
+    low, high = bounds
+    if low > high or low < 0 or (positive and low == 0):
+        domain = "positive" if positive else "nonnegative"
+        raise ValueError(f"`{name}` must have ordered, {domain} bounds.")
+    return float(low), float(high)
+
+
+def _reshape_batch_channel_values(values: Any, tensor_rank: int) -> Any:
+    batch, channels = ops.shape(values)
+    return ops.reshape(values, (batch, *([1] * (tensor_rank - 2)), channels))
 
 
 def _get_static_shape_tuple(tensor: Any) -> tuple[int | None, ...]:

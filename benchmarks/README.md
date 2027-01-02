@@ -6,8 +6,7 @@ inside a model or GPU training step.
 
 ## Organization
 
-The benchmark currently focuses only on transforms, but its internal layout is
-kept extensible for future benchmark suites:
+The profiling suite focuses on transforms:
 
 ```text
 benchmarks/
@@ -26,6 +25,8 @@ benchmarks/
 ## Reports
 
 - [Recorded transform results](../docs/misc/transform.md)
+
+- [nnU-Net trainer benchmarks](trainer_benchmark/nnunet/README.md)
 
 ## How to run
 
